@@ -1,9 +1,12 @@
 import * as THREE from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
-import { beforeAll, describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
+import { CameraRig } from '../src/player/cameraRig'
+import { PlayerPhysics, STEP } from '../src/player/playerPhysics'
 import { joint, paintModel } from '../src/render/models'
 import { breeze, gouache, time } from '../src/render/pixelRenderer'
 import * as layout from '../src/world/islandLayout'
+import { distance, terrainNormalY } from '../src/world/islandTerrain'
 import {
   createGLBPropsFactory, glbLibraries, placeGLBArchitecture, placeGLBInstancedFlora,
   placeGLBSceneUpgrade, placeGLBWildlifeAndHarbor,
@@ -32,6 +35,43 @@ function surface(root: THREE.Object3D, x: number, z: number) {
 }
 
 describe('Blender island libraries', () => {
+  it('邮便舍屋檐下环绕 360°，所有命中主角中心线的实模都使用无摇摆的核心裁切', () => {
+    const scene = new THREE.Scene(), player = new PlayerPhysics({ x: 6, y: 3.6, z: 61.25 })
+    const { structures } = placeGLBArchitecture(scene, kits)
+    scene.updateMatrixWorld(true)
+    for (const root of structures.slice(0, 6)) root.traverse(mesh => {
+      if (!(mesh instanceof THREE.Mesh) || mesh.material.transparent) return
+      expect(mesh.material.defines.CAMERA_OCCLUDER).toBe(1)
+      expect(mesh.material.uniforms.sway.value).toBe(0)
+    })
+    vi.stubGlobal('innerWidth', 1920)
+    vi.stubGlobal('innerHeight', 1080)
+    let blocked = 0
+    try {
+      for (let angle = 0; angle < 360; angle += 5) {
+        const rig = new CameraRig()
+        rig.yaw = angle * Math.PI / 180
+        rig.update(player, STEP)
+        const eye = rig.camera.position, center = new THREE.Vector3(6, 4.65, 61.25)
+        const ray = new THREE.Raycaster(eye, center.clone().sub(eye).normalize(), rig.camera.near, eye.distanceTo(center))
+        const hits = ray.intersectObject(structures[0])
+        if (hits.length) blocked++
+        for (const hit of hits) {
+          const paint = (hit.object as THREE.Mesh).material as THREE.ShaderMaterial
+          expect(paint.defines.CAMERA_OCCLUDER).toBe(1)
+          expect(paint.fragmentShader).toContain('if(gap<radius*.58) discard;')
+          const axis = rig.focus.clone().add(new THREE.Vector3(0, -1.13, 0)).sub(eye)
+          const reach = axis.length(), offset = hit.point.clone().sub(eye)
+          const along = offset.dot(axis.normalize())
+          expect(along).toBeGreaterThan(0)
+          expect(along).toBeLessThan(reach)
+          expect(offset.addScaledVector(axis, -along).length()).toBeLessThan(.58 * (.56 + Math.min(1.28, along * .14)))
+        }
+      }
+    } finally { vi.unstubAllGlobals() }
+    expect(blocked).toBeGreaterThan(0)
+  })
+
   it('matches the seven physical pads and ridge heights without shrinking roofs or mutating the originals', () => {
     const scene = new THREE.Scene()
     const original = bounds(kits.architecture)
@@ -100,8 +140,10 @@ describe('Blender island libraries', () => {
     expect(result.wheel.position.y).toBeCloseTo(buildings.mill.y + 2.6)
     const frame = joint(result.shishi, 'ShishiOdoshi_Pigment') as THREE.Mesh
     const moving = joint(result.tube, 'ShishiOdoshiTube') as THREE.Mesh
-    expect(frame.geometry.index!.count + moving.geometry.index!.count).toBe(14544)
-    expect(moving.geometry.index!.count).toBe(1092)
+    expect(result.tube.name).toBe('ShishiOdoshiPivot')
+    expect(moving.parent).toBe(result.tube)
+    expect(moving.geometry).toBe((joint(kits.architecture, 'ShishiOdoshiTube') as THREE.Mesh).geometry)
+    expect(result.tube.position.distanceTo(new THREE.Vector3(-.893, .91, 0))).toBeLessThan(.00001)
     const fixed = frame.matrixWorld.clone()
     result.update(4.6)
     scene.updateMatrixWorld()
@@ -118,7 +160,7 @@ describe('Blender island libraries', () => {
     const counts: Record<string, number> = {}
     const blocked: string[] = []
     const matrix = new THREE.Matrix4(), point = new THREE.Vector3()
-    expect(meshes.length).toBeLessThan(55)
+    expect(meshes.length).toBeLessThan(250)
     expect(new Set(meshes.map(mesh => mesh.userData.island))).toEqual(new Set(['main', 'spring', 'autumn', 'reef']))
     expect(meshes).toHaveLength(again.length)
     for (const [index, mesh] of meshes.entries()) {
@@ -126,10 +168,13 @@ describe('Blender island libraries', () => {
       expect(mesh.instanceMatrix.array).toEqual(again[index].instanceMatrix.array)
       expect(mesh.geometry).toBe((joint(kits.flora, mesh.name) as THREE.Mesh).geometry)
       expect(mesh.geometry.hasAttribute('color')).toBe(true)
-      expect(mesh.layers.isEnabled(1)).toBe(true)
+      const low = ['MossRock', 'HydrangeaBush', 'TeaHedge', 'LushShrub', 'Sunflower'].includes(mesh.name)
+      expect(mesh.layers.isEnabled(1)).toBe(!low)
+      const cells = new Set<string>()
+      expect(mesh.boundingSphere!.radius).toBeLessThan(40)
       const material = mesh.material as THREE.ShaderMaterial
       expect(material.vertexColors).toBe(true)
-      if (!['MossRock', 'HydrangeaBush', 'TeaHedge', 'LushShrub', 'Sunflower'].includes(mesh.name)) {
+      if (!low) {
         expect(material.defines.CAMERA_OCCLUDER).toBe(1)
         expect(material.uniforms.sway.value).toBe(1)
         expect(material.uniforms.time).toBe(time)
@@ -139,8 +184,18 @@ describe('Blender island libraries', () => {
       for (let slot = 0; slot < mesh.count; slot++) {
         mesh.getMatrixAt(slot, matrix)
         point.setFromMatrixPosition(matrix)
+        cells.add(`${Math.floor(point.x / 28)}:${Math.floor(point.z / 28)}`)
+        if (mesh.name !== 'MossRock') {
+          expect(distance(point, buildings.court)).toBeGreaterThanOrEqual(16.5)
+          const east = point.x - buildings.court.x
+          expect(east > 0 && east < 26 && Math.abs(point.z - buildings.court.z) < 6).toBe(false)
+          expect(terrainNormalY(point.x, point.z)).toBeGreaterThanOrEqual(['LushShrub', 'HydrangeaBush'].includes(mesh.name) ? .62 : .72)
+        }
         if (layout.reserved(point, mesh.userData.island)) blocked.push(mesh.name)
         if (mesh.name === 'TeaHedge') {
+          expect(matrix.getMaxScaleOnAxis()).toBeGreaterThanOrEqual(.96)
+          expect(matrix.getMaxScaleOnAxis()).toBeLessThanOrEqual(1.04)
+          expect(Math.abs(Math.atan2(matrix.elements[8], matrix.elements[0]))).toBeLessThanOrEqual(.03)
           for (const east of [-.74, .74]) for (const south of [-.6, .6]) {
             expect(layout.ground(point.x + east, point.z + south)).toBeCloseTo(point.y, 2)
           }
@@ -154,7 +209,16 @@ describe('Blender island libraries', () => {
           }
         }
       }
+      expect(cells.size).toBe(1)
     }
+    const fields = meshes.filter(mesh => mesh.name === 'Sunflower')
+    expect(new Set(fields.map(mesh => Math.sign(mesh.boundingSphere!.center.x)))).toEqual(new Set([-1, 1]))
+    const camera = new THREE.PerspectiveCamera(52, 16 / 9, .16, 950)
+    camera.position.set(136, 46, 122)
+    camera.lookAt(136, 30, 110)
+    camera.updateMatrixWorld()
+    const frustum = new THREE.Frustum().setFromProjectionMatrix(camera.projectionMatrix.clone().multiply(camera.matrixWorldInverse))
+    expect(fields.every(mesh => mesh.frustumCulled && !frustum.intersectsObject(mesh))).toBe(true)
     expect(blocked).toEqual([])
     for (const mesh of meshes) {
       if (mesh.name === 'WeepingSakura') expect(mesh.userData.island).toBe('spring')
@@ -198,6 +262,7 @@ describe('Blender island libraries', () => {
     }
     expect(kits.props.getObjectsByProperty('name', 'PinwheelPetal')).toHaveLength(1)
     const batch = props.cones!.mesh
+    expect(batch.layers.isEnabled(1)).toBe(false)
     expect(batch).toBeInstanceOf(THREE.InstancedMesh)
     expect(batch.count).toBe(95)
     props.update(1, { awake: new Set([layout.flowers[0].id]), rewards: new Set(['silver-2']),
@@ -231,6 +296,10 @@ describe('Blender island libraries', () => {
     expect(all('OnsenCapybara')).toHaveLength(1)
     expect(fish).toHaveLength(6)
     expect(all('FishingSkiff')).toHaveLength(2)
+    all('FishingSkiff').forEach((boat, index) => {
+      expect(distance(boat.position, layout.fishingBerths[index])).toBeCloseTo(0)
+      expect(boat.rotation.y).toBeCloseTo(layout.fishingBerths[index].yaw)
+    })
     expect(all('HarborDryRack')).toHaveLength(1)
     const wing = joint(gulls[0], 'SeagullWingL'), other = joint(gulls[0], 'SeagullWingR')
     const tail = joint(cats[0], 'CatTail'), capybara = joint(scene, 'OnsenCapybara')

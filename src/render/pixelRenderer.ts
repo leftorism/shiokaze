@@ -6,6 +6,13 @@ export const styles = [
 export const time = { value: 0 }
 export const breeze = { value: new THREE.Vector2() }
 export const mist = { value: 0 }
+export const MAX_BASE_PIXELS = 2_073_600
+export function renderSize(width: number, height: number, dpr: number, style: number) {
+  const effectiveDpr = Math.min(dpr, Math.sqrt(MAX_BASE_PIXELS / (width * height))) / styles[style].scale
+  const columns = Math.max(1, Math.floor(width * effectiveDpr))
+  const rows = Math.max(1, Math.floor(height * effectiveDpr))
+  return { width: columns, height: rows }
+}
 const sun = new THREE.Vector3(.55, .83, .36).normalize()
 const shadowMap = { value: null as THREE.DepthTexture | null }
 const lightSpace = { value: new THREE.Matrix4() }
@@ -65,6 +72,13 @@ export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud
       uniform float mist, cloud;
       varying vec3 world, pigment, norm;
       ${noiseGLSL}
+      #ifdef CAMERA_OCCLUDER
+        float bayer4(vec2 pixel){
+          const float thresholds[16]=float[16](0.,8.,2.,10.,12.,4.,14.,6.,3.,11.,1.,9.,15.,7.,13.,5.);
+          ivec2 cell=ivec2(mod(floor(pixel),4.));
+          return (thresholds[cell.y*4+cell.x]+.5)/16.;
+        }
+      #endif
       float sunlight(vec3 normal){
         vec3 coord=(lightSpace*vec4(world+normal*.085,1.)).xyz*.5+.5;
         float border=max(abs(coord.x-.5),abs(coord.y-.5));
@@ -85,13 +99,16 @@ export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud
           gl_FragColor=vec4(milk,1.);return;
         }
         #ifdef CAMERA_OCCLUDER
+          if(dist<3.4) discard;
           vec3 ray=subject-cameraPosition;
-          float along=dot(world-cameraPosition,normalize(ray));
-          if(along<length(ray)-.32 && along>0.){
-            float gap=length(world-cameraPosition-normalize(ray)*along);
+          float reach=length(ray);
+          vec3 axis=ray/max(reach,.001);
+          float along=dot(world-cameraPosition,axis);
+          if(along<reach && along>0.){
+            float gap=length(world-cameraPosition-axis*along);
             float radius=.56+min(1.28,along*.14);
-            float coverage=1.-smoothstep(radius*.48,radius,gap);
-            if(hash21(floor(gl_FragCoord.xy))<coverage*.97) discard;
+            if(gap<radius*.58) discard;
+            if(gap<radius && bayer4(gl_FragCoord.xy)>smoothstep(radius*.58,radius,gap)) discard;
           }
         #endif
         vec2 brush=world.xz+world.y*vec2(.48,.63);
@@ -102,6 +119,11 @@ export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud
         vec3 warm=pigment*vec3(1.11,1.035,.895)+vec3(.035,.024,.009);
         vec3 color=mix(cool,warm,bands)*(1.+paint);
         color+=pow(1.-clamp(dot(normal,view),0.,1.),3.)*max(0.,lambert)*vec3(.32,.29,.16);
+        float peak=max(color.r,max(color.g,color.b));
+        if(peak>.76 && dist<58.){
+          float shoulder=.76+.22*(1.-exp(-4.55*(peak-.76)));
+          color*=mix(shoulder/peak,1.,smoothstep(24.,58.,dist));
+        }
         float haze=1.-exp(-max(0.,dist-14.)*(.00265+mist*.013));
         haze*=1.-.65*smoothstep(68.,240.,cameraPosition.y);
         color=mix(color,mix(vec3(.49,.81,.92),vec3(.85,.93,.95),mist),haze);
@@ -112,12 +134,25 @@ export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud
   return material
 }
 
+export class ShadowCamera extends THREE.OrthographicCamera {
+  constructor() {
+    super(-57, 57, 57, -57, 1, 350)
+    this.layers.set(1)
+  }
+
+  frame(focus: THREE.Vector3) {
+    this.position.copy(focus).addScaledVector(sun, 185)
+    this.lookAt(focus)
+    this.updateMatrixWorld()
+  }
+}
+
 export class PixelRenderer {
   readonly renderer: THREE.WebGLRenderer
   private target = new THREE.WebGLRenderTarget(1, 1, { depthTexture: new THREE.DepthTexture(1, 1), minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter })
   private shadows = new THREE.WebGLRenderTarget(2048, 2048, { depthTexture: new THREE.DepthTexture(2048, 2048) })
   private depth = new THREE.MeshDepthMaterial({ side: THREE.DoubleSide })
-  private light = new THREE.OrthographicCamera(-57, 57, 57, -57, 1, 350)
+  private light = new ShadowCamera()
   private center = new THREE.Vector3(0, -999, 0)
   private lastShadow = -Infinity
   private screen = new THREE.Scene()
@@ -139,7 +174,6 @@ export class PixelRenderer {
   constructor(canvas: HTMLCanvasElement) {
     this.renderer = new THREE.WebGLRenderer({ canvas, powerPreference: 'high-performance' })
     this.renderer.info.autoReset = false
-    this.light.layers.set(1)
     shadowMap.value = this.shadows.depthTexture
     this.screen.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({
       uniforms: this.uniforms, depthTest: false, depthWrite: false,
@@ -181,9 +215,10 @@ export class PixelRenderer {
   resize(style = this.style) {
     this.style = style
     const pixelScale = styles[style].scale
-    const width = Math.round(innerWidth * devicePixelRatio), height = Math.round(innerHeight * devicePixelRatio)
-    this.renderer.setSize(width, height, false)
-    this.target.setSize(Math.max(1, Math.round(width / pixelScale)), Math.max(1, Math.round(height / pixelScale)))
+    const base = renderSize(innerWidth, innerHeight, devicePixelRatio, 0)
+    const target = renderSize(innerWidth, innerHeight, devicePixelRatio, style)
+    this.renderer.setSize(base.width, base.height, false)
+    this.target.setSize(target.width, target.height)
     this.uniforms.texel.value.set(1 / this.target.width, 1 / this.target.height)
     this.uniforms.scale.value = pixelScale
   }
@@ -196,9 +231,7 @@ export class PixelRenderer {
     if (this.center.distanceTo(focus) > .48 || time.value - this.lastShadow >= .16) {
       this.lastShadow = time.value
       this.center.copy(focus)
-      this.light.position.copy(focus).addScaledVector(sun, 185)
-      this.light.lookAt(focus)
-      this.light.updateMatrixWorld()
+      this.light.frame(focus)
       lightSpace.value.multiplyMatrices(this.light.projectionMatrix, this.light.matrixWorldInverse)
       scene.overrideMaterial = this.depth
       this.renderer.setRenderTarget(this.shadows)

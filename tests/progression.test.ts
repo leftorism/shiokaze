@@ -18,12 +18,42 @@ afterEach(() => vi.unstubAllGlobals())
 
 function gather(trip: Expedition, items: typeof trinkets) {
   for (const item of items) {
-    Object.assign(trip.player, { x: item.x, y: Math.max(0, ground(item.x, item.z)), z: item.z })
+    const south = item.z + (item.id.startsWith('under-') ? 1.15 : 0)
+    Object.assign(trip.player, { x: item.x, y: Math.max(0, ground(item.x, south)), z: south })
     if (item.pile) trip.rustle(0)
     for (let attempt = 0; attempt < 3 && !trip.collected.has(item.id); attempt++) trip.gather(1)
     expect(trip.collected.has(item.id), item.id).toBe(true)
   }
 }
+
+it('交互按三维距离仲裁，跳过失效、越界点位，不改写候选表', () => {
+  const trip = journey(), site = neighbors.松伯
+  Object.assign(trip.player, site, { x: site.x + 1 })
+  trip.hooks.talk = vi.fn()
+  const offers = Object.freeze([
+    { site: { ...site, x: site.x + 1, y: site.y + 1.3 }, radius: 2, label: '上层' },
+    { site: { ...site, x: site.x + .9 }, radius: 1, label: '已完成', enabled: () => false },
+    { site: { ...site, x: site.x + .6 }, radius: .3, label: '过远' },
+  ])
+  const nearest = trip.nearbyEvent(offers)
+  expect(nearest?.label).toBe('与松伯交谈')
+  nearest?.start?.()
+  expect(trip.hooks.talk).toHaveBeenCalledWith('松伯')
+  trip.player.y += 1
+  expect(trip.nearbyEvent(offers)?.label).toBe('上层')
+})
+
+it.each(cones.filter(item => item.id.startsWith('under-')))('$id 隔桥板不拾取，绕到桥侧才可拾取', item => {
+  const trip = journey()
+  Object.assign(trip.player, { ...item, y: ground(item.x, item.z) })
+  trip.gather(0)
+  expect(trip.collected.has(item.id)).toBe(false)
+  trip.player.z += 1.15
+  trip.player.y = item.y - 1.66
+  trip.gather(0)
+  expect(trip.collected.has(item.id)).toBe(false)
+  gather(trip, [item])
+})
 
 function fly(trip: Expedition, forward = 0) {
   const game = new Flight(trip.player), chime = vi.fn()

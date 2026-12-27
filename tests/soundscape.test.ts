@@ -6,7 +6,7 @@ import { PlayerPhysics } from '../src/player/playerPhysics'
 function audioFixture() {
   const param = () => ({
     value: 1, setValueAtTime() {}, setTargetAtTime: vi.fn<(level: number, at: number, fade: number) => void>(),
-    exponentialRampToValueAtTime() {}, linearRampToValueAtTime() {},
+    exponentialRampToValueAtTime() {}, linearRampToValueAtTime: vi.fn<(level: number, at: number) => void>(),
   })
   const node = () => {
     const outputs: unknown[] = []
@@ -232,6 +232,52 @@ describe('原声引擎接入', () => {
 })
 
 describe('风铃与合奏生命周期', () => {
+  it.each(['opening', 'ensemble'])('%s 跳过时已响声部淡出 25ms，未响声部立即撤回', scene => {
+    const { sound, audio, oscillators, gains } = audioFixture()
+    if (scene === 'opening') sound.opening(0)
+    else sound.perform(true)
+    audio.advance(2)
+    const active = oscillators.filter(voice => voice.onended && voice.start.mock.calls[0][0] < 2)
+    const future = oscillators.filter(voice => voice.start.mock.calls[0][0] > 2)
+    expect(active.length).toBeGreaterThan(0)
+    expect(future.length).toBeGreaterThan(0)
+    sound.end()
+    expect(gains[3].gain.linearRampToValueAtTime).toHaveBeenCalledWith(0, 2.025)
+    expect(future.every(voice => !voice.onended && voice.disconnect.mock.calls.length === 1)).toBe(true)
+    audio.advance(2.024)
+    expect(active.every(voice => voice.stop.mock.lastCall?.[0] === 2.025 && !!voice.onended)).toBe(true)
+    expect(gains[3].disconnect).not.toHaveBeenCalled()
+    audio.advance(2.025)
+    expect(active.every(voice => !voice.onended && voice.disconnect.mock.calls.length === 1)).toBe(true)
+    expect(gains[3].disconnect).toHaveBeenCalledOnce()
+  })
+
+  it.each([true, false])('俯冲暂停、手账与后台只淡出环境总线，快速返回 %s', fast => {
+    const { sound, audio, player, gains, journey, buffers } = audioFixture()
+    player.mode = 'glide'
+    player.speed = 24
+    sound.update(player, false, 0)
+    const ambient = gains[2], streams = buffers.filter(source => !source.stop.mock.calls.length)
+    expect(streams).toHaveLength(3)
+    expect(gains.filter(node => node.outputs.includes(ambient))).toHaveLength(3)
+    expect(ambient.outputs).toContain(gains[0])
+    audio.advance(1.2)
+    sound.update(player, true, .2)
+    sound.update(player, true, .3)
+    expect(ambient.gain.setTargetAtTime).toHaveBeenCalledOnce()
+    expect(ambient.gain.setTargetAtTime).toHaveBeenCalledWith(0, 1.2, .025)
+    audio.advance(1.5)
+    sound.update(player, false, .5)
+    expect(ambient.gain.setTargetAtTime).toHaveBeenLastCalledWith(1, 1.5, .025)
+    sound.background()
+    expect(ambient.gain.setTargetAtTime).toHaveBeenLastCalledWith(0, 1.5, .005)
+    expect(audio.suspend).not.toHaveBeenCalled()
+    if (fast) sound.unlock(journey)
+    audio.advance(1.526)
+    expect(audio.suspend).toHaveBeenCalledTimes(fast ? 0 : 1)
+    expect(streams.every(source => !source.onended && source.disconnect.mock.calls.length === 1)).toBe(true)
+  })
+
   it('开场风铃只排一次，抬望山巅时留白，跳过后立即停止', () => {
     const { sound, oscillators } = audioFixture()
     sound.opening(0)

@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as THREE from 'three'
 import { Expedition, neighbors } from '../src/game/expedition'
-import { buildings, benches, easels } from '../src/world/islandLayout'
+import { buildings, benches, easels, winds } from '../src/world/islandLayout'
 import { idle } from '../src/player/playerPhysics'
 import { Flight, Rally, rings } from '../src/game/activities'
 import { summerGames } from '../src/entities/summer'
@@ -130,6 +130,39 @@ describe('实际按键和原生窗口事件', () => {
     control(code === 'Tab' ? 'journal' : 'menu').dispatchEvent(new Event('cancel'))
     expect(state().paused).toBe(false)
   })
+  it.each([500, 2500, 14500])('合奏 %i ms 切后台绝不触发演奏完成、存档或贺卡', elapsed => {
+    journey.rewards.add('reed')
+    Object.assign(journey.player, buildings.tower)
+    advance(150)
+    tap('KeyR', elapsed)
+    expect(state().performance.full).toBe(true)
+    const perform = vi.spyOn(journey, 'perform'), save = vi.spyOn(journey, 'save')
+    try {
+      Object.assign(document, { hidden: true })
+      document.dispatchEvent(new Event('visibilitychange'))
+      expect(perform).not.toHaveBeenCalled()
+      expect(save).not.toHaveBeenCalled()
+      expect(state()).toMatchObject({ performance: null, summitPlayed: false, fullResonance: false, journalOpen: false })
+    } finally {
+      Object.assign(document, { hidden: false })
+      document.dispatchEvent(new Event('visibilitychange'))
+      perform.mockRestore()
+      save.mockRestore()
+      journey.rewards.delete('reed')
+    }
+  })
+  it('风铃架与画架重叠时最近点优先，唤醒后重新仲裁', () => {
+    const player = journey.player
+    Object.assign(player, { x: -75.45, y: 30, z: -23 })
+    advance()
+    expect(state().action).toBe('吹笛唤醒横风带')
+    tap('KeyE')
+    expect(player.awake.has(winds[1].id)).toBe(true)
+    expect(state().action).toBe('写生取景')
+    tap('KeyE')
+    expect(state().camera.view).toBe('sketch')
+    tap('Escape')
+  })
   it('P2 开场两秒内取消不记登顶，之后结束可记初奏', () => {
     Object.assign(journey.player, buildings.tower)
     advance(150)
@@ -161,6 +194,17 @@ describe('实际按键和原生窗口事件', () => {
     const yaw = state().camera.yaw
     tap('ArrowLeft',300)
     expect(state().camera.yaw).not.toBe(yaw)
+    const style = journey.style
+    tap('F1')
+    expect(journey.style).toBe((style + 1) % 3)
+    tap('Tab')
+    expect(state().journalOpen).toBe(true)
+    tap('Escape')
+    expect(state().journalOpen).toBe(false)
+    tap('KeyR')
+    expect(journey.player.song).toBeGreaterThan(1)
+    advance(1650)
+    expect(journey.player.song).toBe(0)
     expect(state().rest).toBe(bench.name)
     tap('KeyW')
     expect(state().rest).toBeNull()

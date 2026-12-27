@@ -355,7 +355,7 @@ type Instrument = 'feltPiano' | 'acousticGuitar' | 'sakuraKoto' | 'shinobueFlute
 class Voice {
   private readonly ctx: AudioContext
   private readonly noise: AudioBuffer
-  private readonly start: number
+  readonly start: number
   private readonly hz: number
   private readonly held: number
   private readonly done: (voice: Voice) => void
@@ -610,6 +610,9 @@ export class GhibliComposer {
   private selected: MusicTheme = 'harbor'
   private playing?: MusicTheme
   private nextAt?: number
+  private pausedAt = 0
+  private readonly upcoming: { at: number, step: number, tempo: number, playing?: MusicTheme,
+    enteredAt: number, chord?: readonly number[] }[] = []
   private enteredAt = -Infinity
   private step = 0
   private tempo = 1
@@ -640,8 +643,22 @@ export class GhibliComposer {
     const lift = gliding && !resting && !paused ? .35 + .65 * Math.round(dive * 32) / 32 : 0
     if (resting === this.resting && paused === this.paused && lift === this.lift) return
     if (paused && !this.paused) {
-      this.nextAt = undefined
-      this.voices.forEach(voice => voice.fade(this.ctx.currentTime))
+      const now = this.pausedAt = this.ctx.currentTime
+      const cursor = this.upcoming.find(event => event.at > now)
+      if (cursor) {
+        this.nextAt = cursor.at
+        this.step = cursor.step
+        this.tempo = cursor.tempo
+        this.playing = cursor.playing
+        this.enteredAt = cursor.enteredAt
+        this.lastChord = cursor.chord
+      }
+      this.upcoming.length = 0
+      this.voices.forEach(voice => voice.start > now ? voice.stop() : voice.fade(now))
+    } else if (this.paused && !paused && this.nextAt !== undefined) {
+      const duration = this.ctx.currentTime - this.pausedAt
+      this.nextAt += duration
+      this.enteredAt += duration
     }
     if (!lift || !this.lift) this.takeoff = !!lift
     this.resting = resting
@@ -668,6 +685,7 @@ export class GhibliComposer {
       this.balance()
     }
     const now = Math.max(this.ctx.currentTime, nowSeconds)
+    while (this.upcoming.length && this.upcoming[0].at <= now) this.upcoming.shift()
     // Opening the cape is a gesture, not a metrical event. Answer immediately
     // even between slow summit pulses, then rejoin the existing subdivision.
     if (this.takeoff) {
@@ -680,6 +698,8 @@ export class GhibliComposer {
     if (this.nextAt === undefined || this.nextAt < now - .08) this.nextAt = now + .012
     while (this.nextAt < now + .15) {
       const at = Math.max(now + .004, this.nextAt)
+      this.upcoming.push({ at, step: this.step, tempo: this.tempo, playing: this.playing,
+        enteredAt: this.enteredAt, chord: this.lastChord })
       const beat = this.playing === 'terrace' ? 6 : 4
       if (this.playing !== this.selected && this.step % beat === 0) {
         this.voices.forEach(voice => voice.fade(at))
@@ -768,6 +788,7 @@ export class GhibliComposer {
     this.enteredAt = this.launchAt = -Infinity
     this.lastChord = undefined
     this.nextAt = undefined
+    this.upcoming.length = 0
     this.step = 0
     this.tempo = 1
     this.takeoff = !!this.lift

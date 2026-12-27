@@ -21,6 +21,9 @@ export const docks = (['main', 'spring', 'autumn'] as const).map(id => {
   }
 })
 export type Dock = typeof docks[number]
+export const fishingBerths = [-1, 1].map(side => ({
+  x: docks[0].x + side * 12, y: 0, z: docks[0].start + (side < 0 ? 11 : 9), yaw: side * .22,
+}))
 export const lookout = { x: 53, z: -32, y: 56.35, width: 9, depth: 5 }
 export const bridges = [{ x: -72, z: -26, span: 10, y: 30.22 }, { x: -151, z: 103.6, span: 8, y: 19.16 }]
 export const bridgeRise = (offset: number, span: number) => .95 * (1 - (offset * 2 / span) ** 2)
@@ -29,13 +32,16 @@ export function onPier(dock: Dock, x: number, z: number, extra = 0) {
   return Math.abs(x - dock.x) <= 2 + extra && (z - dock.start) * dock.direction >= -extra && (z - dock.end) * dock.direction <= extra
 }
 
-export function ground(x: number, z: number) {
-  for (const dock of docks) if (onPier(dock, x, z)) return DECK
-  if (Math.abs(x - lookout.x) <= lookout.width / 2 && Math.abs(z - lookout.z) <= lookout.depth / 2) return lookout.y
+export function bridgeDeck(x: number, z: number) {
   for (const bridge of bridges) {
     if (Math.abs(x - bridge.x) <= bridge.span / 2 && Math.abs(z - bridge.z) <= 1) return bridge.y + bridgeRise(x - bridge.x, bridge.span)
   }
-  return terrainHeight(x, z)
+}
+
+export function ground(x: number, z: number) {
+  for (const dock of docks) if (onPier(dock, x, z)) return DECK
+  if (Math.abs(x - lookout.x) <= lookout.width / 2 && Math.abs(z - lookout.z) <= lookout.depth / 2) return lookout.y
+  return bridgeDeck(x, z) ?? terrainHeight(x, z)
 }
 
 export const anchor = (x: number, z: number): Position => ({ x, z, y: ground(x, z) })

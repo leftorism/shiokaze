@@ -5,12 +5,12 @@ import { residentModels } from '../src/entities/npcs'
 import { squirrelAvatar } from '../src/player/squirrelAvatar'
 import { PlayerPhysics } from '../src/player/playerPhysics'
 import { buildSkiff } from '../src/world/propBuilders'
-import { gouache } from '../src/render/pixelRenderer'
+import { gouache, renderSize } from '../src/render/pixelRenderer'
 import { batch, cluster } from '../src/world/model'
 import { createGLBPropsFactory, glbLibraries } from '../src/world/glbSceneUpgrade'
 
 describe('Blender GLB → 水粉着色器', () => {
-  it('八库保留顶点色，透明件只进主画面，不透明件同时进阴影层', () => {
+  it('八库保留顶点色，透明件和小道具不进阴影层', () => {
     expect(libraries).toEqual(['hefeng', 'post_skiff', 'landmarks', 'neighbors', ...glbLibraries])
     const glass = new Set<string>()
     for (const library of libraries) {
@@ -33,7 +33,11 @@ describe('Blender GLB → 水粉着色器', () => {
           expect(material, name).toBeInstanceOf(THREE.ShaderMaterial)
           expect(material, name).toMatchObject({ transparent: false, depthWrite: true })
           expect(material.uniforms.shadowMap, name).toBe(gouache(0xffffff, 'painted').uniforms.shadowMap)
-          expect(node.layers.isEnabled(1), name).toBe(true)
+          let asset = node as THREE.Object3D
+          while (asset.parent && asset.parent !== scene) asset = asset.parent
+          const caster = ['hefeng', 'post_skiff', 'neighbors'].includes(library) ||
+            ['Torii', 'Belfry', 'PostOffice', 'TownInn', 'FisheryHouse', 'WatermillHouse', 'OnsenRyokan', 'GlassWorkshop', 'Lighthouse', 'TaikoBridge', 'Waterwheel', 'FishingSkiff'].includes(asset.name)
+          expect(node.layers.isEnabled(1), name).toBe(caster)
         }
       })
       expect(meshes, library).toBeGreaterThan(0)
@@ -85,6 +89,57 @@ describe('Blender GLB → 水粉着色器', () => {
     expect(joint(avatar.root, 'Torso').position.y).toBeLessThan(.55)
   })
 
+  it('落座后全周期尾巴顶点避开靠背，起身还原枢轴', () => {
+    const avatar = squirrelAvatar(new THREE.Scene()), player = new PlayerPhysics({ x: 0, y: .52, z: 0 })
+    player.yaw = Math.PI
+    const pivot = joint(avatar.root, 'TailPivot'), base = pivot.position.clone()
+    const point = new THREE.Vector3()
+    let nearest = Infinity, samples = 0
+    for (let index = 0; index < 32; index++) {
+      avatar.update(player, index * Math.PI / 64, true)
+      avatar.root.updateMatrixWorld(true)
+      joint(pivot, 'Tail').traverse(mesh => {
+        if (!(mesh instanceof THREE.Mesh)) return
+        const vertices = mesh.geometry.getAttribute('position')
+        for (let slot = 0; slot < vertices.count; slot++) {
+          point.fromBufferAttribute(vertices, slot).applyMatrix4(mesh.matrixWorld)
+          if (point.y > 1.04 || Math.abs(point.x) > .95) continue
+          nearest = Math.min(nearest, point.z)
+          samples++
+        }
+      })
+    }
+    expect(samples).toBeGreaterThan(0)
+    expect(nearest).toBeGreaterThan(-.14)
+    avatar.update(player, 2)
+    expect(pivot.position).toEqual(base)
+    expect(pivot.rotation.y).toBe(0)
+    expect(joint(avatar.root, 'Torso').position.z).toBe(0)
+  })
+
+  it('入道云使用独立的细分球面和径向法线', () => {
+    const root = new THREE.Group()
+    const cloud = cluster(root, 0xffffff, 0, 0, 0, 1, 1, 1, true)
+    const leaves = cluster(root, 0xffffff, 0, 0, 0, 1, 1, 1)
+    const positions = cloud.geometry.getAttribute('position')
+    expect(positions.count).toBe(540)
+    expect(positions.count).toBeGreaterThan(leaves.geometry.getAttribute('position').count)
+    expect(cloud.geometry.getAttribute('normal').array).toEqual(positions.array)
+  })
+
+  it('1× 在 1080p 以下不降采样，高 DPI 和超宽屏保比例限幅且像素档继续缩放', () => {
+    expect(renderSize(1280, 720, 1, 0)).toEqual({ width: 1280, height: 720 })
+    for (const [width, height, density] of [[1920, 1080, 1], [2560, 1440, 1], [1920, 1080, 2], [3840, 2160, 2]]) {
+      expect(renderSize(width, height, density, 0)).toEqual({ width: 1920, height: 1080 })
+      expect(renderSize(width, height, density, 1)).toEqual({ width: 960, height: 540 })
+    }
+    for (const [width, height] of [[3440, 1440], [1440, 3120], [2657, 1639]]) {
+      const result = renderSize(width, height, 2.5, 0)
+      expect(result.width * result.height).toBeLessThanOrEqual(2073600)
+      expect(result.width / result.height).toBeCloseTo(width / height, 2)
+    }
+  })
+
   it('船身按实际材质组统计批次，顶点色完整且没有非有限顶点', () => {
     const skiff = buildSkiff(new THREE.Scene())
     let draws = 0
@@ -116,7 +171,9 @@ describe('Blender GLB → 水粉着色器', () => {
     expect(glass.material).toMatchObject({ transparent: true, depthWrite: false })
     scene.traverse(node => {
       if (!(node instanceof THREE.Mesh) || node === glass) return
-      expect(node.layers.isEnabled(1)).toBe(true)
+      let asset = node as THREE.Object3D
+      while (asset.parent && asset.parent !== scene) asset = asset.parent
+      expect(node.layers.isEnabled(1)).toBe(!['EdoChime', 'StoneLantern', 'Jizo'].includes(asset.name))
       expect(node.material.vertexColors).toBe(true)
       expect(node.material.defines.CAMERA_OCCLUDER).toBeUndefined()
     })
@@ -129,6 +186,9 @@ describe('Blender GLB → 水粉着色器', () => {
     const leaves = (root.children[0] as THREE.Mesh).material as THREE.ShaderMaterial
     expect(leaves.defines.CAMERA_OCCLUDER).toBe(1)
     expect(leaves.fragmentShader).toContain('gl_FragCoord')
+    expect(leaves.fragmentShader).toContain('if(dist<3.4) discard;')
+    expect(leaves.fragmentShader).toContain('bayer4(gl_FragCoord.xy)')
+    expect(leaves.fragmentShader).toContain('smoothstep(radius*.58,radius,gap)')
     expect(leaves.fragmentShader).not.toContain('USE_INSTANCING')
     expect(gouache(0xffffff, 'leaves', false)).not.toBe(leaves)
     expect(gouache(0xffffff).defines.CAMERA_OCCLUDER).toBeUndefined()

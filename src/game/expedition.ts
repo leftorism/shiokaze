@@ -1,5 +1,6 @@
-import { anchor, breakwater, buildings, easels, flowers, walkingSurface, windSites } from '../world/islandLayout'
+import { anchor, breakwater, bridgeDeck, buildings, easels, flowers, walkingSurface, windSites } from '../world/islandLayout'
 import { distance } from '../world/islandTerrain'
+import type { Position } from '../world/islandTerrain'
 import { near, PlayerPhysics } from '../player/playerPhysics'
 import { piles, trinkets } from './trails'
 
@@ -10,6 +11,8 @@ export const neighbors = {
 export const activities = { battledore: buildings.court, flightTrial: buildings.mill }
 export type Neighbor = keyof typeof neighbors
 export type Activity = keyof typeof activities
+export interface Interaction { label: string; start?: () => void; notice?: string }
+export type Candidate = Interaction & { site: Position; radius: number; enabled?: () => boolean }
 export const names = Object.keys(neighbors) as Neighbor[]
 export const recipients = ['墨墨', '云婆婆'] as const
 export type Fruit = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10
@@ -50,6 +53,13 @@ export class Expedition {
   saved = true
   private popTime = new Map<string, number>()
   hooks: JourneyHooks = {}
+  private readonly events: Candidate[] = [
+    ...names.map(name => ({ site: neighbors[name], radius: 2.3, label: `与${name}交谈`,
+      enabled: () => !!this.hooks.talk, start: () => this.hooks.talk?.(name) })),
+    ...(Object.keys(activities) as Activity[]).map(activity => ({ site: activities[activity], radius: 5,
+      label: activity === 'battledore' ? '夏滨羽子板风球' : '竹溪御风穿环试飞',
+      enabled: () => !!this.hooks.play, start: () => this.hooks.play?.(activity) })),
+  ]
   player: PlayerPhysics
   private lastScore = ''
   constructor(player: PlayerPhysics) {
@@ -155,7 +165,9 @@ export class Expedition {
     for (const item of trinkets) {
       if (Math.abs(item.x - this.player.x) > 1.5 || distance(item, this.player) > 1.5 || this.collected.has(item.id)) continue
       if (item.pile && (!this.opened.has(item.pile) || this.popAge(item.pile, seconds) < .56)) continue
-      if (Math.abs(this.player.y + .65 - item.y) > 1.55) continue
+      if (Math.abs(item.y - this.player.y) > 1.65 || Math.abs(this.player.y + .65 - item.y) > 1.55) continue
+      const deck = bridgeDeck(this.player.x, this.player.z)
+      if (deck !== undefined && this.player.y >= deck - .01 && item.y < deck - .01) continue
       this.collected.add(item.id)
       if (item.kind === 'glass') this.seaGlass++
       else this.pinecones++
@@ -185,15 +197,16 @@ export class Expedition {
     this.apply()
     return this.player
   }
-  nearbyEvent() {
-    if (this.hooks.talk) {
-      const name = names.find(key => near(this.player, neighbors[key], 2.3))
-      if (name) return { label: `与${name}交谈`, start: () => this.hooks.talk?.(name) }
+  nearbyEvent(candidates: readonly Candidate[] = []) {
+    let nearest: Candidate | undefined, best = Infinity
+    for (const group of [candidates, this.events]) for (const candidate of group) {
+      const { site, radius } = candidate
+      const dx = site.x - this.player.x, dz = site.z - this.player.z
+      if (Math.abs(dx) > radius || !near(this.player, site, radius) || candidate.enabled?.() === false) continue
+      const gap = dx * dx + dz * dz + (site.y - this.player.y) ** 2
+      if (gap < best) { nearest = candidate; best = gap }
     }
-    if (this.hooks.play) {
-      const activity = (Object.keys(activities) as (keyof typeof activities)[]).find(key => near(this.player, activities[key], 5))
-      if (activity) return { label: activity === 'battledore' ? '夏滨羽子板风球' : '竹溪御风穿环试飞', start: () => this.hooks.play?.(activity) }
-    }
+    return nearest
   }
   updateScore(area: string) {
     const score = `${area}:${this.player.mode}`

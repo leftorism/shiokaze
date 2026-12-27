@@ -363,6 +363,25 @@ describe('musical transport', () => {
     expect(autumn.audio.oscillators.some(o => o.hz === midiToHz(76) * 2.73)).toBe(false)
   })
 
+  it.each([.04, 12])('撤回 0.32 秒后尚未发声的音符，暂停 %s 秒后按原拍序和相位恢复', duration => {
+    const { audio, composer, playTo } = setup(), reference = setup()
+    reference.playTo(1.1)
+    playTo(.32)
+    const queued = [...audio.active].filter(source => source.startAt > .32)
+    expect(queued.length).toBeGreaterThan(0)
+    composer.setContextState({ paused: true })
+    expect(queued.every(source => source.stopped && source.disconnected === 1 && !source.onended)).toBe(true)
+    audio.advance(.32 + duration)
+    composer.setContextState({})
+    playTo(1.1 + duration)
+    const played = audio.oscillators.filter(source => !source.stopped)
+    expect(played).toHaveLength(reference.audio.oscillators.length)
+    reference.audio.oscillators.forEach((source, index) => {
+      expect(played[index].hz).toBeCloseTo(source.hz)
+      expect(played[index].startAt).toBeCloseTo(source.startAt + (source.startAt > .32 ? duration : 0), 6)
+    })
+  })
+
   it('handles pause, suspended contexts, duplicate ticks and long frame gaps without catch-up bursts', () => {
     const { audio, composer } = setup({ paused: true })
     composer.tick()

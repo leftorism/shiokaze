@@ -22,7 +22,7 @@ h1{margin:5px 0 0;font:700 clamp(26px,2.3vw,42px)/1.2 var(--serif);letter-spacin
 #meter svg{width:30px;height:32px}
 #meter span{margin-left:7px;font-size:13px;letter-spacing:.05em}
 aside{right:clamp(19px,2.9vw,54px);gap:25px}
-.compass{position:relative;width:72px;height:72px;filter:drop-shadow(0 1px 3px #1e4259a1)}
+.compass{position:relative;width:72px;height:72px;background:#17485b52;border:1px solid #fff9dc88;border-radius:50%;backdrop-filter:blur(6px);filter:drop-shadow(0 1px 3px #1e4259a1)}
 #needle{transform-origin:40px 40px}
 #north{position:absolute;left:50%;top:50%;font:700 14px Georgia;text-shadow:0 0 3px #286077}
 #menuButton{border:1px solid #fff9dcbe;background:#17485b55;border-radius:100%;width:46px;height:46px;display:grid;place-items:center;backdrop-filter:blur(7px)}
@@ -63,7 +63,7 @@ dialog p{line-height:1.94;color:#527370;font-size:13px;margin:18px auto}
 #hud:has(#score:not([hidden])) #toast{top:20%}
 #direction{bottom:11%;font:600 clamp(15px,1.36vw,20px)/1.75 var(--serif);width:max-content;max-width:85vw}
 #direction:empty{display:none}
-#caption{font-size:clamp(19px,2.4vw,34px);text-shadow:0 2px 4px #123b50}
+#caption{font-size:clamp(19px,2.4vw,34px);text-shadow:0 1px 3px #103b49,0 2px 9px #103f50ea,0 0 18px #17485bc9}
 #journal,#conversation{background-color:#fff8e3;background-image:repeating-linear-gradient(107deg,#d6a45408 0 1px,transparent 1px 4px),repeating-linear-gradient(4deg,#aa6d3510 0 1px,transparent 1px 5px);border:1px solid #ffefc7;box-shadow:0 14px 45px #11373d54, inset 0 0 34px #d9b37633}
 #conversation{width:min(660px,93vw);margin:auto auto 5vh;text-align:left;padding:25px 33px 22px;border-radius:24px 8px 24px 8px}
 #conversation::backdrop{background:linear-gradient(transparent 50%,#113f4f66);backdrop-filter:none}

@@ -154,8 +154,9 @@ describe('交叉复审 · 飞行与输入', () => {
   it('P1-05 白鸥礁在越界帧按 19.5 米放行，低空仍拦截', () => {
     const { x, z, radius } = islands.reef
     const cross = (y: number) => {
-      const p = new PlayerPhysics({x, y, z: z - radius - .26})
-      Object.assign(p, {mode: 'glide', speed: 13, held: 1, yaw: Math.PI})
+      const p = new PlayerPhysics(buildings.tower)
+      run(p, STEP, { pressed: true, jump: true })
+      Object.assign(p, {x, y, z: z - radius - .26, vy: 0, mode: 'glide', speed: 13, held: 1, yaw: Math.PI})
       run(p,.2,{jump:true})
       return p
     }
@@ -195,7 +196,62 @@ describe('交叉复审 · 飞行与输入', () => {
   })
 })
 
+function terrainRayTargets() {
+  const scene = new THREE.Scene(), targets: THREE.Mesh[] = []
+  buildLand(scene)
+  const material = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide })
+  for (const land of scene.children as THREE.Mesh[]) {
+    const positions = land.geometry.getAttribute('position'), indices = land.geometry.index!.array
+    const cells = new Map<string, number[]>()
+    for (let offset = 0; offset < indices.length; offset += 3) {
+      const first = indices[offset]
+      const key = `${Math.floor(positions.getX(first) / 8)}:${Math.floor(positions.getZ(first) / 8)}`
+      if (!cells.has(key)) cells.set(key, [])
+      cells.get(key)!.push(first, indices[offset + 1], indices[offset + 2])
+    }
+    for (const cell of cells.values()) {
+      const geometry = new THREE.BufferGeometry().setAttribute('position', positions).setIndex(cell)
+      const box = geometry.boundingBox = new THREE.Box3(), point = new THREE.Vector3()
+      for (const vertex of cell) box.expandByPoint(point.fromBufferAttribute(positions, vertex))
+      geometry.boundingSphere = box.getBoundingSphere(new THREE.Sphere())
+      targets.push(new THREE.Mesh(geometry, material))
+    }
+  }
+  return targets
+}
+
 describe('取景、邻里与旅程', () => {
+  it('P1-14 港口案内板全排列逐帧切换及六座画架每 5° 真实网格零遮挡', () => {
+    vi.stubGlobal('innerWidth', 1920)
+    vi.stubGlobal('innerHeight', 1080)
+    const targets = terrainRayTargets(), player = new PlayerPhysics(board), rig = new CameraRig()
+    const ray = new THREE.Raycaster(), direction = new THREE.Vector3()
+    const check = () => {
+      rig.update(player, STEP)
+      const eye = rig.camera.position, focus = rig.focus
+      ray.far = eye.distanceTo(focus)
+      ray.set(eye, direction.subVectors(focus, eye).normalize())
+      expect(ray.far).toBeLessThan(700)
+      expect(eye.y).toBeGreaterThan(terrainHeight(eye.x, eye.z))
+      expect(focus.y).toBeGreaterThan(terrainHeight(focus.x, focus.z))
+      expect(ray.intersectObjects(targets, false).length, `${rig.index}:${rig.orbit} ${eye.toArray()} → ${focus.toArray()}`).toBe(0)
+    }
+    rig.update(player, STEP)
+    for (const from of signs[0].views) for (const to of signs[0].views) {
+      if (from === to) continue
+      rig.preview('guide', from)
+      rig.update(player, 1)
+      rig.preview('guide', to)
+      for (let tick = 0; tick < .92 / STEP; tick++) check()
+    }
+    for (const index of easels.keys()) {
+      rig.preview('sketch', index)
+      for (let angle = 0; angle < 360; angle += 5) {
+        rig.orbit = angle * Math.PI / 180
+        check()
+      }
+    }
+  }, 30000)
   it('P1-07/08/12 栈桥能读案内，灯果与画架隔开，风柱不抢焦点且不原地循环', () => {
     const p = new PlayerPhysics(), trip = new Expedition(p)
     expect(Math.abs(board.x)).toBeLessThan(2)

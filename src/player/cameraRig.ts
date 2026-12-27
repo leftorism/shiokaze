@@ -9,11 +9,16 @@ import type { PlayerPhysics } from './playerPhysics'
 // The margin also keeps the near clip plane out of the mountainside.
 export function clearSight(eye: THREE.Vector3, focus: THREE.Vector3) {
   const dx = eye.x - focus.x, dz = eye.z - focus.z
-  const samples = Math.max(1, Math.ceil(Math.hypot(dx, dz) / .23))
-  for (let i = 1; i <= samples; i++) {
-    const f = i / samples
-    const floor = terrainHeight(focus.x + f * dx, focus.z + f * dz)
-    eye.y = Math.max(eye.y, focus.y + (floor + .42 - focus.y) / f)
+  const samples = Math.max(1, Math.ceil(Math.hypot(dx, dz) / .12))
+  const ceiling = Math.max(focus.y + 340, 430)
+  eye.y = Math.min(eye.y, ceiling)
+  for (let index = 1; index <= samples; index++) {
+    const fraction = index / samples
+    const floor = terrainHeight(focus.x + fraction * dx, focus.z + fraction * dz) + .68
+    if (floor <= focus.y + (eye.y - focus.y) * fraction) continue
+    const slope = fraction < .08 ? fraction + .04 * (1 - fraction / .08) ** 2 : fraction
+    eye.y = Math.min(ceiling, Math.max(eye.y, focus.y + (floor - focus.y) / slope))
+    if (fraction < 1) focus.y = Math.max(focus.y, (floor - fraction * eye.y) / (1 - fraction))
   }
 }
 
@@ -90,9 +95,10 @@ export class CameraRig {
       const height = [36, 34, 29, 40, 41, 316][this.index]
       this.focus.set(wide ? 0 : site.x, wide ? 74 : site.y + 2.2, wide ? 25 : site.z)
       eye.set(Math.sin(angle) * radius, height, Math.cos(angle) * radius)
-      eye.multiplyScalar(Math.max(1, 1.19 / this.camera.aspect)).add(this.focus)
+      eye.multiplyScalar(clamp(1.19 / this.camera.aspect, 1, 3)).add(this.focus)
       eye.y = Math.max(eye.y, terrainHeight(eye.x, eye.z) + 23)
     }
+    this.focus.y = Math.max(this.focus.y, terrainHeight(this.focus.x, this.focus.z) + 2.2)
     clearSight(eye, this.focus)
     this.camera.lookAt(this.focus)
   }
@@ -185,7 +191,7 @@ export class CameraRig {
       const amount = step / 12, east = player.x + (x - player.x) * amount, south = player.z + (z - player.z) * amount
       let level = Math.max(0, terrainHeight(east, south))
       for (const site of blockers) {
-        if (Math.abs(east - site.x) < site.width * .52 && Math.abs(south - site.z) < site.depth * .55) level = Math.max(level, site.y + site.height)
+        if (Math.abs(east - site.x) < site.width * .5 + .85 && Math.abs(south - site.z) < site.depth * .5 + .9) level = Math.max(level, site.y + site.height)
       }
       high = Math.max(high, player.y + 1 + (level + .46 - player.y - 1) / amount)
     }

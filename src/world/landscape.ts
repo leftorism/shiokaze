@@ -1,6 +1,6 @@
 import * as THREE from 'three'
 import { gouache } from '../render/pixelRenderer'
-import { gridStride, islandIds, islands, road, shore, smooth, terrainHeight } from './islandTerrain'
+import { gridStride, islandIds, islands, road, shore, smooth, terrainHeight, terrainNormalY } from './islandTerrain'
 import { beam, box, cluster, group, pole, rock, seeded, sheet } from './model'
 import type { Parent, XYZ } from './model'
 
@@ -70,9 +70,12 @@ export function vegetation(parent: Parent) {
     const angle = rand() * 6.28, radius = 13 + rand() * 84
     const x = Math.sin(angle) * radius, z = Math.cos(angle) * radius - 32
     const path = road(x, z)
-    if (path.distance < 1.6 || path.distance > 4.5) continue
+    if (path.distance < 1.6 || path.distance > 4.5 || terrainNormalY(x, z) < .62) continue
     const y = terrainHeight(x, z)
-    for (let blade = -1; blade < 2; blade++) rock(parent, pick([0xf0d557, 0xdbe663, 0x689735]), x + .12 * blade, y + .11, z, .052, .23, .05).rotation.z = -.46 * blade
+    for (let blade = -1; blade < 2; blade++) {
+      const east = x + .12 * blade
+      if (terrainNormalY(east, z) >= .62) rock(parent, pick([0xf0d557, 0xdbe663, 0x689735]), east, terrainHeight(east, z) + .11, z, .052, .23, .05).rotation.z = -.46 * blade
+    }
     if (index % 3 === 0) rock(parent, pick([0xfff9d8, 0xffdf61, 0xf5996e]), x, y + .39, z, .12, .09, .12)
   }
 }

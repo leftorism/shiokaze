@@ -27,40 +27,61 @@ function windEffects(scene: THREE.Scene, props: ReturnType<typeof placeGLBSceneU
     ring.scale.setScalar(.56)
     root.add(ring)
   }
-  const buds = props.buds.map(({ root, site }) => {
-    const rings = Array.from({ length: 8 }, () => halo(0xf1ffdd))
-    root.add(...rings)
-    return { site, rings }
+  const capacity = props.buds.length * 8 + winds.length * 16
+  const geometry = new THREE.RingGeometry(.956, 1, 56)
+  const alpha = new THREE.InstancedBufferAttribute(new Float32Array(capacity), 1).setUsage(THREE.DynamicDrawUsage)
+  geometry.setAttribute('alpha', alpha)
+  const material = new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true,
+    vertexShader: `attribute float alpha; varying vec4 tint;
+      void main(){tint=vec4(instanceColor,alpha);gl_Position=projectionMatrix*modelViewMatrix*instanceMatrix*vec4(position,1.);}`,
+    fragmentShader: `varying vec4 tint; void main(){gl_FragColor=tint;}`,
   })
+  const rings = new THREE.InstancedMesh(geometry, material, capacity)
+  rings.name = 'WindRings'
+  rings.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
+  rings.frustumCulled = rings.visible = false
+  rings.count = 0
+  scene.add(rings)
+  const transform = new THREE.Object3D(), budTint = new THREE.Color(0xf1ffdd), tunnelTint = new THREE.Color(0xa7fff2)
+  function emit(radius: number, opacity: number, tint: THREE.Color) {
+    transform.scale.setScalar(radius)
+    transform.updateMatrix()
+    rings.setMatrixAt(rings.count, transform.matrix)
+    rings.setColorAt(rings.count, tint)
+    alpha.setX(rings.count++, opacity)
+  }
   const tunnels = winds.map(site => {
-    const root = group(scene, site.x, site.y + 3, site.z)
-    root.lookAt(site.to.x, site.y + 3, site.to.z)
-    const rings = Array.from({ length: 16 }, () => halo(0xa7fff2))
-    root.add(...rings)
-    return { site, root, rings }
+    const dx = site.to.x - site.x, dz = site.to.z - site.z
+    return { site, dx, dz, yaw: Math.atan2(dx, dz) }
   })
   const waves = Array.from({ length: 3 }, () => halo(0xfff6a2))
   scene.add(...waves)
   return (player: PlayerPhysics, seconds: number) => {
-    for (const { site, rings } of buds) {
-      const open = player.awake.has(site.id)
-      rings.forEach((ring, index) => {
-        ring.visible = open
-        const phase = (index / rings.length + seconds * .37) % 1
-        ring.position.y = 1 + phase * player.flowerLift(site)
-        ring.rotation.x = 1.53 + Math.sin(seconds + index) * .16
-        ring.scale.setScalar(1.3 + phase * 1.8)
-        ring.material.opacity = .57 * (1 - phase)
-      })
+    rings.count = 0
+    for (const { site } of props.buds) {
+      if (!player.awake.has(site.id)) continue
+      for (let index = 0; index < 8; index++) {
+        const phase = (index / 8 + seconds * .37) % 1
+        transform.position.set(site.x, site.y + 1 + phase * player.flowerLift(site), site.z)
+        transform.rotation.set(1.53 + Math.sin(seconds + index) * .16, 0, 0)
+        emit(1.3 + phase * 1.8, .57 * (1 - phase), budTint)
+      }
     }
-    for (const { site, root, rings } of tunnels) {
-      root.visible = player.awake.has(site.id)
-      rings.forEach((ring, index) => {
-        const phase = (index / rings.length + seconds * .16) % 1
-        ring.position.z = distance(site, site.to) * phase
-        ring.scale.setScalar(2.4 + Math.sin(phase * 22) * .36)
-        ring.material.opacity = .53 * Math.sin(phase * Math.PI)
-      })
+    for (const { site, dx, dz, yaw } of tunnels) {
+      if (!player.awake.has(site.id)) continue
+      transform.rotation.set(0, yaw, 0)
+      for (let index = 0; index < 16; index++) {
+        const phase = (index / 16 + seconds * .16) % 1
+        transform.position.set(site.x + dx * phase, site.y + 3, site.z + dz * phase)
+        emit(2.4 + Math.sin(phase * 22) * .36, .53 * Math.sin(phase * Math.PI), tunnelTint)
+      }
+    }
+    rings.visible = rings.count > 0
+    if (rings.visible) {
+      rings.instanceMatrix.needsUpdate = true
+      rings.instanceColor!.needsUpdate = true
+      alpha.needsUpdate = true
     }
     waves.forEach((ring, index) => {
       const phase = (1.6 - player.song - index * .21) / 1.18
@@ -139,12 +160,13 @@ export function buildWorld() {
   scene.add(glint, new THREE.HemisphereLight(0xbceaff, 0xffd98a, 1.35))
   const ocean = atmosphere(scene)
   buildLand(scene)
-  const staticProps = group(scene)
-  const { falls, chimeWind } = buildProps(staticProps, scene)
-  portDetails(staticProps)
-  vegetation(staticProps)
-  skyline(staticProps)
-  batch(staticProps, true, true)
+  const structures = group(scene), scenery = group(scene)
+  const { falls, chimeWind } = buildProps(structures, scene, scenery)
+  batch(structures, true, true)
+  portDetails(scenery)
+  vegetation(scenery)
+  skyline(scenery)
+  batch(scenery, false, true)
   const skiff = buildSkiff(scene)
   const upgrade = placeGLBSceneUpgrade(scene, model, { finds, cones, shards })
   const wind = windEffects(scene, upgrade.props)

@@ -10,7 +10,7 @@ import { squirrelAvatar } from './player/squirrelAvatar'
 import { CameraRig } from './player/cameraRig'
 import { boatDeck } from './player/boatController'
 import { Expedition, names, neighbors } from './game/expedition'
-import type { Activity, Neighbor } from './game/expedition'
+import type { Activity, Candidate, Interaction, Neighbor } from './game/expedition'
 import { neighborsBook, replies, talk } from './game/dialogue'
 import type { Choice } from './game/dialogue'
 import { Flight, Rally, rings } from './game/activities'
@@ -191,7 +191,7 @@ function openBook(card = false) {
   bookState.opened()
 }
 journey.hooks = { talk: converse, play, score: (area, mode) => sound.score(area, mode), journal: () => openBook() }
-element('journalButton').onclick = () => { if (!game && !seat && opening >= 6) openBook() }
+element('journalButton').onclick = () => { if (!game && opening >= 6) openBook() }
 function startShow() {
   if (!journey.canPerform()) return
   clearKeys()
@@ -203,9 +203,9 @@ function startShow() {
   player.playFlute()
   sound.perform(full)
 }
-function endShow(interrupted = false) {
-  const cancelled = interrupted && (!show || show.time < 2)
-  const full = !cancelled && journey.perform()
+function endShow(mode: 'complete' | 'escape' | 'abort' = 'complete') {
+  if (!show) return
+  const cancelled = mode === 'abort' || (mode === 'escape' && show.time < 2)
   player.song = 0
   show = undefined
   sound.end()
@@ -213,7 +213,7 @@ function endShow(interrupted = false) {
   rig.preview(null)
   rig.update(player, STEP)
   if (cancelled) return
-  if (full) openBook(true)
+  if (journey.perform()) openBook(true)
   else toast('已登顶 · 最高音还缺一枚古铜音簧，去红叶岚岛听听风吧')
 }
 function toggleMenu() {
@@ -251,30 +251,23 @@ element('return').onclick = () => {
   rig.preview(null)
   toggleMenu()
 }
-function interaction(): { label: string; start?: () => void; notice?: string } {
+const groundActions: Candidate[] = [
+  ...benches.map(site => ({ site, radius: 1.65, label: '坐下歇息', enabled: () => player.mode === 'walk', start: () => sit(site) })),
+  ...waystones.map(site => ({ site, radius: 3.1, label: '读地藏旁的路笺', start: () => toast(site.text) })),
+  { site: buildings.tower, radius: 4.9, get label() { return journey.hasCopperReed ? '奏响四岛共鸣' : '吹响大风铃橹' },
+    enabled: () => journey.canPerform(), start: startShow },
+  ...signs.map(site => ({ site, radius: 2.8, label: `案内板 · ${site.name}`, start: () => { sign = site; rig.preview('guide', sign.views[0]) } })),
+  ...easels.map((site, index) => ({ site, radius: 2.55, label: '写生取景', start: () => rig.preview('sketch', index) })),
+  ...windSites.map(site => ({ site, radius: 6, label: site.id.startsWith('flower') ? '吹笛唤醒旋风花' : '吹笛唤醒横风带',
+    enabled: () => !player.awake.has(site.id) })),
+  ...piles.map(site => ({ site, radius: 2.55, label: '吹散落叶', enabled: () => !journey.opened.has(site.id),
+    start: () => { player.playFlute(); sound.cue('flute'); journey.rustle(seconds) } })),
+]
+function interaction(): Interaction {
   if (player.riding) return { label: player.pierLanding ? '跳上栈桥' : '跳入海中' }
   if (docks.some(dock => near(player, dock.bell, 2.45))) return { label: '敲铃呼船', notice: '邮便小木船已靠泊' }
   if (distance(player, player.boat) <= 4.5 && Math.abs(player.y - boatDeck) <= 2.6) return { label: '登上邮便小木船' }
-  const bench = benches.find(site => near(player, site, 1.65))
-  if (bench && player.mode === 'walk') return { label: '坐下歇息', start: () => sit(bench) }
-  const stone = waystones.find(site => near(player, site, 3.1))
-  if (stone) return { label: '读地藏旁的路笺', start: () => toast(stone.text) }
-  if (journey.canPerform()) return { label: journey.hasCopperReed ? '奏响四岛共鸣' : '吹响大风铃橹', start: startShow }
-  const board = signs.find(site => near(player, site, 2.8))
-  if (board) return { label: `案内板 · ${board.name}`, start: () => { sign = board; rig.preview('guide', sign.views[0]) } }
-  const npc = names.find(name => near(player, neighbors[name], 2.3))
-  const easel = easels.findIndex(site => near(player, site, 2.55))
-  if (easel >= 0 && (!npc || distance(player, easels[easel]) < distance(player, neighbors[npc]))) return { label: '写生取景', start: () => rig.preview('sketch', easel) }
-  const wind = windSites.find(site => !player.awake.has(site.id) && near(player, site, 2.1))
-  if (wind && (!npc || distance(player, wind) < distance(player, neighbors[npc]))) {
-    return { label: wind.id.startsWith('flower') ? '吹笛唤醒旋风花' : '吹笛唤醒横风带' }
-  }
-  const event = journey.nearbyEvent()
-  if (event) return event
-  if (piles.some(pile => !journey.opened.has(pile.id) && near(player, pile, 2.55))) return { label: '吹散落叶', start: () => { player.playFlute(); sound.cue('flute'); journey.rustle(seconds) } }
-  const site = windSites.find(site => !player.awake.has(site.id) && near(player, site, 6))
-  if (site) return { label: site.id.startsWith('flower') ? '吹笛唤醒旋风花' : '吹笛唤醒横风带' }
-  return { label: '' }
+  return journey.nearbyEvent(groundActions) ?? { label: '' }
 }
 function previewKey(code: string) {
   const sketch = rig.view === 'sketch'
@@ -302,11 +295,6 @@ window.addEventListener('keydown', event => {
     if (moving || code === 'Space' || code === 'Escape' || code.startsWith('Arrow')) finishOpening()
     if (!moving) return
   }
-  if (seat && (moving || ['KeyE', 'Space', 'Escape', 'KeyJ'].includes(code))) {
-    stand()
-    if (!moving) return
-  }
-  if (seat && !moving && !code.startsWith('Arrow')) return
   if (code === 'F1') { setStyle((renderer.style + 1) % styles.length); return }
   if (book.open) {
     if (code === 'Tab' || code === 'Escape') bookState.close()
@@ -328,7 +316,12 @@ window.addEventListener('keydown', event => {
     }
     return
   }
-  if (show) { if (code === 'Escape') endShow(true); return }
+  if (seat && (moving || ['KeyE', 'Space', 'Escape', 'KeyJ'].includes(code))) {
+    stand()
+    if (!moving) return
+  }
+  if (seat && !code.startsWith('Arrow') && code !== 'Tab' && code !== 'KeyR') return
+  if (show) { if (code === 'Escape') endShow('escape'); return }
   if (rig.view) { previewKey(code); return }
   if (code === 'Escape') { toggleMenu(); return }
   if (menu.open) return
@@ -348,7 +341,7 @@ window.addEventListener('blur', clearKeys)
 document.addEventListener('visibilitychange', () => {
   clearKeys()
   if (document.hidden) {
-    if (show) endShow(true)
+    if (show) endShow('abort')
     sound.background()
   } else {
     lastFrame = performance.now()
@@ -383,7 +376,17 @@ function simulate() {
   const input = idle()
   const pan = axis('ArrowRight', 'ArrowLeft'), tilt = axis('ArrowDown', 'ArrowUp')
   if (pan || tilt) rig.rotate(pan * STEP * 2.25, tilt * STEP * 1.42)
-  if (seat) { rig.update(player, STEP); return }
+  if (seat) {
+    player.song = Math.max(0, player.song - STEP)
+    if (pressed.has('KeyR')) {
+      if (player.playFlute()) journey.save()
+      sound.cue('flute')
+      journey.rustle(seconds)
+    }
+    pressed.clear()
+    rig.update(player, STEP)
+    return
+  }
   input.instantSpin = pressed.has('KeyJ')
   input.forward = axis('KeyW', 'KeyS')
   input.right = axis('KeyD', 'KeyA')

@@ -594,9 +594,10 @@ def garden(part):
         for level in (.808, .854, .994):
             post.turn(TIMBER, ORIGIN, [(level, .09), (level + .036, .09)], 10)
     part.tube(WALNUT, [(-.893, .91, -.347), (-.893, .91, .347)], .048, 8)
-    rocker = part.at((-.893, .91, 0), roll=pi / 2 - .319).at((0, -.782, 0))
+    rocker = Part('ShishiOdoshiTube').at(roll=pi / 2 - .319).at((0, -.782, 0))
     bamboo(rocker, 1.412, .133, -.131)
     rocker.turn(WALNUT, ORIGIN, [(.718, .146), (.837, .146)], 12)
+    part.rocker = rocker
     for index, (east, forward, radius) in enumerate(((-1.873, .213, .294), (-1.577, -.266, .329),
                                                     (-.36, -.427, .244), (-.232, .516, .196),
                                                     (.992, -.278, .236), (-1.112, .379, .216))):
@@ -788,14 +789,15 @@ def bake(data, style, destination):
     bpy.data.meshes.remove(source)
 
 
-def assemble(part):
-    root = bpy.data.objects.new(part.name, None)
-    bpy.context.scene.collection.objects.link(root)
+def assemble(part, pivot=None):
+    root = pivot or bpy.data.objects.new(part.name, None)
+    if pivot is None:
+        bpy.context.scene.collection.objects.link(root)
     merged = defaultdict(geometry)
     for (material, style), data in part.cages.items():
         bake(data, style, merged[material])
     for material, (points, faces, colors) in merged.items():
-        name = part.name + '_' + material
+        name = part.name if pivot else part.name + '_' + material
         mesh = bpy.data.meshes.new(name)
         mesh.from_pydata(points, [], faces)
         assert not mesh.validate(), name
@@ -812,6 +814,12 @@ def assemble(part):
         obj = bpy.data.objects.new(name, mesh)
         obj.parent = root
         bpy.context.scene.collection.objects.link(obj)
+    if part.name == 'ShishiOdoshi':
+        hinge = bpy.data.objects.new('ShishiOdoshiPivot', None)
+        hinge.location = (-.893, 0, .91)
+        hinge.parent = root
+        bpy.context.scene.collection.objects.link(hinge)
+        assemble(part.rocker, hinge)
 
 
 def build():
@@ -897,11 +905,17 @@ def verify():
         count = 0
         for child in root['children']:
             node = nodes[child]
+            if node['name'] == 'ShishiOdoshiPivot':
+                assert name == 'ShishiOdoshi' and np.allclose(node['translation'], [-.893, .91, 0])
+                tube, = node['children']
+                node = nodes[tube]
+                assert node['name'] == 'ShishiOdoshiTube'
             assert not any(key in obj for obj in (node, root) for key in ('matrix', 'scale', 'rotation', 'translation'))
             primitive, = doc['meshes'][node['mesh']]['primitives']
             slot = doc['materials'][primitive['material']]['name']
-            assert slot not in slots and primitive.get('mode', 4) == 4
-            slots.add(slot)
+            key = node['name'] if node['name'] == 'ShishiOdoshiTube' else slot
+            assert key not in slots and primitive.get('mode', 4) == 4
+            slots.add(key)
             attrs = primitive['attributes']
             points, normals, colors = [data(attrs[key]) for key in ('POSITION', 'NORMAL', 'COLOR_0')]
             triangles = data(primitive['indices']).reshape(-1, 3)
@@ -921,6 +935,8 @@ def verify():
             count += len(triangles)
             draws += 1
         assert 'Pigment' in slots and count > 0
+        if name == 'ShishiOdoshi':
+            assert 'ShishiOdoshiTube' in slots
         print(name, count, 'triangles,', len(slots), 'primitives')
         total += count
     assert total < 130_000

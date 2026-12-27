@@ -218,3 +218,7 @@ export function terrainHeight(x: number, z: number) {
 export function terrainSlope(x: number, z: number) {
   return Math.hypot(terrainHeight(x + .4, z) - terrainHeight(x - .4, z), terrainHeight(x, z + .4) - terrainHeight(x, z - .4)) / .8
 }
+
+export function terrainNormalY(x: number, z: number) {
+  return 1 / Math.hypot(1, terrainSlope(x, z))
+}

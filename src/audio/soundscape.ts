@@ -16,6 +16,7 @@ type Zone = 'harbor' | 'garden' | 'summit'
 type MusicScene = Pick<MusicContextState, 'island' | 'area' | 'minigame' | 'resting'>
 type Cue = 'flute' | 'spin' | 'pinecone' | 'glass' | 'rally' | 'ring' | 'fruit' | 'paper'
 const musicLevel = .72
+type Stop = (until?: number) => void
 const scale = [0, 2, 4, 7, 9]
 const pitch = (degree: number) => 146.83 * 2 ** (Math.floor(degree / 5) + scale[(degree % 5 + 5) % 5] / 12)
 const chords = [[0, 3, 7, 9], [-1, 2, 5, 8], [-3, 0, 4, 6], [-2, 1, 5, 7]]
@@ -26,13 +27,16 @@ export class Soundscape {
   private backgrounded = false
   private master!: GainNode
   private music!: GainNode
+  private ambientBus!: GainNode
+  private ambientPaused = false
   private composer?: GhibliComposer
   private noise!: AudioBuffer
   private surf!: GainNode
   private wind!: GainNode
   private waterfall!: GainNode
-  private voices = new Map<() => void, GainNode>()
-  private loops = new Set<() => void>()
+  private voices = new Map<Stop, GainNode>()
+  private loops = new Set<Stop>()
+  private draining = new Map<Stop, GainNode | undefined>()
   private ambientAt = [0, 0, 0, 0]
   private openingBus?: GainNode
   get musicTheme() { return this.composer?.getActiveTheme() ?? null }
@@ -61,6 +65,8 @@ export class Soundscape {
       this.music = audio.createGain()
       this.music.gain.value = musicLevel
       this.music.connect(this.master)
+      this.ambientBus = audio.createGain()
+      this.ambientBus.connect(this.master)
       this.composer = new GhibliComposer(audio, this.music)
       this.noise = audio.createBuffer(1, audio.sampleRate * 3, audio.sampleRate)
       const samples = this.noise.getChannelData(0)
@@ -81,15 +87,26 @@ export class Soundscape {
   adjust(journey: Expedition) {
     if (this.context) this.master.gain.setTargetAtTime(journey.muted ? 0 : journey.volume, this.context.currentTime, .045)
   }
-  private track(source: AudioScheduledSourceNode, bus: GainNode | undefined, ...nodes: AudioNode[]) {
+  private track(source: AudioScheduledSourceNode, start: number, bus: GainNode | undefined, ...nodes: AudioNode[]) {
     const release = () => {
       source.onended = null
       source.disconnect()
       for (const node of nodes) node.disconnect()
       this.voices.delete(stop)
       this.loops.delete(stop)
+      if (this.draining.delete(stop)) {
+        if (bus && ![...this.draining.values()].includes(bus)) bus.disconnect()
+        if (this.backgrounded && !this.draining.size) this.setBackground(true)
+      }
     }
-    const stop = () => {
+    const stop: Stop = until => {
+      if (until && start < this.context!.currentTime) {
+        this.voices.delete(stop)
+        this.loops.delete(stop)
+        this.draining.set(stop, bus)
+        source.stop(until)
+        return
+      }
       source.stop()
       release()
     }
@@ -104,9 +121,9 @@ export class Soundscape {
     noise.buffer = this.noise
     noise.loop = !length
     gain.gain.value = 0
-    noise.connect(filter).connect(gain).connect(this.master)
-    this.track(noise, length ? this.master : undefined, filter, gain)
+    noise.connect(filter).connect(gain).connect(length ? this.master : this.ambientBus)
     const now = audio.currentTime
+    this.track(noise, now, length ? this.master : undefined, filter, gain)
     noise.start(now, Math.random() * 2)
     if (length) {
       gain.gain.linearRampToValueAtTime(amount, now + length * .14)
@@ -125,7 +142,7 @@ export class Soundscape {
     gain.gain.linearRampToValueAtTime(level, start + attack)
     gain.gain.exponentialRampToValueAtTime(.00004, start + duration)
     sound.connect(gain).connect(output)
-    this.track(sound, output, gain)
+    this.track(sound, start, output, gain)
     sound.start(start)
     sound.stop(start + duration + .01)
   }
@@ -199,6 +216,10 @@ export class Soundscape {
       island: scene.island, area: this.area, minigame: scene.minigame, resting: scene.resting,
       mode: player.mode, speed: player.speed, paused,
     })
+    if (paused !== this.ambientPaused) {
+      this.ambientPaused = paused
+      this.ambientBus.gain.setTargetAtTime(paused ? 0 : 1, audio.currentTime, .025)
+    }
     if (paused || audio.state !== 'running') return
     this.composer.tick(audio.currentTime)
     if (!this.loops.size) {
@@ -278,24 +299,40 @@ export class Soundscape {
     if (full) for (const note of [0,3,7,10,15]) this.pluck(note, 12 + note * .035, 'summit', bus, 1.25)
   }
   end(all = false) {
+    const bus = this.ensemble ?? this.openingBus
+    const now = this.context?.currentTime ?? 0
+    const until = !all && this.context?.state === 'running' ? now + .025 : undefined
+    if (bus && until) {
+      bus.gain.setValueAtTime(bus.gain.value, now)
+      bus.gain.linearRampToValueAtTime(0, until)
+    }
     if (all) {
       this.composer?.stopAll()
+      if (!this.backgrounded) for (const stop of this.draining.keys()) stop()
       for (const stop of this.loops) stop()
       this.ambientAt.fill(0)
       this.foot = 0
     }
-    for (const [stop, bus] of this.voices) {
-      if (all || bus === this.ensemble || bus === this.openingBus) stop()
+    for (const [stop, output] of this.voices) {
+      if (all || output === bus) stop(until)
     }
     if (this.context && (this.ensemble || this.openingBus)) {
       this.music.gain.setTargetAtTime(musicLevel, this.context.currentTime, .42)
     }
-    this.ensemble?.disconnect()
-    this.openingBus?.disconnect()
+    if (bus && ![...this.draining.values()].includes(bus)) bus.disconnect()
     this.ensemble = this.openingBus = undefined
   }
   background() {
+    if (this.backgrounded || !this.context) return
+    this.backgrounded = true
+    this.end()
+    if (this.context.state === 'running') {
+      const now = this.context.currentTime
+      this.ambientPaused = true
+      this.ambientBus.gain.setTargetAtTime(0, now, .005)
+      for (const stop of this.loops) stop(now + .025)
+    }
     this.end(true)
-    this.setBackground(true)
+    if (!this.draining.size) this.setBackground(true)
   }
 }

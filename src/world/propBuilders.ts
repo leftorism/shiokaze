@@ -113,6 +113,10 @@ function valley(parent: Parent, scene: Parent) {
     else rock(pool, 0x788572, 5.1, 6, offset - 3, 1.2, 3.6, 1.27)
     box(falls, index % 2 ? 0xb4eee4 : 0x78d3db, -.22, 4.74, offset, .38, 9.5, .47)
     oval(falls, 0xf2ffff, -.45, .24, offset, .77, .45, .55)
+    const ripple = Math.sin(index * 2.39)
+    rock(pool, index % 2 ? 0x788e87 : 0x8ca49b, 4.68 + .13 * ripple, 9.16, offset - 3, .73, .64 + .12 * ripple, .68)
+    oval(pool, 0xf4ffff, 3.83, 9.47 + .07 * ripple, offset - 3, .52, .32 + .06 * ripple, .46)
+    oval(pool, 0xf4ffff, 3.63 + .08 * ripple, 9.26, offset - 2.8, .28, .19, .23)
   }
   return falls
 }
@@ -124,6 +128,11 @@ function trailFurniture(parent: Parent) {
     const a = terrainHeight(from.x, from.z), b = terrainHeight(to.x, to.z)
     const tread = box(parent, index % 2 ? 0xb1b9ab : 0xc3c8b6, (from.x + to.x) / 2, (a + b) / 2 - .23, (from.z + to.z) / 2, 2.19, .58, Math.hypot(width, b - a) + .08)
     tread.rotation.set(-Math.atan2(b - a, width), Math.atan2(to.x - from.x, to.z - from.z), 0, 'YXZ')
+    for (const side of [-1, 1]) {
+      const edge = box(parent, index % 3 ? 0x859b94 : 0x9faf9e, tread.position.x, tread.position.y + .23, tread.position.z, .23, .28, tread.scale.z - .04)
+      edge.rotation.copy(tread.rotation)
+      edge.translateX(side * 1.13)
+    }
   }
   const terrace = at(parent, lookout)
   for (let index = 0; index < 18; index++) box(terrace, index % 2 ? timber : honey, index * .5 - 4.25, -.11, 0, .49, .22, 5)
@@ -139,9 +148,9 @@ function trailFurniture(parent: Parent) {
   for (let index = -5; index <= 5; index++) box(platform, index % 2 ? timber : honey, index * .38, -.062, 0, .37, .18, 3.1)
 }
 
-export function buildProps(parent: Parent, scene: Parent) {
+export function buildProps(parent: Parent, scene: Parent, details: Parent = parent) {
   piers(parent)
-  scenery(parent, scene)
+  scenery(details, scene)
   trailFurniture(parent)
   for (const site of lanterns) landmark(scene, 'StoneLantern', site, .9)
   for (const site of waystones) landmark(scene, 'Jizo', site)
@@ -165,7 +174,7 @@ export function buildProps(parent: Parent, scene: Parent) {
     })
     bells.forEach(bell => { bell.rotation.z = wind.x * .077 * Math.sin(seconds * 1.6) })
   }
-  return { falls: valley(parent, scene), chimeWind }
+  return { falls: valley(details, scene), chimeWind }
 }
 
 export function buildSkiff(scene: Parent) {

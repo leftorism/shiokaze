@@ -7,6 +7,12 @@ export const libraries = [
   'architecture', 'flora', 'props', 'wildlife',
 ] as const
 export type Library = typeof libraries[number]
+export const houseModels = {
+  post: 'PostOffice', inn: 'TownInn', fishery: 'FisheryHouse', mill: 'WatermillHouse',
+  ryokan: 'OnsenRyokan', glass: 'GlassWorkshop',
+} as const
+const houses = new Set<string>(Object.values(houseModels))
+const structures = new Set([...houses, 'Lighthouse', 'TaikoBridge', 'Waterwheel', 'Torii', 'Belfry', 'FishingSkiff'])
 let originals = new Map<Library, THREE.Group>()
 
 export function joint(root: THREE.Object3D, name: string) {
@@ -15,18 +21,18 @@ export function joint(root: THREE.Object3D, name: string) {
   return node
 }
 
-function paintMaterial(source: THREE.MeshStandardMaterial, vertexColors: boolean) {
+function paintMaterial(source: THREE.MeshStandardMaterial, vertexColors: boolean, occluder: boolean) {
   if (source.transparent || source.opacity < 1) {
     source.transparent = true
     source.depthWrite = false
     if (!source.emissive.getHex()) source.emissive.set(0x52b8c6)
     return source
   }
-  const paint = gouache(source.color.getHex(), vertexColors ? 'painted' : 'solid')
+  const paint = gouache(source.color.getHex(), vertexColors ? 'painted' : 'solid', occluder)
   if (!source.emissive.getHex()) return paint
   const emissive = source.emissive.clone().multiplyScalar(source.emissiveIntensity)
   return new THREE.ShaderMaterial({
-    name: source.name, side: paint.side, vertexColors,
+    name: source.name, side: paint.side, vertexColors, defines: paint.defines,
     uniforms: { ...paint.uniforms, emissive: { value: emissive } },
     vertexShader: paint.vertexShader,
     fragmentShader: `
@@ -41,14 +47,17 @@ function paintMaterial(source: THREE.MeshStandardMaterial, vertexColors: boolean
   })
 }
 
-export function paintModel(root: THREE.Group) {
+export function paintModel(root: THREE.Group, library?: Library) {
   root.traverse(mesh => {
     if (!(mesh instanceof THREE.Mesh)) return
     const vertexColors = mesh.geometry.hasAttribute('color')
-    const convert = (source: THREE.MeshStandardMaterial) => paintMaterial(source, vertexColors)
+    let asset: THREE.Object3D = mesh
+    while (asset.parent && asset.parent !== root) asset = asset.parent
+    const convert = (source: THREE.MeshStandardMaterial) => paintMaterial(source, vertexColors, houses.has(asset.name))
     mesh.material = Array.isArray(mesh.material) ? mesh.material.map(convert) : convert(mesh.material)
     const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material]
-    if (materials.every(material => !material.transparent)) mesh.layers.enable(1)
+    const caster = library === 'hefeng' || library === 'neighbors' || library === 'post_skiff' || structures.has(asset.name)
+    if (caster && materials.every(material => !material.transparent)) mesh.layers.enable(1)
     else mesh.layers.disable(1)
   })
   return root
@@ -60,7 +69,7 @@ export async function loadModels(read?: (name: Library) => ArrayBuffer | Promise
     try {
       const gltf = read ? await loader.parseAsync(await read(name), '') :
         await loader.loadAsync(`${import.meta.env.BASE_URL}models/${name}.glb`)
-      return [name, paintModel(gltf.scene)] as const
+      return [name, paintModel(gltf.scene, name)] as const
     } catch (cause) {
       throw new Error(`无法加载 ${name}.glb`, { cause })
     }

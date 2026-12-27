@@ -5,12 +5,14 @@ import type { Point } from '../src/world/islandTerrain'
 import { benches, blockers, board, breakwater, bridges, buildings, DECK, docks, easels, flowers, ground, inWarmth, lanterns, lookout, obstructed, spawn, sunbeams, walkingSurface, winds, windSites } from '../src/world/islandLayout'
 import type { XYZ } from '../src/world/model'
 import { buildWorld } from '../src/world/worldBuilder'
-import { joint } from '../src/render/models'
-import { Expedition, neighbors } from '../src/game/expedition'
+import { joint, model } from '../src/render/models'
+import { Expedition, names, neighbors } from '../src/game/expedition'
+import { residentModels } from '../src/entities/npcs'
+import { squirrelAvatar } from '../src/player/squirrelAvatar'
 import { cones, piles, trinkets } from '../src/game/trails'
 import { PlayerPhysics } from '../src/player/playerPhysics'
 import { navigable } from '../src/player/boatController'
-import { styles } from '../src/render/pixelRenderer'
+import { ShadowCamera, styles } from '../src/render/pixelRenderer'
 
 describe('四季内海', () => {
   it.each([
@@ -135,13 +137,69 @@ describe('实景地标与交互锚点', () => {
 
 describe('实际场景网格与物理支撑面', () => {
   let world: ReturnType<typeof buildWorld>
-  let staticMeshes: THREE.Object3D[]
+  let staticMeshes: THREE.InstancedMesh[]
 
   beforeAll(() => {
     world = buildWorld()
     world.scene.updateMatrixWorld(true)
     staticMeshes = world.scene.getObjectsByProperty('isInstancedMesh', true)
-      .filter(mesh => mesh instanceof THREE.InstancedMesh && mesh.instanceColor !== null)
+      .filter((mesh): mesh is THREE.InstancedMesh => mesh instanceof THREE.InstancedMesh && mesh.instanceColor !== null)
+  })
+
+  it('四岛俯瞰阴影视锥内的实际网格提交保持在 55 万三角形以内', () => {
+    const focus = new THREE.Vector3(0, 74, 25)
+    const player = new PlayerPhysics(easels[5]), camera = new THREE.PerspectiveCamera(52, 16 / 9, .16, 950)
+    const journey = new Expedition(player)
+    for (const site of windSites) player.awake.add(site.id)
+    camera.position.set(0, 390, 135)
+    camera.lookAt(focus)
+    camera.updateMatrixWorld()
+    world.update(player, 1, camera, focus, journey)
+    const actors = new THREE.Scene()
+    world.scene.add(actors)
+    for (const name of names) if (distance(focus, neighbors[name]) < 65) model('neighbors', residentModels[name], actors).position.copy(neighbors[name])
+    const avatar = squirrelAvatar(actors)
+    avatar.update(player, 1)
+    world.scene.updateMatrixWorld(true)
+    const light = new ShadowCamera()
+    light.frame(focus)
+    const frustum = new THREE.Frustum().setFromProjectionMatrix(light.projectionMatrix.clone().multiply(light.matrixWorldInverse))
+    let triangles = 0
+    world.scene.traverseVisible(mesh => {
+      if (!(mesh instanceof THREE.Mesh) || !light.layers.test(mesh.layers) || (mesh.frustumCulled && !frustum.intersectsObject(mesh))) return
+      const count = mesh instanceof THREE.InstancedMesh ? mesh.count : 1
+      triangles += (mesh.geometry.index ?? mesh.geometry.getAttribute('position')).count / 3 * count
+    })
+    actors.removeFromParent()
+    expect(triangles).toBeGreaterThan(200000)
+    expect(triangles).toBeLessThan(550000)
+  })
+
+  it('112 个透明风环只占一次绘制，未唤醒实例完全退出提交', () => {
+    const player = new PlayerPhysics(), journey = new Expedition(player)
+    const camera = new THREE.PerspectiveCamera(), focus = new THREE.Vector3()
+    const batches = world.scene.getObjectsByProperty('name', 'WindRings')
+    expect(batches).toHaveLength(1)
+    const rings = batches[0] as THREE.InstancedMesh<THREE.RingGeometry, THREE.ShaderMaterial>
+    expect(rings).toBeInstanceOf(THREE.InstancedMesh)
+    expect(rings.material).toMatchObject({ transparent: true, depthWrite: false, forceSinglePass: true })
+    expect(rings.layers.isEnabled(1)).toBe(false)
+    for (const [sites, expected] of [[windSites, 112], [[flowers[0]], 8], [[winds[0]], 16], [[], 0]] as const) {
+      player.awake.clear()
+      for (const site of sites) player.awake.add(site.id)
+      world.update(player, 1, camera, focus, journey)
+      expect(rings.visible).toBe(expected > 0)
+      expect(rings.count).toBe(expected)
+      for (let index = 0; index < expected; index++) {
+        const alpha = rings.geometry.getAttribute('alpha').getX(index)
+        expect(alpha).toBeGreaterThanOrEqual(0)
+        expect(alpha).toBeLessThanOrEqual(1)
+        expect(rings.instanceColor!.getX(index)).toBeGreaterThan(0)
+        const matrix = new THREE.Matrix4()
+        rings.getMatrixAt(index, matrix)
+        expect(matrix.determinant()).toBeGreaterThan(0)
+      }
+    }
   })
 
   function placed(name: string, site: Point) {
@@ -159,6 +217,33 @@ describe('实际场景网格与物理支撑面', () => {
     expect(first, `${Array.isArray(target) ? '静态批次' : target.name} @ ${origin}`).toBeDefined()
     return first.point
   }
+
+  it('九条瀑布水帘顶面被泡沫遮盖，青石侧缘不侵占步道中心', () => {
+    const foam = staticMeshes.filter(mesh => mesh.geometry instanceof THREE.SphereGeometry)
+    for (let index = -4; index <= 4; index++) {
+      for (const east of [-.17, 0, .17]) {
+        const cap = hit(foam, [-68.12 + east, 42, -30 + index * .45])
+        expect(cap.y).toBeGreaterThan(39.49)
+      }
+    }
+    const matrix = new THREE.Matrix4(), point = new THREE.Vector3()
+    let edges = 0
+    for (const mesh of staticMeshes) {
+      if (!(mesh.geometry instanceof THREE.BoxGeometry)) continue
+      for (let index = 0; index < mesh.count; index++) {
+        mesh.getMatrixAt(index, matrix)
+        point.setFromMatrixScale(matrix)
+        if (Math.abs(point.x - .23) > .001 || Math.abs(point.y - .28) > .001) continue
+        edges++
+        point.setFromMatrixPosition(matrix)
+        expect(steps.some((from, index) => {
+          const to = steps[index + 1]
+          return to && Math.abs(distance(point, { x: (from.x + to.x) / 2, z: (from.z + to.z) / 2 }) - 1.13) < .001
+        })).toBe(true)
+      }
+    }
+    expect(edges).toBe((steps.length - 1) * 2)
+  })
 
   it('真实地图的收集物各有一份，吹开花叶时松果弹出，拾取后实例消失', () => {
     const props = world.props, mesh = props.cones!.mesh

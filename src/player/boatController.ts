@@ -1,4 +1,4 @@
-import { arch, docks, onPier, seaGate } from '../world/islandLayout'
+import { arch, docks, fishingBerths, onPier, seaGate } from '../world/islandLayout'
 import type { Dock } from '../world/islandLayout'
 import { clamp, distance, islandIds, LIMIT, shore } from '../world/islandTerrain'
 import type { Point } from '../world/islandTerrain'
@@ -14,6 +14,10 @@ export function cameraAxes(yaw: number, forward: number, right: number) {
 export function navigable(x: number, z: number, yaw = 0) {
   if (Math.max(Math.abs(x), Math.abs(z)) > LIMIT - 3 || docks.some(dock => onPier(dock, x, z, 1.22))) return false
   const along = heading(yaw)
+  for (const berth of fishingBerths) {
+    const offset = clamp((berth.x - x) * along.x + (berth.z - z) * along.z, -2.15, 2.15)
+    if (Math.hypot(berth.x - x - offset * along.x, berth.z - z - offset * along.z) < 2.4) return false
+  }
   for (const side of [-1, 1]) {
     const bowX = x + side * along.x * 2.15, bowZ = z + side * along.z * 2.15
     if (docks.some(dock => onPier(dock, bowX, bowZ, .54))) return false

@@ -8,6 +8,8 @@ const cube = new THREE.BoxGeometry()
 const sphere = new THREE.SphereGeometry(1, 12, 9)
 const boulder = new THREE.DodecahedronGeometry(1)
 const crown = new THREE.IcosahedronGeometry(1, 1)
+const cloudPuff = new THREE.IcosahedronGeometry(1, 2)
+cloudPuff.setAttribute('normal', cloudPuff.getAttribute('position').clone())
 const positions = crown.getAttribute('position')
 for (let index = 0; index < positions.count; index++) {
   const point = new THREE.Vector3().fromBufferAttribute(positions, index)
@@ -50,7 +52,7 @@ export function oval(parent: Parent, paint: Paint, x: number, y: number, z: numb
   return part(parent, sphere, paint, [x, y, z], [width, height, depth])
 }
 export function cluster(parent: Parent, color: number, x: number, y: number, z: number, width: number, height: number, depth: number, cloud = false) {
-  return part(parent, crown, gouache(color, cloud ? 'cloud' : 'leaves'), [x, y, z], [width, height, depth])
+  return part(parent, cloud ? cloudPuff : crown, gouache(color, cloud ? 'cloud' : 'leaves'), [x, y, z], [width, height, depth])
 }
 export function rock(parent: Parent, color: number, x: number, y: number, z: number, width: number, height: number, depth: number) {
   return part(parent, boulder, color, [x, y, z], [width, height, depth])
@@ -78,7 +80,7 @@ export function sheet(parent: Parent, paint: Paint, points: XYZ[], triangles: nu
   return part(parent, flat, paint, [0, 0, 0], [1, 1, 1])
 }
 
-export function batch(root: THREE.Group, shadow = true, partition = false) {
+export function batch(root: THREE.Group, shadow = false, partition = false) {
   const batches = new Map<string, { mesh: THREE.Mesh; matrices: THREE.Matrix4[]; colors: THREE.Color[]; kind: 'solid' | 'leaves' | 'cloud' }>()
   root.updateWorldMatrix(true, true)
   const inverse = root.matrixWorld.clone().invert()
@@ -92,7 +94,8 @@ export function batch(root: THREE.Group, shadow = true, partition = false) {
       return
     }
     const kind = child.material.uniforms.cloud.value ? 'cloud' : child.material.uniforms.sway.value ? 'leaves' : 'solid'
-    const tile = partition ? `${Math.floor(matrix.elements[12] / 64)},${Math.floor(matrix.elements[14] / 64)}` : ''
+    const cell = kind === 'cloud' ? 64 : 28
+    const tile = partition ? `${Math.floor(matrix.elements[12] / cell)},${Math.floor(matrix.elements[14] / cell)}` : ''
     const key = `${child.geometry.id}-${kind}-${tile}`
     if (!batches.has(key)) batches.set(key, { mesh: child, matrices: [], colors: [], kind })
     const batch = batches.get(key)!

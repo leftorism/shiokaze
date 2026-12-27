@@ -1,5 +1,5 @@
 import { breakwater, buildings, DECK, docks, flowers, inWarmth, obstructed, spawn, walkingSurface, winds, windSites } from '../world/islandLayout'
-import { clamp, distance, FOG_LINE, LIMIT, shore } from '../world/islandTerrain'
+import { clamp, distance, FOG_LINE, islandAt, LIMIT, shore } from '../world/islandTerrain'
 import type { Point, Position } from '../world/islandTerrain'
 import { BoatController, boatDeck, cameraAxes, heading } from './boatController'
 
@@ -39,6 +39,9 @@ export class PlayerPhysics {
   awake = new Set<string>()
   private coast = 0
   private reefPermit = false
+  private highLaunch = false
+  private liftedHigh = false
+  private steepEscapeAvailable = true
   millBoost = false
   grounded = 0
   private wingGrace = 0
@@ -51,7 +54,7 @@ export class PlayerPhysics {
     this.y = at.y
     this.z = at.z
     if (at.y > Math.max(0, floor(at.x, at.z)) + .06) this.mode = 'air'
-    this.reefPermit = shore('reef', at.x, at.z) > 2 && at.y >= 20
+    this.reefPermit = this.mode === 'walk' && shore('reef', at.x, at.z) > 2 && at.y >= 20
   }
 
   get available() { return Math.max(0, this.capacity - Math.floor(this.dew)) }
@@ -78,8 +81,28 @@ export class PlayerPhysics {
 
   private gentle(x: number, z: number) {
     const r = .09
-    return Math.hypot(this.floor(x + r, z) - this.floor(x - r, z),
-      this.floor(x, z + r) - this.floor(x, z - r)) <= 2 * r * .95
+    const east = this.floor(x + r, z), west = this.floor(x - r, z)
+    const south = this.floor(x, z + r), north = this.floor(x, z - r)
+    if (Math.hypot(east - west, south - north) <= 2 * r * .95) return true
+    const center = this.floor(x, z)
+    return Math.min(east, west, south, north) < center - 1 &&
+      Number(east === center) + Number(west === center) + Number(south === center) + Number(north === center) === 3
+  }
+
+  private resetLaunch() {
+    this.highLaunch = this.liftedHigh = this.reefPermit = false
+  }
+
+  private escapeSlope() {
+    const dx = this.floor(this.x - .09, this.z) - this.floor(this.x + .09, this.z)
+    const dz = this.floor(this.x, this.z - .09) - this.floor(this.x, this.z + .09)
+    const push = 5 / Math.hypot(dx, dz)
+    this.vx = dx * push
+    this.vz = dz * push
+    this.yaw = Math.atan2(dx, -dz)
+    this.vy = 5.4
+    this.coast = .25
+    this.steepEscapeAvailable = false
   }
 
   playFlute() {
@@ -91,6 +114,9 @@ export class PlayerPhysics {
   }
 
   private placeOnBoat() {
+    this.resetLaunch()
+    this.steepEscapeAvailable = true
+    this.draft = ''
     this.mode = 'boat'
     this.x = this.boat.x
     this.z = this.boat.z
@@ -154,6 +180,7 @@ export class PlayerPhysics {
       this.fluff = this.available
     }
     const source = flowers.find(site => site.id === this.draft)!
+    if (this.y >= 23.5) this.liftedHigh = true
     if (this.y > source.y + this.flowerLift(source) || distance(this, source) > 3.5) { this.draft = ''; return }
     this.vy = Math.min(20, Math.sqrt(Math.max(0, source.y + this.flowerLift(source) - this.y) * 44) + 3)
   }
@@ -215,6 +242,7 @@ export class PlayerPhysics {
       this.vx += dx * 16
       this.vz += dz * 16
       this.vy = Math.max(this.vy, .15)
+      if (this.y >= 23.5) this.highLaunch = true
     }
   }
 
@@ -233,7 +261,7 @@ export class PlayerPhysics {
     this.weather(dt)
     if (input.flute) this.playFlute()
     if (this.riding) {
-      if (input.interact || input.pressed) { this.leaveBoat(move); return }
+      if (input.interact || input.pressed) { this.placeOnBoat(); this.leaveBoat(move); return }
       this.boat.step(dt, input.forward, input.right)
       this.placeOnBoat()
       return
@@ -248,8 +276,13 @@ export class PlayerPhysics {
     const under = floorAt(this.x, this.z)
     const walking = this.mode === 'walk' && this.y <= under + .08
     const swimming = this.mode === 'swim'
-    const stable = walking && (this.gentle(this.x, this.z) ||
-      (moving && floorAt(this.x + move.x * .1, this.z + move.z * .1) < under - .2))
+    const stable = walking && this.gentle(this.x, this.z)
+    if (swimming || (walking && this.y < 10)) this.resetLaunch()
+    const launching = walking && this.y >= 23.5 && islandAt(this.x, this.z)
+    const wasLifting = !!this.draft
+    this.updraft()
+    const lifting = wasLifting || !!this.draft
+    if (stable || swimming || lifting) this.steepEscapeAvailable = true
     this.coyote = stable ? COYOTE : walking ? 0 : Math.max(0, this.coyote - dt)
     this.buffer = input.pressed ? BUFFER : Math.max(0, this.buffer - dt)
     if (input.pressed) {
@@ -259,12 +292,17 @@ export class PlayerPhysics {
     }
     if (input.jump) this.held += dt
     const instant = input.instantSpin && (this.mode === 'air' || this.mode === 'glide' || this.mode === 'climb')
-    if (!instant && this.buffer && (this.coyote || swimming)) {
-      this.vy = swimming ? 8.7 : 9.6
+    const escape = walking && !stable && this.steepEscapeAvailable
+    if (lifting) {
+      this.pendingSpin = false
+      this.coyote = this.buffer = 0
+    } else if (!instant && this.buffer && (this.coyote || swimming || escape)) {
+      if (escape) this.escapeSlope()
+      else this.vy = swimming ? 8.7 : 9.6
       this.coyote = this.buffer = 0
       this.mode = 'air'
       this.pendingSpin = false
-      if (!moving) this.yaw = input.yaw
+      if (!moving && !escape) this.yaw = input.yaw
     } else if ((instant || (!input.jump && this.pendingSpin && this.held < HOLD)) && this.fluff >= 1) {
       this.pendingSpin = this.autoGlide = false
       this.wingGrace = this.coyote = 0
@@ -275,9 +313,9 @@ export class PlayerPhysics {
       this.buffer = 0
     }
     if (!input.jump) { this.held = 0; this.pendingSpin = false }
-    this.updraft()
     if (!this.draft && !this.coast && (this.held >= HOLD || (this.mode === 'glide' && (this.wingGrace > 0 || this.autoGlide))) && (this.mode === 'glide' || (this.mode === 'air' && this.vy <= 1))) {
       this.fly(dt, input, ring)
+      if (this.liftedHigh || (under >= 23.5 && this.y >= 23.5 && shore('reef', this.x, this.z) < 0 && islandAt(this.x, this.z))) this.highLaunch = true
     } else {
       if (this.mode === 'glide') this.mode = 'air'
       const pace = swimming ? 3.5 : input.run ? 8.6 : 5.8
@@ -292,7 +330,7 @@ export class PlayerPhysics {
     const nextZ = clamp(this.z + this.vz * dt, -LIMIT, LIMIT)
     const rim = shore('reef', nextX, nextZ)
     if (rim < -1) this.reefPermit = false
-    if (rim >= -.25 && this.y >= 19.5 && (this.mode === 'glide' || this.mode === 'air')) this.reefPermit = true
+    if (rim >= -.25 && this.highLaunch && this.mode === 'glide' && this.y >= 19.5) this.reefPermit = true
     const blocked = (x: number, z: number) => (!this.reefPermit && shore('reef', x, z) >= -.25) || obstructed(x, this.y, z, this)
     const target = floorAt(nextX, nextZ)
     if (this.reefPermit && rim >= 0 && this.y >= 19 && this.y < 20 && target >= this.y &&
@@ -338,6 +376,8 @@ export class PlayerPhysics {
       this.y = Math.max(0, floor)
       this.vy = 0
       this.mode = floor < 0 ? 'swim' : 'walk'
+      this.liftedHigh = false
+      if (this.y < 10) this.resetLaunch()
       this.pendingSpin = false
       if (this.approach) {
         this.approach = undefined
@@ -348,6 +388,7 @@ export class PlayerPhysics {
     } else {
       this.grounded = 0
       if (!grabbing && this.mode !== 'glide') this.mode = 'air'
+      if (launching && launching !== 'reef' && !this.draft && !grabbing) this.highLaunch = true
     }
   }
 }

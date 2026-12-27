@@ -146,7 +146,7 @@ export class ShadowCamera extends THREE.OrthographicCamera {
   }
 
   frame(focus: THREE.Vector3) {
-    this.position.copy(focus).addScaledVector(sun, 185)
+    this.position.copy(focus).addScaledVector(daylight.state.sunDirection, 185)
     this.lookAt(focus)
     this.updateMatrixWorld()
   }

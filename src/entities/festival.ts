@@ -80,7 +80,7 @@ export function festival(scene: THREE.Scene) {
       head.rotation.set(.35 * Math.sin(bearing), angle, .64 * Math.cos(bearing))
       head.scale.setScalar(wind * (.37 + .03 * radius))
     })
-    if (!rain.visible) return
+    if (!rain.visible) return 0
     petals.forEach(({ angle, radius, phase, speed }, index) => {
       const polar = angle + speed * time * .23
       const fall = (phase + time * .137 * speed) % 1
@@ -92,5 +92,6 @@ export function festival(scene: THREE.Scene) {
       rain.setMatrixAt(index, transform.matrix)
     })
     rain.instanceMatrix.needsUpdate = true
+    return rain.count
   }
 }

@@ -1,0 +1,78 @@
+Node v24.24.0 / npm 11.21.3
+
+> npm.cmd run build:models -- --check
+
+> shiokaze-chime-archipelago@1.0.0 build:models
+> node scripts/build_models.mjs --check
+
+scripts/build_models.py
+hefeng.glb: 640808 bytes, 1 roots, 28 nodes, 13 primitives, 29656 triangles, 0 transparent, SHA-256 cc714c9d2e321487a452646922071f483718bdb4e21211e9bf799a1520e4aef0
+post_skiff.glb: 366700 bytes, 1 roots, 2 nodes, 1 primitives, 16217 triangles, 0 transparent, SHA-256 0c31eec0a7a9f15e0a624bea1f2203a9af001dd4fb6514eb1d11a8109835f95d
+landmarks.glb: 1077864 bytes, 5 roots, 17 nodes, 9 primitives, 47656 triangles, 1 transparent, SHA-256 f9c9a5860b17f92f58b8f229da01f1f110c9081ecb49c4d93763978187411e7c
+neighbors.glb: 2248704 bytes, 7 roots, 65 nodes, 29 primitives, 102231 triangles, 0 transparent, SHA-256 d63712d31b84423777aa4c064f5293f878220f875e09966e214819a77de479a0
+scripts/kit_architecture.py
+architecture.glb: 3421284 bytes, 13 roots, 32 nodes, 18 primitives, 99392 triangles, 4 transparent, SHA-256 2931c0f7aa669932e6adff69f32e73c76d832a392ef17c80d8e97de7e6f16d11
+scripts/kit_flora.py
+flora.glb: 313136 bytes, 12 roots, 12 nodes, 12 primitives, 11739 triangles, 0 transparent, SHA-256 b3c4d73b51dd01c1e8ac32d858ac830b7443ca3d967b85e461742b07eec30f7b
+scripts/kit_props.py
+props.glb: 2428360 bytes, 13 roots, 31 nodes, 16 primitives, 106932 triangles, 1 transparent, SHA-256 9bf59eb75e2aaedb27efa9bacd07f6e1add503388333ff7e63e6586ae869eab2
+scripts/kit_wildlife.py
+wildlife.glb: 966048 bytes, 7 roots, 20 nodes, 10 primitives, 41338 triangles, 0 transparent, SHA-256 7a634a344460569f529a61232507e10d29b31d699b8acaf3f11a00fee4d4be4c
+scripts/kit_expansion.py
+expansion.glb: 2720576 bytes, 18 roots, 104 nodes, 50 primitives, 120872 triangles, 1 transparent, SHA-256 3c4c15b8e8816529af4d2ff665d71c619e8abbfe952a4ef9d7719468f657db67
+Exit 0
+
+> npm.cmd run typecheck
+
+> shiokaze-chime-archipelago@1.0.0 typecheck
+> tsc --noEmit
+
+Exit 0
+
+> npm.cmd test
+
+> shiokaze-chime-archipelago@1.0.0 test
+> vitest run
+
+
+ RUN  v5.1.2 F:/vibe_coding/short-hike like
+
+
+ Test Files  19 passed (19)
+      Tests  431 passed (431)
+   Start at  02:39:36
+   Duration  9.23s (tests 69%, setup 18%, import 6%, transform 6%, worker 1%)
+
+Exit 0
+
+CI=1
+
+> npx.cmd vitest run
+
+ RUN  v5.1.2 F:/vibe_coding/short-hike like
+
+
+ Test Files  19 passed (19)
+      Tests  431 passed (431)
+   Start at  02:39:49
+   Duration  6.60s (tests 68%, setup 22%, import 6%, transform 3%, worker 1%)
+
+Exit 0
+
+> npm.cmd run build
+
+> shiokaze-chime-archipelago@1.0.0 build
+> vite build
+
+vite v8.4.6 building client environment for production...
+transforming...
+✓ 45 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                   4.29 kB │ gzip:   2.08 kB
+dist/assets/index-DZj4FOnY.css   17.30 kB │ gzip:   5.21 kB
+dist/assets/index-XACj89QB.js   272.38 kB │ gzip: 120.18 kB
+dist/assets/three-DlVSQ5GC.js   664.87 kB │ gzip: 167.39 kB
+
+✓ built in 421ms
+Exit 0

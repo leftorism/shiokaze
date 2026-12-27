@@ -51,8 +51,36 @@ export function buildLand(scene: Parent) {
     geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3))
     const land = new THREE.Mesh(geometry, gouache(0xffffff, 'land'))
     land.name = island.name
-    land.layers.enable(1)
     scene.add(land)
+    if (id !== 'main') {
+      land.layers.enable(1)
+      continue
+    }
+
+    // Keep the visible island in a single draw. Shadow tiles reuse its vertex
+    // buffer and exact triangle indices so the light can cull the far slopes.
+    const tiles = new Map<number, number[]>()
+    const positions = geometry.getAttribute('position')
+    const cells = 56, columns = Math.ceil(size / cells)
+    for (let i = 0; i < indices.length; i += 6) {
+      const first = indices[i]
+      const key = Math.floor(first / size / cells) * columns + Math.floor(first % size / cells)
+      let tile = tiles.get(key)
+      if (!tile) tiles.set(key, tile = [])
+      for (let j = i; j < i + 6; j++) tile.push(indices[j])
+    }
+    const point = new THREE.Vector3()
+    for (const tile of tiles.values()) {
+      const part = new THREE.BufferGeometry()
+      part.setAttribute('position', positions)
+      part.setIndex(tile)
+      const bounds = new THREE.Box3()
+      for (const index of tile) bounds.expandByPoint(point.fromBufferAttribute(positions, index))
+      part.boundingSphere = bounds.getBoundingSphere(new THREE.Sphere())
+      const caster = new THREE.Mesh(part, land.material)
+      caster.layers.set(1)
+      land.add(caster)
+    }
   }
 }
 

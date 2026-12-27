@@ -1,6 +1,7 @@
 // The portable archive places this file beside index.html.
 // Serve only built assets on loopback. No dependency install or directory listing.
 import { createServer } from 'node:http'
+import { execFile } from 'node:child_process'
 import { readFileSync, readdirSync } from 'node:fs'
 import { extname } from 'node:path'
 
@@ -38,6 +39,14 @@ server.on('error', err => {
   console.error(err.code === 'EADDRINUSE' ? 'Port busy. Try node serve_release.mjs 5281' : err.message)
   process.exitCode = 1
 })
-server.listen(Number(process.argv[2] || 5280), '127.0.0.1', () => {
-  console.log('Open http://127.0.0.1:' + server.address().port + '/   (Ctrl+C to stop)')
+const open = process.argv.includes('--open')
+const port = process.argv.slice(2).find(arg => arg !== '--open') ?? '5280'
+server.listen(Number(port), '127.0.0.1', () => {
+  const url = 'http://127.0.0.1:' + server.address().port + '/'
+  console.log('Open ' + url + '   (Ctrl+C to stop)')
+  if (open && process.platform === 'win32') {
+    execFile('rundll32.exe', ['url.dll,FileProtocolHandler', url], { windowsHide: true }, error => {
+      if (error) console.log('Please open the address above in your browser.')
+    })
+  }
 })

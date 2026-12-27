@@ -66,7 +66,7 @@ describe('向面前 2.5 至 7.5 米的水面抛竿', () => {
     expect(anglingWaterAt({ x: LIMIT + 1, z: 0 })).toBeNull()
     expect(game.handleKey('Space', port)).toBe(false)
     expect(game.handleKey('KeyE', port)).toBe(false)
-    expect(game.handleKey('KeyF', port, 'day', true)).toBe(true)
+    expect(game.handleKey('KeyF', port, 'day', true)).toBe(false)
     expect(game.phase).toBe('idle')
   })
 

@@ -5,7 +5,8 @@ import { near, PlayerPhysics } from '../player/playerPhysics'
 import { piles, trinkets } from './trails'
 import { AlmanacAndRiddles, type Sighting, type AlmanacEvent } from './almanacAndRiddles'
 import { GYOTAKU_MILESTONES, GYOTAKU_SPECIES, gyotakuCount, restoreGyotakuRecords, type GyotakuRecords } from './anglingAndGyotaku'
-import { MOODS, type DaylightMood } from '../world/daylightMoods'
+import { createFestivalProgress, FESTIVAL_SAVE_KEY } from './festivalExtras'
+import { MOODS, type DaylightController, type DaylightMood } from '../world/daylightMoods'
 import { trialAwards, type TrialResult } from './seaAndSkyTrials'
 
 export const neighbors = {
@@ -38,7 +39,18 @@ export interface JourneyHooks {
   discovery?(event: AlmanacEvent): void
 }
 
-const saveKey = 'shiokaze.journey.1'
+export const saveKey = 'shiokaze.journey.1'
+function parseSlot(raw: string | null) {
+  const data = JSON.parse(raw ?? '{}')
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw Error('Invalid save')
+  if ('runId' in data || 'revision' in data) {
+    if (typeof data.runId !== 'string' || !data.runId || !Number.isSafeInteger(data.revision) || data.revision < 1)
+      throw Error('Invalid journey version')
+  }
+  return data
+}
+const freshRun = () => globalThis.crypto?.randomUUID?.() ?? Date.now().toString(36) + Math.random().toString(36).slice(2)
+
 export class Expedition {
   private handbook = new AlmanacAndRiddles()
   get almanac() { return this.handbook }
@@ -67,6 +79,21 @@ export class Expedition {
   gyotaku: GyotakuRecords = {}
   introSeen = false
   saved = true
+  corrupt = false
+  stale = false
+  private resetFailed = false
+  runId = freshRun()
+  revision = 0
+  readonly festival = createFestivalProgress(this)
+  private lastRaw: string | null = null
+  private phase?: ReturnType<DaylightController['snapshot']>
+  private migrate = false
+  get saveWarning() {
+    if (this.resetFailed) return '新旅程未能保存，原档已保留。请检查存储空间或权限后重新开启。'
+    if (this.corrupt) return '存档读取异常，原档已保留。请先备份或检查浏览器权限，确认「开启新旅程」才会覆盖。'
+    if (this.stale) return '另一标签页已更新旅程。本页已停止保存，请刷新后继续。'
+    return this.saved ? '' : '浏览器无法保存，进度仅在本次旅行中保留。'
+  }
   private popTime = new Map<string, number>()
   hooks: JourneyHooks = {}
   private readonly events: Candidate[] = [
@@ -78,16 +105,30 @@ export class Expedition {
   ]
   player: PlayerPhysics
   private lastScore = ''
-  constructor(player: PlayerPhysics) {
+  constructor(player: PlayerPhysics, private readonly clock?: DaylightController) {
     this.player = player
     try {
-      const raw = localStorage.getItem(saveKey)
-      const data = JSON.parse(raw ?? '{}')
+      const raw = this.lastRaw = localStorage.getItem(saveKey) ?? null
+      const data = parseSlot(raw)
+      if (data.runId) {
+        this.runId = data.runId
+        this.revision = data.revision
+      }
+      if ('festival' in data) {
+        this.festival.restore(data.festival)
+      } else {
+        const legacy = localStorage.getItem(FESTIVAL_SAVE_KEY)
+        if (legacy != null) {
+          this.festival.restore(parseSlot(legacy))
+          this.migrate = true
+        }
+      }
       this.handbook = new AlmanacAndRiddles(data)
       this.introSeen = !!raw && data.introSeen !== false
       if ([0, 1, 2].includes(data.style)) this.style = data.style
       if (MOODS.includes(data.mood)) this.mood = data.mood
       this.autoDaylight = data.autoDaylight === true
+      this.phase = data.daylightPhase
       this.gyotaku = restoreGyotakuRecords(data.gyotaku)
       const kinds = gyotakuCount(this.gyotaku)
       for (const milestone of GYOTAKU_MILESTONES) if (kinds >= milestone.kinds) this.pinecones += milestone.pinecones
@@ -128,8 +169,10 @@ export class Expedition {
       this.wearingHat = this.rewards.has('hat') && data.wearingHat !== false
       if (Number.isFinite(data.volume) && data.volume >= 0 && data.volume <= 1) this.volume = data.volume
       this.muted = data.muted === true
-    } catch { this.saved = false }
+    } catch { this.corrupt = true; this.saved = false }
+    if (clock && !clock.restore(this.phase)) clock.reset(this.mood, this.autoDaylight)
     this.apply()
+    if (this.migrate && !this.corrupt) this.save()
   }
   get hasCopperReed() { return this.rewards.has('reed') }
   grant(...items: Reward[]) {
@@ -224,6 +267,11 @@ export class Expedition {
     }
   }
   newJourney() {
+    this.runId = freshRun()
+    this.revision = 0
+    this.phase = undefined
+    this.clock?.reset()
+    this.festival.reset()
     this.handbook = new AlmanacAndRiddles()
     this.bestRegatta = this.bestSkyglide = this.improvements = 0
     this.mood = 'day'
@@ -242,7 +290,7 @@ export class Expedition {
     this.summitPlayed = this.fullResonance = this.wearingHat = this.introSeen = false
     this.lastScore = ''
     this.player = new PlayerPhysics()
-    this.save()
+    this.commit(true)
     return this.player
   }
   returnToPort() {
@@ -289,10 +337,31 @@ export class Expedition {
     this.player.silver = [...this.rewards].filter(id => id.startsWith('silver-')).length
     this.player.fluff = this.player.available
   }
-  save() {
+  save() { return this.commit(false) }
+
+  private commit(reset: boolean) {
     this.almanac.syncHat(this)
+    this.saved = false
+    if (!reset) {
+      if (this.corrupt || this.stale || this.resetFailed) return false
+      try {
+        const raw = localStorage.getItem(saveKey) ?? null
+        const current = parseSlot(raw)
+        // Compare the original bytes too. This covers unversioned saves, removal,
+        // and two writers that happened to produce the same revision.
+        if (raw !== this.lastRaw || (current.runId && current.runId !== this.runId) ||
+            current.revision > this.revision) {
+          this.stale = true
+          return false
+        }
+      } catch { this.corrupt = true; return false }
+    }
+    const revision = this.revision + 1
+    if (!Number.isSafeInteger(revision)) return false
     try {
-      localStorage.setItem(saveKey, JSON.stringify({
+      const raw = JSON.stringify({
+        runId: this.runId, revision, festival: this.festival.toJSON(),
+        daylightPhase: this.clock?.snapshot() ?? this.phase,
         mood: this.mood, autoDaylight: this.autoDaylight, gyotaku: this.gyotaku,
         almanac: this.almanac.toJSON(), medals: [...this.medals], improvements: this.improvements,
         bestRegatta: this.bestRegatta, bestSkyglide: this.bestSkyglide,
@@ -300,9 +369,21 @@ export class Expedition {
         met: [...this.met], mailDelivered: [...this.mailDelivered], opened: [...this.opened], collected: [...this.collected],
         summitPlayed: this.summitPlayed, fullResonance: this.fullResonance, bestRally: this.bestRally, bestFlight: this.bestFlight,
         introSeen: this.introSeen, style: this.style, wearingHat: this.wearingHat, volume: this.volume, muted: this.muted,
-      }))
+      })
+      localStorage.setItem(saveKey, raw)
+      this.lastRaw = raw
+      this.revision = revision
+      this.corrupt = this.stale = this.resetFailed = false
       this.saved = true
-    } catch { this.saved = false }
+      if (reset || this.migrate) {
+        // A committed main slot always wins, even if legacy cleanup fails.
+        try { localStorage.removeItem(FESTIVAL_SAVE_KEY) } catch { /* read-only legacy slot */ }
+        this.migrate = false
+      }
+    } catch {
+      // An unsuccessful explicit reset must never overwrite the old run on retry.
+      if (reset) this.resetFailed = true
+    }
     return this.saved
   }
 }

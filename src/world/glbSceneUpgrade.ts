@@ -466,10 +466,17 @@ export function placeGLBWildlifeAndHarbor(scene: THREE.Object3D, wildlifeRoot: K
 export function placeGLBSceneUpgrade(scene: THREE.Object3D, kits: GLBSceneKits, sites: GLBPropSites = {}) {
   const architecture = placeGLBArchitecture(scene, kits)
   const flora = placeGLBInstancedFlora(scene, kits)
+  const casters = flora.filter(mesh => mesh.layers.isEnabled(1))
   const factory = createGLBPropsFactory(kits)
   const props = factory.place(scene, sites)
   const wildlife = placeGLBWildlifeAndHarbor(scene, kits)
   function update(seconds: number, songAt: Point, song: number, state?: GLBPropState) {
+    for (const mesh of casters) {
+      const center = mesh.boundingSphere!.center
+      if (!state?.focus || (center.x - state.focus.x) ** 2 + (center.z - state.focus.z) ** 2 <= 92 ** 2)
+        mesh.layers.enable(1)
+      else mesh.layers.disable(1)
+    }
     architecture.update(seconds)
     props.update(seconds, state)
     wildlife(seconds, songAt, song)

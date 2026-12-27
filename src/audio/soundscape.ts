@@ -13,7 +13,7 @@ export function attenuation(listener: Position, source: Position, range: number)
 }
 
 type Zone = 'harbor' | 'garden' | 'summit'
-type MusicScene = Pick<MusicContextState, 'island' | 'area' | 'minigame' | 'resting'>
+type MusicScene = Pick<MusicContextState, 'island' | 'area' | 'minigame' | 'resting'> & { movementFrozen?: boolean }
 type Cue = 'flute' | 'spin' | 'pinecone' | 'glass' | 'rally' | 'ring' | 'fruit' | 'paper' | 'stamp'
 const musicLevel = .72
 type Stop = (until?: number) => void
@@ -94,6 +94,9 @@ export class Soundscape {
   }
   adjust(journey: Expedition) {
     if (this.context) this.master.gain.setTargetAtTime(journey.muted ? 0 : journey.volume, this.context.currentTime, .045)
+  }
+  trackAnglingCue = (source: OscillatorNode, start: number, envelope: GainNode) => {
+    this.track(source, start, this.sfxBus, envelope)
   }
   private track(source: AudioScheduledSourceNode, start: number, bus: GainNode | undefined, ...nodes: AudioNode[]) {
     const release = () => {
@@ -240,7 +243,7 @@ export class Soundscape {
     this.landscape(player, now, gust)
     this.wind.gain.setTargetAtTime(.012 + gust * .023 + .16 * dive + .06 * Number(this.zone === 'summit'), now, .46)
     this.surf.gain.setTargetAtTime(this.zone === 'harbor' ? .076 + .035 * Math.sin(now * .87) : .006, now, .88)
-    if (exclusive || scene.resting || now < this.foot) return
+    if (exclusive || scene.resting || scene.movementFrozen || now < this.foot) return
     const speed = player.riding ? Math.abs(player.boat.speed) : Math.hypot(player.vx, player.vz)
     if (speed < .9) return
     if (player.riding || player.mode === 'swim') {

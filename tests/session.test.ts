@@ -1,92 +1,15 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import * as THREE from 'three'
-import { Expedition, neighbors } from '../src/game/expedition'
+import { neighbors } from '../src/game/expedition'
 import { almanacNeighbors, almanacEntries, treasureRiddles, riddleBottles } from '../src/game/almanacAndRiddles'
 import { buildings, benches, easels, winds, trialSigns } from '../src/world/islandLayout'
 import { idle } from '../src/player/playerPhysics'
 import { Flight, Rally, rings } from '../src/game/activities'
 import { summerGames } from '../src/entities/summer'
 
-// Run the real main.ts bindings and fixed-step loop without a GPU or browser.
-// Only the rendering backends, frame scheduling and DOM surface are stand-ins.
-let focused: Control
-class Control extends EventTarget {
-  style = {}
-  dataset: Record<string, string> = {}
-  getContext() { return null }
-  open = false
-  hidden = false
-  innerHTML = ''
-  children: Control[] = []
-  attributes = new Map<string, string>()
-  classList = { add() {}, remove() {}, toggle() {}, contains: () => false }
-  onclick?: () => void
-  click() { this.onclick?.() }
-  focus() { focused = this }
-  setAttribute(k: string, v: string) { this.attributes.set(k, v) }
-  getAttribute(k: string) { return this.attributes.get(k) }
-  showModal() { this.open = true }
-  close() { this.open = false; this.dispatchEvent(new Event('close')) }
-  append(child: Control) { this.children.push(child) }
-  replaceChildren() { this.children = [] }
-  querySelectorAll(selector: string) { return selector === 'nav button' ? tabs : this.children }
-  querySelector(selector: string) {
-    if (selector === '#wear') return null
-    return selector === 'button' ? this.children[0] : control(selector)
-  }
-}
-const tabs = Array.from({length:8}, () => new Control())
-const nodes = new Map<string, Control>()
-function control(id: string) {
-  if (!nodes.has(id)) nodes.set(id, new Control())
-  return nodes.get(id)!
-}
-const browser = new EventTarget()
-const drawWorld = vi.fn()
-let journey: Expedition
-const state = () => JSON.parse(window.render_game_to_text())
-const advance = (ms = 25) => window.advanceTime(ms)
-function send(code: string, type = 'keydown') {
-  browser.dispatchEvent(Object.assign(new Event(type, {cancelable:true}), {code}))
-}
-function tap(code: string, ms = 25) {
-  send(code)
-  advance(ms)
-  send(code, 'keyup')
-}
+import { advance, browser, control, drawWorld, focused, journey, send, state, tabs, tap, useSession } from './sessionHarness'
 
-beforeAll(async () => {
-  vi.stubGlobal('window', Object.assign(browser, { setTimeout: () => 0 }))
-  vi.stubGlobal('innerWidth', 1280)
-  vi.stubGlobal('innerHeight', 720)
-  vi.stubGlobal('requestAnimationFrame', () => 0)
-  vi.stubGlobal('localStorage', {getItem: () => null, setItem() {}})
-  vi.stubGlobal('document', Object.assign(new EventTarget(), {
-    getElementById: control, createElement: () => new Control(),
-  }))
-  const score = vi.spyOn(Expedition.prototype, 'updateScore')
-  const models = await import('../src/render/models')
-  vi.spyOn(models, 'loadModels').mockResolvedValue() // GLBs loaded by models.setup.mjs
-  const pixel = await import('../src/render/pixelRenderer')
-  vi.doMock('../src/render/pixelRenderer', () => ({ ...pixel, PixelRenderer: class {
-    style = 0
-    resize(index = this.style) { this.style = index }
-    draw() {}
-  }}))
-  vi.doMock('../src/world/worldBuilder', () => ({ buildWorld: () => ({ scene:new THREE.Scene(), update:drawWorld }) }))
-  vi.doMock('../src/entities/npcs', async importOriginal => ({
-    ...await importOriginal<typeof import('../src/entities/npcs')>(), islanders: () => vi.fn(),
-  }))
-  vi.doMock('../src/entities/trinkets', () => ({ souvenirs: () => vi.fn() }))
-  vi.doMock('../src/entities/summer', () => ({ summerGames: () => vi.fn() }))
-  vi.doMock('../src/entities/festival', () => ({ festival: () => vi.fn() }))
-  await import('../src/main')
-  journey = score.mock.instances[0] as Expedition
-  expect(state().opening).toBe(0)
-  advance(6000)
-  expect(state().camera.view).toBe('follow')
-})
-afterAll(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
+useSession()
 beforeEach(() => {
   tap('Escape')
   control('return').click()
@@ -125,7 +48,7 @@ describe('实际按键和原生窗口事件', () => {
       expect(control('article').innerHTML).toContain('已集灯果 0 / 10')
       tap('ArrowRight')
       expect(focused).toBe(tabs[1])
-      expect(focused.getAttribute('aria-pressed')).toBe('true')
+      expect(focused?.getAttribute('aria-pressed')).toBe('true')
     }
     expect(drawWorld).toHaveBeenCalledTimes(count)
     browser.dispatchEvent(new Event('resize'))
@@ -242,8 +165,6 @@ describe('实际按键和原生窗口事件', () => {
     tap('F1')
     expect(journey.style).toBe((style + 1) % 3)
     tap('Tab')
-    expect(state().journalOpen).toBe(true)
-    tap('Escape')
     expect(state().journalOpen).toBe(false)
     tap('KeyR')
     expect(journey.player.song).toBeGreaterThan(1)

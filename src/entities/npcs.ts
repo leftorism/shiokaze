@@ -43,13 +43,13 @@ function islander(scene: THREE.Scene, name: Resident, library: 'neighbors' | 'ex
     head.rotation.y = range < 10 ? Math.sin(delta) * .38 : .11 * wave
     arm.rotation.z = name === '松伯' && (greeting || range > 5 && range < 23) ? 2.41 + .36 * Math.sin(seconds * 7) : 0
     arm.rotation.x = playing ? -1.04 - Math.sin(rally.dogSwing * 10) * 1.46 : 0
-    if (range > 15 || Math.abs(player.y - point.y) > 6 || (rally && !playing)) return
+    if (range > 15 || Math.abs(player.y - point.y) > 6 || rally) return
     projection.copy(root.position)
     projection.y += head.position.y + Math.max(1.07, crown + .2) + wave * .08
     projection.project(camera)
     if (Math.abs(projection.z) > 1 || Math.abs(projection.x) > 1 || Math.abs(projection.y) > 1) return
     bubble.hidden = false
-    const text = playing ? rally.cheer : `${name}  ···`
+    const text = `${name}  ···`
     if (bubble.textContent !== text) bubble.textContent = text
     bubble.style.left = `${clamp((projection.x + 1) * 50, 5.5, 94.5)}%`
     bubble.style.top = `${clamp((1 - projection.y) * 50, 6, 93)}%`

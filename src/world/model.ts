@@ -109,7 +109,11 @@ export function batch(root: THREE.Group, shadow = false, partition = false) {
       instances.setMatrixAt(index, matrix)
       instances.setColorAt(index, colors[index])
     })
-    if (shadow && kind !== 'cloud') instances.layers.enable(1)
+    if (kind === 'cloud') {
+      instances.computeBoundingSphere()
+      const sphere = instances.boundingSphere!
+      sphere.radius = sphere.radius * 1.3 + 22
+    } else if (shadow) instances.layers.enable(1)
     root.add(instances)
   }
   for (const extra of extras) root.add(extra)

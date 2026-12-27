@@ -39,7 +39,7 @@ function bag(journey: Expedition) {
     </div>
     <div class="records" aria-label="赛事最佳成绩">${records.map(([name, value, note]) =>
       `<div>${name}<b>${value}</b><small>${note}</small></div>`).join('')}</div>
-    ${journey.saved ? '' : '<strong>浏览器无法保存，进度仅在本次旅行中保留。</strong>'}`
+    ${journey.saved ? '' : `<strong>${journey.saveWarning}</strong>`}`
 }
 
 interface JournalExtras { gyotaku: () => string; stamps: () => string }

@@ -4,11 +4,27 @@ import { benches, buildings, easels, ground, obstructed, sunbeams, walkingSurfac
 import { distance, islandAt, terrainHeight } from '../src/world/islandTerrain'
 import type { Expedition } from '../src/game/expedition'
 import {
-  adjustPhoto, capturePostcard, createEmaRacks, createFestivalExtras, createFestivalProgress, createFireworksShow,
+  adjustPhoto, capturePostcard, createEmaRacks, createFestivalExtras, createFestivalProgress as album, createFireworksShow,
   createPhotoMode, cyclePhoto, downloadPostcard, earnedStamps, EMA_PLAQUES, EMA_RACKS, EMA_WISHES,
   FESTIVAL_SAVE_KEY, fireworksEnabled, initialPhotoState, PHOTO_FRAMES, PHOTO_POSES, renderStampRally,
   safePng, STAMP_RALLY_24, type FireworkBurst, type PhotoRenderer, type RallyState, type StampId,
 } from '../src/game/festivalExtras'
+
+// Standalone round trips exercise the album codec with an explicit memory store.
+// The game itself only persists through Expedition.commit.
+function createFestivalProgress(storage: Pick<Storage, 'getItem' | 'setItem'>, notify?: (id: StampId) => void) {
+  const owner = { saved: true, save(): boolean {
+    try { storage.setItem(FESTIVAL_SAVE_KEY, JSON.stringify(progress)); return owner.saved = true }
+    catch { return owner.saved = false }
+  } }
+  const progress = album(owner)
+  progress.onStamp = notify
+  try { progress.restore(JSON.parse(storage.getItem(FESTIVAL_SAVE_KEY) ?? '{}')) }
+  catch { owner.saved = false }
+  const reset = progress.reset
+  progress.reset = () => { reset(); owner.save() }
+  return progress
+}
 
 function memory(initial: string | null = null) {
   const map = new Map<string, string>()
@@ -215,7 +231,7 @@ describe('两座风铃绘马架', () => {
 const tower = buildings.lighthouse
 const roof = { ...tower, y: walkingSurface(tower.x, tower.z), settled: true }
 const beam = sunbeams[0]
-const airborne = { x: beam.x + .23 * 20, y: beam.y + 20, z: beam.z, settled: false }
+const airborne = { x: beam.x + .23 * 20, y: beam.y + 20, z: beam.z, settled: false, mode: 'glide' }
 const start = { x: 0, y: 1.32, z: 86, settled: true }
 const set = (...ids: string[]) => new Set(ids)
 const allAwake = windSites.map(w => w.id), paintings = easels.map(e => e.name), wishes = EMA_PLAQUES.map(p => p.id)
@@ -482,9 +498,9 @@ describe('随身摄影暗房', () => {
 
 it('总装同时连接旅程、观察事件、E 候选、镜头、印章与重开清理', () => {
   const { options, output } = studio(), { camera, scene } = options
-  const journey = { player: { ...start, capacity: 1, awake: set() }, rewards: set(), postcards: set(),
+  const journey = { festival: album(), player: { ...start, capacity: 1, awake: set() }, rewards: set(), postcards: set(),
     mailDelivered: set(), bestRally: 18, fullResonance: false } as unknown as Expedition
-  const festival = createFestivalExtras({ ...options, journey, storage: memory() })
+  const festival = createFestivalExtras({ ...options, journey })
   camera.position.set(-11, 4, 68)
   camera.lookAt(-56, 128, 123)
   expect(festival.update(2, 'dusk', { poemCount: 4 })).toEqual(['rally', 'poems'])

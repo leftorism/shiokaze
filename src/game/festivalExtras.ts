@@ -1,6 +1,6 @@
 import * as THREE from 'three'
 import { anchor, buildings, easels, ground, sources, walkingSurface, windSites } from '../world/islandLayout'
-import { clamp, distance, type Position } from '../world/islandTerrain'
+import { clamp, distance, terrainHeight, type Position } from '../world/islandTerrain'
 import type { Candidate, Expedition } from './expedition'
 
 // All clocks in this module take elapsed seconds. No global RAF or input listeners on import.
@@ -152,12 +152,20 @@ export function createFireworksShow(scene: THREE.Scene, onBurst?: BurstListener)
     particles.instanceMatrix.needsUpdate = true
     particles.instanceColor!.needsUpdate = true
   }
+  const eye = new THREE.Vector3()
   function visibleFrom(camera: THREE.Camera) {
     if (!live.length) return false
-    camera.updateWorldMatrix(true, false)
+    camera.getWorldPosition(eye)
     return live.some(({ x, y, z }) => {
       point.set(x, y, z).project(camera)
-      return Math.abs(point.x) <= 1 && Math.abs(point.y) <= 1 && Math.abs(point.z) <= 1
+      if (Math.abs(point.x) > 1 || Math.abs(point.y) > 1 || Math.abs(point.z) > 1) return false
+      const steps = Math.ceil(Math.hypot(x - eye.x, z - eye.z) * 2)
+      for (let i = 1; i < steps; i++) {
+        const t = i / steps
+        const ground = terrainHeight(eye.x + (x - eye.x) * t, eye.z + (z - eye.z) * t)
+        if (ground > eye.y + (y - eye.y) * t) return false
+      }
+      return true
     })
   }
   function dispose() {
@@ -224,7 +232,7 @@ export interface FestivalObservations {
   almanacCount?: number
 }
 export interface RallyState extends FestivalObservations {
-  player?: Position & { settled: boolean; capacity?: number; awake?: ReadonlySet<string> }
+  player?: Position & { settled: boolean; mode?: string; capacity?: number; awake?: ReadonlySet<string> }
   bestRally?: number
   bestFlight?: number
   bestRegatta?: number
@@ -248,7 +256,7 @@ function finished(time: number | undefined) {
   return time !== undefined && Number.isFinite(time) && time > 0
 }
 function drying({ player }: RallyState) {
-  if (!player || player.settled) return false
+  if (player?.mode !== 'glide' || player.settled) return false
   return sources.some(source => {
     const up = player.y - source.y
     return source.height > 4 && up > 0 && up <= source.height &&
@@ -331,7 +339,7 @@ export const STAMP_RALLY_24 = [
   seal('fluff', '十一颗风绒圆满', '滿羽', '让风绒容量达到十一格', '衣袋鼓鼓／数来十颗灯果／还有初风',
     'M21 49l34-26M28 43Q21 19 65 16 65 44 33 43M39 35l1-11m8 5 11 2',
     s => enough(s.player?.capacity, 11)),
-  seal('fireworks', '夜海仰望夏祭花火', '花火', '入夜后，让一朵花火落进视野', '烟花散尽／海上还有一朵／摇到脚边',
+  seal('fireworks', '夜海仰望夏花火', '花火', '入夜后，让一朵花火落进视野', '烟花散尽／海上还有一朵／摇到脚边',
     'M44 22v-8m0 22v12M36 29H24m28 0h12M38 23l-7-7m19 7 7-7M38 35l-8 8m20-8 8 8M18 48q6-5 12 0m28 0q6-5 12 0',
     s => s.phase === 'night' && s.watchingFireworks === true),
   seal('neighbors', '十二声悄悄话', '結緣', '读过两座架上的十二枚绘马', '一串木牌／风替沉默的人／轻轻叩门',
@@ -363,28 +371,19 @@ export function renderStampRally(stamps: ReadonlySet<string>) {
     }).join('')}</div></section>`
 }
 
-export type FestivalStorage = Pick<Storage, 'getItem' | 'setItem'>
 export const FESTIVAL_SAVE_KEY = 'shiokaze.festival.1'
-export function createFestivalProgress(storage?: FestivalStorage | null, onStamp?: (id: StampId) => void) {
+export function createFestivalProgress(owner?: Pick<Expedition, 'save' | 'saved'>) {
   const read = new Set<string>(), stamps = new Set<StampId>()
-  let wish: HangingWish | undefined, saved = true
-  try {
-    if (storage === undefined) storage = globalThis.localStorage
-    if (!storage) saved = false
-    const raw = JSON.parse(storage?.getItem(FESTIVAL_SAVE_KEY) ?? '{}')
+  let wish: HangingWish | undefined
+  function restore(raw: { read?: unknown; stamps?: unknown; wish?: Partial<HangingWish> }) {
+    reset()
     for (const p of EMA_PLAQUES) if (Array.isArray(raw.read) && raw.read.includes(p.id)) read.add(p.id)
     for (const s of STAMP_RALLY_24) if (Array.isArray(raw.stamps) && raw.stamps.includes(s.id)) stamps.add(s.id)
     const rack = EMA_RACKS.find(r => r.id === raw.wish?.rack)
     const choice = EMA_WISHES.find(w => w.id === raw.wish?.wish)
     if (rack && choice) wish = { rack: rack.id, wish: choice.id }
-  } catch { saved = false }
-
-  function save() {
-    try {
-      storage?.setItem(FESTIVAL_SAVE_KEY, JSON.stringify({ read: [...read], stamps: [...stamps], wish }))
-      saved = !!storage
-    } catch { saved = false }
   }
+  const toJSON = () => ({ read: [...read], stamps: [...stamps], wish })
   function update(state: Readonly<RallyState>, changed = false) {
     const fresh: StampId[] = []
     const snapshot = { ...state, readPlaques: read, wish }
@@ -394,8 +393,8 @@ export function createFestivalProgress(storage?: FestivalStorage | null, onStamp
         fresh.push(stamp.id)
       }
     }
-    if (changed || fresh.length) save()
-    for (const id of fresh) onStamp?.(id)
+    if (changed || fresh.length) owner?.save()
+    for (const id of fresh) progress.onStamp?.(id)
     return fresh
   }
   function readPlaque(id: string) {
@@ -416,12 +415,13 @@ export function createFestivalProgress(storage?: FestivalStorage | null, onStamp
     wish = undefined
     read.clear()
     stamps.clear()
-    save()
   }
-  return { update, readPlaque, hangWish, reset, save,
-    get saved() { return saved }, get wish() { return wish },
+  const progress = { update, readPlaque, hangWish, reset, restore, toJSON,
+    onStamp: undefined as ((id: StampId) => void) | undefined,
+    get saved() { return owner?.saved ?? false }, get wish() { return wish },
     get read(): ReadonlySet<string> { return read }, get stamps(): ReadonlySet<StampId> { return stamps },
     render: () => renderStampRally(stamps) }
+  return progress
 }
 export type FestivalProgress = ReturnType<typeof createFestivalProgress>
 
@@ -605,6 +605,7 @@ export function createEmaRacks(scene: THREE.Scene, progress = createFestivalProg
       }
     }
     page.onkeydown = event => {
+      if (event.code === 'Tab') event.preventDefault()
       event.stopPropagation()
       if (event.code === 'ArrowLeft' || event.code === 'KeyA') flip(-1)
       else if (event.code === 'ArrowRight' || event.code === 'KeyD') flip(1)
@@ -664,6 +665,7 @@ export function cyclePhoto(state: PhotoState, key: 'pose' | 'frame') {
 // Optional local rig adapter. Point these at the avatar's joints after normal
 // animation. Each pose is relative to the saved local rest transforms.
 export interface PhotoRig {
+  seated?: () => boolean
   body: THREE.Object3D
   leftWing: THREE.Object3D
   rightWing: THREE.Object3D
@@ -707,9 +709,11 @@ export function createPhotoPoser(rig: PhotoRig) {
         rightWing.rotation.set(-1.74, 0, .07)
         break
       case '乖巧端坐':
-        body.position.y -= .28
-        body.rotateX(.09)
-        for (const leg of legs ?? []) leg.rotateX(-1.34)
+        if (!rig.seated?.()) {
+          body.position.y -= .28
+          body.rotateX(.09)
+          for (const leg of legs ?? []) leg.rotateX(-1.34)
+        }
         leftWing.rotateX(-.51)
         rightWing.rotateX(-.51)
         head?.rotateZ(-.09)
@@ -896,6 +900,7 @@ export function createPhotoMode(options: PhotoOptions) {
     const target = options.target()
     pivot.set(target.x, target.y, target.z)
     orbit.setFromSphericalCoords(state.distance, Math.PI / 2 - state.pitch, state.yaw).add(pivot)
+    orbit.y = Math.max(orbit.y, Math.max(0, walkingSurface(orbit.x, orbit.z)) + .65, .72)
     if (camera.parent) camera.parent.worldToLocal(orbit)
     camera.position.copy(orbit)
     camera.lookAt(pivot)
@@ -1013,8 +1018,9 @@ export function createPhotoMode(options: PhotoOptions) {
     options.onPose?.(null)
     options.onActive?.(false)
   }
-  function handleKey(code: string, repeat = false) {
+  function handleKey(code: string, repeat = false, target?: EventTarget | null) {
     if (disposed) return false
+    if (code === 'Enter' && overlay && target instanceof HTMLButtonElement && overlay.contains(target)) return false
     if (code === 'KeyP') {
       if (repeat) return state.active
       if (!state.active) return open()
@@ -1047,8 +1053,7 @@ export function createPhotoMode(options: PhotoOptions) {
   function keydown(e: KeyboardEvent) {
     if (e.altKey || e.metaKey || e.ctrlKey || e.isComposing || e.defaultPrevented) return
     if (e.target instanceof HTMLElement && (e.target.isContentEditable || e.target.closest('input,textarea,select,dialog[open]'))) return
-    if (e.code === 'Enter' && e.target instanceof HTMLButtonElement && overlay?.contains(e.target)) return
-    if (handleKey(e.code, e.repeat)) {
+    if (handleKey(e.code, e.repeat, e.target)) {
       e.preventDefault()
       e.stopImmediatePropagation()
     }
@@ -1067,7 +1072,6 @@ export interface FestivalOptions extends Omit<PhotoOptions, 'target'> {
   target?: () => Position
   onBurst?: BurstListener
   onStamp?: (id: StampId) => void
-  storage?: FestivalStorage | null
 }
 
 /**
@@ -1077,7 +1081,8 @@ export interface FestivalOptions extends Omit<PhotoOptions, 'target'> {
  */
 export function createFestivalExtras(options: FestivalOptions) {
   const { scene, camera, journey } = options
-  const progress = createFestivalProgress(options.storage, options.onStamp)
+  const progress = journey.festival
+  progress.onStamp = options.onStamp
   const fireworks = createFireworksShow(scene, options.onBurst)
   const ema = createEmaRacks(scene, progress)
   const photo = createPhotoMode({
@@ -1119,6 +1124,7 @@ export function createFestivalExtras(options: FestivalOptions) {
   }
   function dispose() {
     disposed = true
+    progress.onStamp = undefined
     photo.dispose()
     ema.dispose()
     fireworks.dispose()

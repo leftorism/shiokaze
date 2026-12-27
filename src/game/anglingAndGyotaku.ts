@@ -34,7 +34,7 @@ export const GYOTAKU_SPECIES = [
     note: '尾巴一卷，勾住了今天最后一点夕阳。', ink: '#8e482c', wash: '#e8a347', accent: '#c95b35' },
   { id: 'jelly', name: '星宵月光水母', minCm: 9, maxCm: 38, hint: '夏祭星宵 · 海面',
     note: '提灯的人走远了，海里还亮着一盏。', ink: '#36497b', wash: '#8fcfe0', accent: '#687bc7' },
-  { id: 'dragon', name: '晴岚风铃龙鱼', minCm: 88, maxCm: 188, hint: '集齐六景 · 朱鸟居或白鸥礁深水',
+  { id: 'dragon', name: '晴岚风铃龙鱼', minCm: 88, maxCm: 188, hint: '集齐六景 · 晴昼朱鸟居或白鸥礁深水',
     note: '放开它时，四座岛的风铃轻轻响了一声。', ink: '#1e5c60', wash: '#4eb5a8', accent: '#c78a27' },
 ] as const
 export type GyotakuSpecies = typeof GYOTAKU_SPECIES[number]
@@ -58,10 +58,10 @@ export function restoreGyotakuRecords(input: unknown): GyotakuRecords {
   if (isMap(input) && 'records' in input) input = input.records
   const records: GyotakuRecords = {}
   if (!isMap(input)) return records
-  for (const { id } of GYOTAKU_SPECIES) {
+  for (const { id, minCm, maxCm } of GYOTAKU_SPECIES) {
     const entry = input[id]
     const cm = isMap(entry) ? entry.maxCm : entry
-    if (typeof cm !== 'number' || !Number.isFinite(cm) || cm <= 0 || cm > 10000) continue
+    if (typeof cm !== 'number' || !Number.isFinite(cm) || cm < minCm * .5 || cm > maxCm * 2.5) continue
     const count = isMap(entry) ? entry.count : 1
     records[id] = { maxCm: cm, count: typeof count === 'number' && Number.isSafeInteger(count) && count > 0 ? count : 1 }
   }
@@ -174,7 +174,7 @@ export function eligibleGyotakuSpecies(spot: AnglingSpot, records: GyotakuRecord
     else ids.push('aji')
     if (mood === 'sunset' && outer) ids.push('seahorse')
     if (mood === 'night') ids.push('jelly')
-    if ((area === 'torii' || (area === 'reef' && deep)) && gyotakuCount(records) >= 6) ids.push('dragon')
+    if (mood === 'day' && (area === 'torii' || (area === 'reef' && deep)) && gyotakuCount(records) >= 6) ids.push('dragon')
   }
   return GYOTAKU_SPECIES.filter(species => ids.includes(species.id))
 }
@@ -225,6 +225,7 @@ export class AnglingController {
     this.emit = options.onEvent ?? (() => {})
   }
 
+  get active() { return !!this.current }
   get castState(): Readonly<AnglingCast> | null { return this.current }
   get phase(): AnglingPhase {
     const cast = this.current
@@ -281,9 +282,9 @@ export class AnglingController {
   /** Call before passing jump/interact to PlayerPhysics. True consumes this keydown. */
   handleKey(code: string, player: Angler, mood: AnglingMood = 'day', repeat = false) {
     if (code !== 'KeyF' && !(this.current && (code === 'Space' || code === 'KeyE'))) return false
-    if (repeat) return true
-    if (!this.current) this.cast(player, mood)
-    else if (this.moved(player, this.current)) this.cancel()
+    if (repeat) return this.active
+    if (!this.current) return this.cast(player, mood)
+    if (this.moved(player, this.current)) this.cancel()
     else this.reel()
     return true
   }
@@ -727,7 +728,8 @@ export function renderGyotakuGalleryHTML(input: GyotakuRecords) {
 
 /** Short water pops and a dry bamboo snap. The host owns the effects bus,
  * volume and mute policy. Never create or resume an audio context here. */
-export function playAnglingCue(bus: AudioNode, type: AnglingEvent['type']) {
+type TrackCue = (source: OscillatorNode, start: number, envelope: GainNode) => void
+export function playAnglingCue(bus: AudioNode, type: AnglingEvent['type'], track?: TrackCue) {
   const context = bus.context
   if (context.state !== 'running') return
   const pop = (from: number, to: number, duration: number, volume: number, delay = 0, dry = false) => {
@@ -741,7 +743,8 @@ export function playAnglingCue(bus: AudioNode, type: AnglingEvent['type']) {
     envelope.gain.exponentialRampToValueAtTime(.0001, start + duration)
     source.connect(envelope)
     envelope.connect(bus)
-    source.onended = () => { source.disconnect(); envelope.disconnect() }
+    if (track) track(source, start, envelope)
+    else source.onended = () => { source.disconnect(); envelope.disconnect() }
     source.start(start)
     source.stop(start + duration + .004)
   }
@@ -760,12 +763,12 @@ export function playAnglingCue(bus: AudioNode, type: AnglingEvent['type']) {
 /** Optional single mount. Use handleKey(event.code, player, mood, event.repeat)
  * before gameplay controls and step(dt, player) once per unpaused frame.
  * Persist controller.records alongside the host's pinecone balance on 'catch'. */
-export function createAnglingSystem(scene: THREE.Scene, options: AnglingOptions & { effectsBus?: AudioNode } = {}) {
+export function createAnglingSystem(scene: THREE.Scene, options: AnglingOptions & { effectsBus?: AudioNode; trackCue?: TrackCue } = {}) {
   const controller = new AnglingController({
     ...options,
     onEvent(event) {
       options.onEvent?.(event)
-      if (options.effectsBus) playAnglingCue(options.effectsBus, event.type)
+      if (options.effectsBus) playAnglingCue(options.effectsBus, event.type, options.trackCue)
     },
   })
   const rig = createAnglingRig(scene)

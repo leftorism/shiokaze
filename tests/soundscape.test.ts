@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { playAnglingCue } from '../src/game/anglingAndGyotaku'
 import { Soundscape } from '../src/audio/soundscape'
 import { Expedition } from '../src/game/expedition'
 import { PlayerPhysics } from '../src/player/playerPhysics'
@@ -30,7 +31,7 @@ function audioFixture() {
     sampleRate = 16000
     destination = node()
     createGain() {
-      const result = gain()
+      const result = Object.assign(gain(), { context: this })
       gains.push(result)
       return result
     }
@@ -82,6 +83,29 @@ function audioFixture() {
 afterEach(() => vi.unstubAllGlobals())
 
 describe('原声引擎接入', () => {
+  it('切到后台立即断开两段咬钩音及包络，包括尚未起音的第二段', () => {
+    const { sound, oscillators, gains } = audioFixture()
+    playAnglingCue(sound.sfxBus!, 'bite', sound.trackAnglingCue)
+    expect(oscillators).toHaveLength(2)
+    sound.background()
+    for (const osc of oscillators) {
+      expect(osc.stop).toHaveBeenLastCalledWith()
+      expect(osc.disconnect).toHaveBeenCalledOnce()
+    }
+    for (const gain of gains.slice(-2)) expect(gain.disconnect).toHaveBeenCalledOnce()
+  })
+  it.each(['walk', 'swim'] as const)('摄影和绘马冻结 %s 脉冲，海浪与风继续播放', mode => {
+    const { sound, player, buffers } = audioFixture()
+    Object.assign(player, { mode, vx: 4 })
+    sound.update(player, false, 1, { movementFrozen: true })
+    const loops = buffers.filter(b => !b.stop.mock.calls.length)
+    expect(loops.length).toBeGreaterThanOrEqual(3)
+    const before = buffers.length
+    sound.update(player, false, 1)
+    expect(buffers.length).toBe(before + 1)
+    expect(loops.every(b => b.outputs.length)).toBe(true)
+  })
+
   it('音效只接入受静音控制的主总线，远海花火按声程延迟并回落', () => {
     const { sound, player, gains, oscillators, journey, audio } = audioFixture()
     expect(new Soundscape().sfxBus).toBeUndefined()

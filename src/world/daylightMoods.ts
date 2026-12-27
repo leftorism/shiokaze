@@ -98,6 +98,7 @@ export class DaylightController {
   constructor(initial: DaylightMood = 'day') {
     this.target = initial
     this.weights = stops[initial].clone()
+    this.from.copy(this.weights)
     const state = { sunDirection: new Vector3(), lanternTint: rgb(1, .465, .09),
       fireflyTint: rgb(.22, .91, 1) } as DaylightState
     for (const key of colors) state[key] = new Color()
@@ -116,6 +117,30 @@ export class DaylightController {
     this.mode = auto ? 'auto' : 'fixed'
     sample(this.weights, this.state)
   }
+
+  snapshot() {
+    return { from: this.from.toArray(), target: this.target, mode: this.mode, elapsed: this.elapsed, duration: this.duration }
+  }
+
+  restore(value: unknown) {
+    if (!value || typeof value !== 'object') return false
+    const { from, target, mode, elapsed, duration } = value as ReturnType<DaylightController['snapshot']>
+    if (!MOODS.includes(target) || !['auto', 'fixed', 'paused'].includes(mode) ||
+        !Array.isArray(from) || from.length !== 3 || !from.every(n => Number.isFinite(n) && n >= 0 && n <= 1) ||
+        Math.abs(from[0] + from[1] + from[2] - 1) > 1e-8 ||
+        ![0, TRANSITION_SECONDS, CYCLE_SECONDS / MOODS.length].includes(duration) ||
+        !Number.isFinite(elapsed) || elapsed < 0 || elapsed > duration) return false
+    this.from.fromArray(from)
+    this.mode = mode
+    this.target = target
+    this.elapsed = elapsed
+    this.duration = duration
+    this.weights.lerpVectors(this.from, stops[target], duration ? MathUtils.smoothstep(elapsed, 0, duration) : 1)
+    sample(this.weights, this.state)
+    return true
+  }
+
+  get changing() { return this.auto || (this.mode === 'fixed' && this.elapsed < this.duration) }
 
   get auto() { return this.mode === 'auto' }
 

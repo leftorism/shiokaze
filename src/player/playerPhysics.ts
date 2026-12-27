@@ -113,6 +113,12 @@ export class PlayerPhysics {
     return this.awake.size - before
   }
 
+  boardBoat() {
+    if (!this.boat.board(this)) return false
+    this.placeOnBoat()
+    return true
+  }
+
   private placeOnBoat() {
     this.resetLaunch()
     this.steepEscapeAvailable = true
@@ -269,7 +275,7 @@ export class PlayerPhysics {
     if (input.interact) {
       const dock = docks.find(site => near(this, site.bell, 2.45))
       if (dock) this.boat.call(dock)
-      else if (this.boat.board(this)) { this.placeOnBoat(); return }
+      else if (this.boardBoat()) return
       else if (windSites.some(site => near(this, site, 6))) this.playFlute()
     }
     const floorAt = (x: number, z: number) => Math.max(0, this.floor(x, z))

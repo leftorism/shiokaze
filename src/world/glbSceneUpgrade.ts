@@ -2,6 +2,7 @@ import * as THREE from 'three'
 import { gouache } from '../render/pixelRenderer'
 import { houseModels } from '../render/models'
 import { seaBreeze } from './breeze'
+import { clearForExpansion } from './expansionScene'
 import * as islandLayout from './islandLayout'
 import { distance, islandIds, islands, shore, steps, teaField, terrainHeight, terrainNormalY } from './islandTerrain'
 import type { Island, Point, Position } from './islandTerrain'
@@ -214,7 +215,11 @@ export function placeGLBInstancedFlora(scene: THREE.Object3D, floraRoot: Kit<'fl
     if (y >= .7) plant('Sunflower', { x, y, z }, .69 + random() * .7, 'main', random() * 1.62 - .95)
   }
   const meshes: THREE.InstancedMesh[] = []
-  for (const { name, island, transforms } of batches.values()) {
+  for (const batch of batches.values()) {
+    const { name, island } = batch
+    // Trim after scattering so a new visitor doesn't reseed the entire forest.
+    const transforms = batch.transforms.filter(matrix => !clearForExpansion(foot.setFromMatrixPosition(matrix)))
+    if (!transforms.length) continue
     const mesh = new THREE.InstancedMesh(prototypes.get(name)!.geometry, tall.has(name) ? leaves : paint, transforms.length)
     mesh.name = name
     mesh.userData.island = island

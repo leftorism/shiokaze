@@ -9,16 +9,18 @@ import { idle, near, PlayerPhysics, STEP } from './player/playerPhysics'
 import { squirrelAvatar } from './player/squirrelAvatar'
 import { CameraRig } from './player/cameraRig'
 import { boatDeck } from './player/boatController'
-import { Expedition, names, neighbors } from './game/expedition'
-import type { Activity, Candidate, Interaction, Neighbor } from './game/expedition'
+import { Expedition } from './game/expedition'
+import type { Activity, Candidate, Interaction } from './game/expedition'
 import { neighborsBook, replies, talk } from './game/dialogue'
 import type { Choice } from './game/dialogue'
 import { Flight, Rally, rings } from './game/activities'
 import type { Minigame } from './game/activities'
+import { createTrialMarkers, RegattaTrial, SkyglideTrial } from './game/seaAndSkyTrials'
+import type { AlmanacEvent, AlmanacConversation } from './game/almanacAndRiddles'
 import { piles } from './game/trails'
 import { Soundscape } from './audio/soundscape'
 import { journal } from './ui/journal'
-import { islanders } from './entities/npcs'
+import { islanders, residentSites, residentNames, type Resident } from './entities/npcs'
 import { souvenirs } from './entities/trinkets'
 import { summerGames } from './entities/summer'
 import { festival } from './entities/festival'
@@ -45,12 +47,14 @@ const sound = new Soundscape(), residents = islanders(world.scene), treasures = 
 const summer = summerGames(world.scene, avatar.root, world.factory), celebration = festival(world.scene)
 const book = element<HTMLDialogElement>('journal'), conversation = element<HTMLDialogElement>('conversation')
 const volume = element<HTMLInputElement>('volume'), mute = element<HTMLButtonElement>('mute')
-let game: Minigame | undefined, show: Performance | undefined, speaking: Neighbor | undefined
+let game: Minigame | undefined, show: Performance | undefined, speaking: Resident | undefined
+let trialMarkers: ReturnType<typeof createTrialMarkers> | undefined
 let sign = signs[0]
 let opening = journey.introSeen ? 6 : 0
 let seat: typeof benches[number] | undefined
 let dirty = true
-let frameCount = 0
+let frameCount = 0, windCalls = 0
+if (world.windRings) world.windRings.onBeforeRender = () => { windCalls++ }
 const held = new Set<string>(), pressed = new Set<string>()
 const axis = (plus: string, minus: string) => Number(held.has(plus)) - Number(held.has(minus))
 const clearKeys = () => { held.clear(); pressed.clear(); player.cancelInput() }
@@ -61,6 +65,9 @@ const conversationState = bindDialog(conversation, () => {
   rig.update(player, STEP)
 })
 const bookState = bindDialog(book, clearKeys)
+book.addEventListener('click', event => {
+  if ((event.target as HTMLElement).closest('[data-outfit]')) dirty = true
+})
 const menuState = bindDialog(menu, () => {
   clearKeys()
   element('resetConfirm').hidden = true
@@ -73,7 +80,7 @@ function toast(text: string) {
   note.textContent = text
   note.classList.add('show')
   clearTimeout(toastTimer)
-  toastTimer = window.setTimeout(() => note.classList.remove('show'), 2200)
+  toastTimer = window.setTimeout(() => note.classList.remove('show'), Math.max(2200, text.length * 94))
 }
 function setStyle(index: number) {
   renderer.resize(index)
@@ -132,10 +139,19 @@ function stand() {
 function play(activity: Activity) {
   clearKeys()
   element('toast').classList.remove('show')
-  game = activity === 'battledore' ? new Rally(player) : new Flight(player)
+  switch (activity) {
+    case 'battledore': game = new Rally(player); break
+    case 'flightTrial': game = new Flight(player); break
+    case 'regatta': game = new RegattaTrial(player, journey.bestRegatta); break
+    case 'skyglide': game = new SkyglideTrial(player, journey.bestSkyglide); break
+  }
+  if (game.kind === 'regatta' || game.kind === 'skyglide') {
+    trialMarkers = createTrialMarkers(game)
+    world.scene.add(trialMarkers.group)
+  }
   rig.preview(null)
   rig.yaw = player.yaw
-  rig.pitch = activity === 'flightTrial' ? .31 : .1
+  rig.pitch = activity === 'flightTrial' || activity === 'skyglide' ? .36 : .15
   rig.update(player, STEP)
   if (game.kind === 'battledore') rig.court()
 }
@@ -144,21 +160,26 @@ function finishGame() {
   if (game.kind === 'battledore') {
     player.vx = player.vz = 0
     clearKeys()
-  } else {
+  } else if (game.kind === 'flightTrial') {
     pressed.clear()
     player.handOffGlide()
+  } else {
+    game.exit()
+    trialMarkers?.dispose()
+    trialMarkers = undefined
+    pressed.clear()
   }
   game = undefined
   rig.preview(null)
   rig.update(player, STEP)
 }
 function closeConversation() { conversationState.close() }
-function converse(name: Neighbor, choice?: Choice) {
+function converse(name: Resident, choice?: Choice, greeting?: AlmanacConversation) {
   const action = choice?.action
-  if (action === 'battledore' || action === 'flightTrial') { closeConversation(); play(action); return }
-  const before = journey.rewards.size
-  const result = talk(journey, name, action)
-  if (journey.rewards.size > before) sound.cue('fruit')
+  if (action === 'battledore' || action === 'flightTrial' || action === 'regatta' || action === 'skyglide') { closeConversation(); play(action); return }
+  const before = journey.rewards.size + journey.almanac.owned.size
+  const result = greeting ?? talk(journey, name, action)
+  if (journey.rewards.size + journey.almanac.owned.size > before || action === 'poem') sound.cue('fruit')
   sound.speak(name, result.text)
   speaking = name
   element('speaker').innerHTML = `${name}<small>${neighborsBook[name].role}</small>`
@@ -177,7 +198,7 @@ function converse(name: Neighbor, choice?: Choice) {
   choices.append(leave)
   if (!conversation.open) {
     if (player.mode === 'walk') player.vx = player.vz = 0
-    rig.frameSpeaker(player, neighbors[name])
+    rig.frameSpeaker(player, residentSites[name])
     clearKeys()
     conversation.showModal()
     conversationState.opened()
@@ -190,7 +211,26 @@ function openBook(card = false) {
   journal(book, journey, card)
   bookState.opened()
 }
-journey.hooks = { talk: converse, play, score: (area, mode) => sound.score(area, mode), journal: () => openBook() }
+function whistle() {
+  const awakened = player.playFlute()
+  journey.rustle(seconds)
+  sound.cue('flute')
+  if (awakened) {
+    journey.save()
+    toast(`风道已唤醒  ·  ${player.awake.size} / 11`)
+  }
+}
+function discovery(event: AlmanacEvent, fromFlute = false) {
+  if (event.kind === 'talk') { converse(event.name, undefined, event); return }
+  if (event.kind === 'chest' && !fromFlute) whistle()
+  sound.cue(event.kind === 'chest' ? 'fruit' : event.kind === 'observe' ? 'ring' : 'paper')
+  toast(event.text)
+}
+function listenForDiscovery() {
+  const event = journey.almanac.interact(journey, 'R', world.liveSightings, seconds)
+  if (event) discovery(event, true)
+}
+journey.hooks = { talk: converse, play, discovery, score: (area, mode) => sound.score(area, mode), journal: () => openBook() }
 element('journalButton').onclick = () => { if (!game && opening >= 6) openBook() }
 function startShow() {
   if (!journey.canPerform()) return
@@ -252,6 +292,11 @@ element('return').onclick = () => {
   toggleMenu()
 }
 const groundActions: Candidate[] = [
+  ...docks.map(dock => ({ site: dock.bell, radius: 2.45, label: '敲铃呼船', start: () => {
+    if (player.boat.call(dock)) { sound.callBell(player, dock.bell); toast('邮便小木船已靠泊') }
+  } })),
+  { get site() { return { x: player.boat.x, z: player.boat.z, y: boatDeck } }, radius: 4.5,
+    label: '登上邮便小木船', enabled: () => Math.abs(player.y - boatDeck) <= 2.6, start: () => player.boardBoat() },
   ...benches.map(site => ({ site, radius: 1.65, label: '坐下歇息', enabled: () => player.mode === 'walk', start: () => sit(site) })),
   ...waystones.map(site => ({ site, radius: 3.1, label: '读地藏旁的路笺', start: () => toast(site.text) })),
   { site: buildings.tower, radius: 4.9, get label() { return journey.hasCopperReed ? '奏响四岛共鸣' : '吹响大风铃橹' },
@@ -259,15 +304,13 @@ const groundActions: Candidate[] = [
   ...signs.map(site => ({ site, radius: 2.8, label: `案内板 · ${site.name}`, start: () => { sign = site; rig.preview('guide', sign.views[0]) } })),
   ...easels.map((site, index) => ({ site, radius: 2.55, label: '写生取景', start: () => rig.preview('sketch', index) })),
   ...windSites.map(site => ({ site, radius: 6, label: site.id.startsWith('flower') ? '吹笛唤醒旋风花' : '吹笛唤醒横风带',
-    enabled: () => !player.awake.has(site.id) })),
+    enabled: () => !player.awake.has(site.id), start: whistle })),
   ...piles.map(site => ({ site, radius: 2.55, label: '吹散落叶', enabled: () => !journey.opened.has(site.id),
-    start: () => { player.playFlute(); sound.cue('flute'); journey.rustle(seconds) } })),
+    start: whistle })),
 ]
 function interaction(): Interaction {
   if (player.riding) return { label: player.pierLanding ? '跳上栈桥' : '跳入海中' }
-  if (docks.some(dock => near(player, dock.bell, 2.45))) return { label: '敲铃呼船', notice: '邮便小木船已靠泊' }
-  if (distance(player, player.boat) <= 4.5 && Math.abs(player.y - boatDeck) <= 2.6) return { label: '登上邮便小木船' }
-  return journey.nearbyEvent(groundActions) ?? { label: '' }
+  return journey.nearbyEvent(groundActions, world.liveSightings, seconds) ?? { label: '' }
 }
 function previewKey(code: string) {
   const sketch = rig.view === 'sketch'
@@ -303,7 +346,7 @@ window.addEventListener('keydown', event => {
       const page = tabs.findIndex(tab => tab.getAttribute('aria-pressed') === 'true')
       tabs[(page + (code === 'KeyA' || code === 'ArrowLeft' ? -1 : 1) + tabs.length) % tabs.length].click()
       sound.cue('paper')
-    } else if (code === 'KeyE') book.querySelector<HTMLButtonElement>('#wear')?.click()
+    }
     return
   }
   if (speaking) {
@@ -379,9 +422,8 @@ function simulate() {
   if (seat) {
     player.song = Math.max(0, player.song - STEP)
     if (pressed.has('KeyR')) {
-      if (player.playFlute()) journey.save()
-      sound.cue('flute')
-      journey.rustle(seconds)
+      whistle()
+      listenForDiscovery()
     }
     pressed.clear()
     rig.update(player, STEP)
@@ -411,6 +453,24 @@ function simulate() {
     rig.update(player, STEP)
     return
   }
+  if (game) {
+    const restart = input.flute
+    const failed = game.failed
+    const result = game.step(STEP, { ...input, flute: false, restart }, () => sound.cue('ring'))
+    if (game.exited) { finishGame(); return }
+    if (restart) {
+      rig.preview(null)
+      rig.yaw = player.yaw
+      element('toast').classList.remove('show')
+    }
+    if (result) {
+      const prize = journey.finishTrial(result)
+      sound.cue('fruit')
+      toast([result.medal ?? (prize ? '刷新纪录' : '顺风抵达'), prize ? `琥珀松果 × ${prize}` : '八门全过'].join(' · '))
+    } else if (game.failed && !failed) toast('错过风环 · R 重飞，E 继续旅行')
+    rig.update(player, STEP)
+    return
+  }
   if (input.flute && journey.canPerform()) { startShow(); return }
   if (input.interact) {
     const action = interaction()
@@ -419,13 +479,9 @@ function simulate() {
       clearKeys()
       return
     }
-    if (action.notice) {
-      const dock = docks.find(d => near(player, d.bell, 2.45))
-      if (dock) sound.callBell(player, dock.bell)
-      toast(action.notice)
-    }
+    if (!player.riding) input.interact = false
   }
-  const awake = player.awake.size, song = player.song, spin = player.spin
+  const awake = player.awake.size, spin = player.spin
   player.step(STEP, input)
   const item = journey.collect()
   if (item) {
@@ -438,11 +494,12 @@ function simulate() {
     sound.cue(found)
   }
   if (player.spin > spin) sound.cue('spin')
-  if (player.song > song) { sound.cue('flute'); journey.rustle(seconds) }
+  if (input.flute) { sound.cue('flute'); journey.rustle(seconds) }
   if (awake !== player.awake.size) {
     const saved = journey.save()
     toast(`风道已唤醒  ·  ${player.awake.size} / 11${saved ? '' : '（仅本次）'}`)
   }
+  if (input.flute) listenForDiscovery()
   rig.update(player, STEP)
 }
 
@@ -452,6 +509,8 @@ const boatHelp = keys([['W / S', '前进 / 倒船'], ['A / D', '转舵'], ['E / 
 const airHelp = keys([['W', '俯冲'], ['S', '拉升'], ['A / D', '转向'], ['J', '旋尾跃'], ['松开空格', '收拢披风']])
 const rallyHelp = keys([['WASD', '追亮圈'], ['空格 / E / R', '挥拍'], ['Esc', '收拍']])
 const flightHelp = keys([['A / D', '转向'], ['W / S', '加速 / 减速'], ['R', '重飞'], ['Esc', '退出']])
+const sailHelp = keys([['W / S', '前进 / 倒船'], ['A / D', '转舵'], ['R', '重赛'], ['E / Esc', '退赛']])
+const skyHelp = keys([['A / D', '压翼'], ['W / S', '俯冲 / 拉升'], ['R', '重飞'], ['E / Esc', '退赛']])
 const feather = (filled: number, wet: boolean) => `<svg viewBox="0 0 36 36" fill-opacity="${wet ? 1 : (.13 + .87 * filled).toFixed(2)}" fill="${wet ? '#71c6ed' : '#ffda59'}"  stroke="#fff9de" stroke-width="1.7" stroke-linejoin="round"><path d="M6 29C1 15 14 4 31 3l-3 11-6 3 4 .4C21 27 15 30 6 29Z"/><path d="M3 34Q11 20 24 10M12 22l1-8m4 4 6-1" fill="none"/></svg>`
 let lastMeter = '', lastLabel = '', lastHelp = ''
 function draw() {
@@ -463,18 +522,20 @@ function draw() {
   frameCount++
   const intro = opening < 6
   journey.updateScore(place.area)
-  avatar.hat.visible = journey.wearingHat
-  avatar.root.visible = !speaking || distance(player, neighbors[speaking]) > 1.05
+  avatar.setOutfits(journey.almanac.worn)
+  avatar.root.visible = !speaking || distance(player, residentSites[speaking]) > 1.05
   avatar.update(player, seconds, !!seat)
   residents(player, seconds, rig.camera, rig.focus, intro, game?.kind === 'battledore' ? game : undefined)
   summer(game, seconds, player)
+  trialMarkers?.update(seconds)
   celebration(seconds, journey.fullResonance || !!show?.full, show)
-  world.update(player, seconds, rig.camera, rig.focus, journey)
+  world.update(player, seconds, rig.camera, rig.focus, journey, !!trialMarkers)
   treasures(journey, seconds)
+  windCalls = 0
   renderer.draw(world.scene, rig.camera, rig.focus)
   element('prologue').hidden = !intro
   element('hud').classList.toggle('resting', !!seat)
-  element('bubbles').hidden = intro || !!seat || !!rig.view || !!show || !!speaking || game?.kind === 'flightTrial'
+  element('bubbles').hidden = intro || !!seat || !!rig.view || !!show || !!speaking || (!!game && game.kind !== 'battledore')
   element('frame').hidden = !rig.view && !show
   element('hud').hidden = intro || !!rig.view || !!show || !!speaking
   if (seat) { element('action').hidden = true; lastLabel = '' }
@@ -504,6 +565,14 @@ function draw() {
     const cue = Math.cos(turn) > .994 ? '顺风直行' : Math.sin(turn) < 0 ? '← 向左压翼' : '向右压翼 →'
     const status = game.finished ? `${game.record ? '新纪录！' : '完赛！'} 最快 ${journey.bestFlight.toFixed(2)} 秒 · E 继续` : game.failed ? '偏离航线 · R 重飞 / E 继续旅行' : cue
     score.innerHTML = `竹溪御风　<strong>${game.passed}</strong> / 6　${game.elapsed.toFixed(2)} 秒<small>${status}</small>`
+  } else if (game) {
+    const sail = game.kind === 'regatta'
+    const cue = game.direction === '直行' ? '顺风直行' : game.steering < 0 ?
+      sail ? '← 左舵' : '← 向左压翼' : sail ? '右舵 →' : '向右压翼 →'
+    const status = game.finished ? (game.record ? '新纪录！' : '完赛！') + ' · E 继续旅行' :
+      game.failed ? '偏离航线 · R 重飞 / E 继续旅行' : cue
+    const best = game.best ? game.best.toFixed(2) + ' 秒' : '—'
+    score.innerHTML = `<span>${game.title}</span>　<strong>${game.passed}</strong> / ${game.gates.length}　${game.elapsed.toFixed(2)} 秒<small>最佳 ${best}　·　${status}</small>`
   }
   element('island').textContent = place.island
   element('area').textContent = place.area
@@ -516,7 +585,7 @@ function draw() {
     element('action').innerHTML = `<kbd>E</kbd>${label}`
     lastLabel = label
   }
-  const help = game ? game.kind === 'flightTrial' ? flightHelp : rallyHelp : player.riding ? boatHelp : player.mode === 'glide' ? airHelp : landHelp
+  const help = game ? game.kind === 'flightTrial' ? flightHelp : game.kind === 'regatta' ? sailHelp : game.kind === 'skyglide' ? skyHelp : rallyHelp : player.riding ? boatHelp : player.mode === 'glide' ? airHelp : landHelp
   if (lastHelp !== help) { element('controls').innerHTML = help; lastHelp = help }
   const meter = Array.from({ length: player.capacity }, (_, index) => feather(clamp(player.fluff - index, 0, 1), index >= player.available)).join('') +
     (player.dew > 0 ? `<span>凝露 ${Math.round(player.dew / player.capacity * 100)}%</span>` : '')
@@ -539,12 +608,17 @@ window.render_game_to_text = () => JSON.stringify({
   style: styles[renderer.style], journal: { sketches: [...journey.postcards], rewards: [...journey.rewards] },
   pinecones: journey.pinecones, seaGlass: journey.seaGlass, mailDelivered: journey.mailDelivered.size, deliveredTo: [...journey.mailDelivered],
   hasCopperReed: journey.hasCopperReed, summitPlayed: journey.summitPlayed, fullResonance: journey.fullResonance,
-  met: [...journey.met], wearingHat: journey.wearingHat, saved: journey.saved, journalOpen: book.open,
-  nearbyNPCs: names.filter(name => near(player, neighbors[name], 2.3)), nearbySigns: signs.filter(site => near(player, site, 2.8)),
+  almanac: journey.almanac, medals: [...journey.medals],
+  records: { rally: journey.bestRally, flight: journey.bestFlight, regatta: journey.bestRegatta, skyglide: journey.bestSkyglide },
+  met: [...journey.met, ...journey.almanac.met], wearingHat: journey.wearingHat, saved: journey.saved, journalOpen: book.open,
+  nearbyNPCs: residentNames.filter(name => near(player, residentSites[name], 2.3)), nearbySigns: signs.filter(site => near(player, site, 2.8)),
   dialogue: speaking ? { name: speaking, line: element('line').textContent, choices: [...element('choices').children].map(button => button.textContent) } : null,
   minigame: !game ? null : game.kind === 'battledore' ? { kind: game.kind, rally: game.count, best: journey.bestRally, incoming: game.incoming, target: game.target, ball: game.ball, canSwing: game.canHit(player) }
+    : game.kind !== 'flightTrial' ? { kind: game.kind, title: game.title, elapsed: game.elapsed, best: game.best, record: game.record,
+      passed: game.passed, total: game.gates.length, target: game.target, failed: game.failed, finished: game.finished,
+      direction: game.direction, steering: game.steering, hud: element('score').textContent }
     : { kind: game.kind, elapsed: game.elapsed, best: journey.bestFlight, passed: game.passed, total: rings.length, target: game.target, failed: game.failed, finished: game.finished },
-  performance: show ?? null, render: renderer.metrics,
+  performance: show ?? null, render: { ...renderer.metrics, windInstances: world.windRings?.count, windCalls },
   audio: { state: sound.state, theme: sound.musicTheme, arranged: sound.arrangedTheme, notes: sound.musicNotes, scheduled: sound.scheduled,
     ensembleVoices: sound.ensembleVoices, volume: journey.volume, muted: journey.muted },
   camera: { eye: rig.camera.position, focus: rig.focus, view: opening < 6 ? 'opening' : seat ? 'rest' : show ? 'panorama' : speaking ? 'portrait' : game?.kind === 'battledore' ? 'court' : rig.view ?? 'follow', index: rig.index, yaw: rig.yaw },

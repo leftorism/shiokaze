@@ -59,6 +59,8 @@ export const buildings = {
 export const seaGate = { x: 32, z: 82.5 }
 export const arch = { x: -28, z: 77 }
 export const board = anchor(-1.79, 70.65)
+// The regatta prompt is on the walkable deck next to the moored buoy.
+export const trialSigns = { regatta: anchor(1.65, 73.5), skyglide: anchor(-4.5, -23.5) }
 export const breakwater = anchor(-8, 70.4)
 export const easels = [
   { name: '汐见夏港', ...anchor(4.5, 68) }, { name: '紫阳花崖', ...anchor(49.35, -33.25) },

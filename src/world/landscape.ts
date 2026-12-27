@@ -99,12 +99,13 @@ export function skyline(parent: Parent) {
 export function portDetails(parent: Parent) {
   for (const sign of [-1, 1]) {
     for (let index = 0; index < 12; index++) {
-      const x = sign * (2.9 + 1.39 * index), z = 71 - index * .14
+      // A gap between the crates and the breakwater for the first buried chest.
+      const x = sign * (2.9 + 1.39 * index), z = 71 - index * .14 + (sign < 0 && (index === 1 || index === 2) ? .72 : 0)
       const y = terrainHeight(x, z)
       rock(parent, pick([0xcebe9e, 0xada997, 0xe2d4ae]), x, y - .28, z, 1.03, .74, .78).rotation.y = rand()
     }
     for (let index = 0; index < 3; index++) {
-      const x = sign * (3.7 + 1.74 * index), z = 69.7
+      const x = sign * (3.7 + 1.74 * index), z = sign < 0 && index < 2 ? 68.7 : 69.7
       box(parent, 0xbd7844, x, terrainHeight(x, z) + .39, z, 1.14, .81, .79)
       for (const side of [-1, 1]) box(parent, 0xf5bd76, x + side * .39, terrainHeight(x, z) + .41, z, .085, .83, .83)
     }

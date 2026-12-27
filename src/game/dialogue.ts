@@ -1,6 +1,9 @@
 import type { Activity, Expedition, Neighbor } from './expedition'
+import { almanacNeighbors, type AlmanacNeighbor, type AlmanacReply } from './almanacAndRiddles'
 
-export const neighborsBook: Record<Neighbor, { role: string; note: string; pitch: number }> = {
+type Speaker = Neighbor | AlmanacNeighbor
+export const neighborsBook: Record<Speaker, { role: string; note: string; pitch: number }> = {
+  ...almanacNeighbors,
   松伯: { role: '戴老花镜的邮便局长', note: '松伯说，绕远一点也没关系。邮戳上只有日期，没有时辰。', pitch: 262 },
   小浪: { role: '夏滨球场的小队长', note: '小浪把草帽按得低低的，说第十八拍的时候，太阳刚好照进眼睛里。', pitch: 494 },
   茶婶: { role: '石垣茶屋的主人', note: '茶婶的茶梗都朝东南浮着。那夜云顶的脆响，会不会也飘去了红叶岚岛？', pitch: 349 },
@@ -10,11 +13,14 @@ export const neighborsBook: Record<Neighbor, { role: string; note: string; pitch
   璃音: { role: '海湾的风铃匠', note: '璃音把八块颜色不同的海水拼在一起。她的围裙里还有一声小小的叮当。', pitch: 554 },
 }
 
-type Reply = 'tea' | 'trade' | 'show' | 'repair'
+type Reply = AlmanacReply | 'tea' | 'trade' | 'show' | 'repair'
 export interface Choice { label: string; action: Reply | Activity }
-export interface Conversation { name: Neighbor; text: string; choices: Choice[] }
+export interface Conversation { name: Speaker; text: string; choices: Choice[] }
 
-export function talk(journey: Expedition, name: Neighbor, reply?: Reply): Conversation {
+const isNewResident = (name: Speaker): name is AlmanacNeighbor => name in almanacNeighbors
+
+export function talk(journey: Expedition, name: Speaker, reply?: Reply): Conversation {
+  if (isNewResident(name)) return journey.almanac.talk(journey, name, reply === 'poem' ? reply : undefined)
   const first = !journey.met.has(name)
   if (first) { journey.met.add(name); journey.save() }
   const say = (text: string, ...choices: Choice[]) => ({ name, text, choices })
@@ -33,7 +39,7 @@ export function talk(journey: Expedition, name: Neighbor, reply?: Reply): Conver
       if (first) return say('哎哟，我这只脚先放暑假啦。邮包里两张明信片，一张给紫阳花崖的墨墨，一张给樱见汤岛的云婆婆。船钥匙、苇笛和写生帖都带好。绕点远路，替我去云顶听听大风铃橹吧！')
       return say(journey.mailDelivered.size === 2 ? '两枚邮戳，两份好天气。听说杉并木上头的云，比邮局新晒的棉被还软。' : '墨墨在东崖的见晴台。云婆婆那儿，坐船往西南，跟着粉红色的山走就好。')
     case '小浪':
-      return say(`来一局夏滨羽子板风球？看准沙地上的亮圈，等球落低了再拍！${journey.rewards.has('hat') ? '帽檐往上推推，今天咱们破纪录！' : '连拍十下送你灯果，十八下，咱俩就戴一样的草帽！'}`, { label: '接过羽子板', action: 'battledore' })
+      return say(`去汐见港栈桥东侧找红浮标，就能开船比赛。先来一局羽子板热热身？看准沙地上的亮圈，等球落低了再拍！${journey.rewards.has('hat') ? '帽檐往上推推，今天咱们破纪录！' : '连拍十下送你灯果，十八下，咱俩就戴一样的草帽！'}`, { label: '接过羽子板', action: 'battledore' })
     case '茶婶': {
       const traded = reply === 'trade' && journey.exchange()
       const left = Number(!journey.rewards.has('fruit-3')) + Number(!journey.rewards.has('fruit-4'))
@@ -44,6 +50,7 @@ export function talk(journey: Expedition, name: Neighbor, reply?: Reply): Conver
       return say(greeting + (left ? ` 还留着 ${left} 颗，十五枚松果换一颗。你带了 ${journey.pinecones} 枚。` : ' 今天的灯果全都出炉啦。'), ...options)
     }
     case '阿澈':
+      if (journey.bestFlight) return say('六圈都穿过啦！山顶鸟居南边那串风铃，也是我系的。披风一展，穿过八圈木漏日，就能到樱见汤岛喝一杯凉茶。', { label: '再飞一趟竹溪', action: 'flightTrial' })
       return say('嘘——水车转一圈，我的竹风车能转六圈！去试试竹溪御风航线吧？风会托住披风，左右掌舵，穿过六个亮圈，终点就在汐见港。', { label: '迎风起飞', action: 'flightTrial' })
     case '墨墨': {
       const delivered = journey.deliver('墨墨')
@@ -64,7 +71,7 @@ export function talk(journey: Expedition, name: Neighbor, reply?: Reply): Conver
 }
 
 export function replies(journey: Expedition) {
-  const notes: { name: Neighbor; paper: string; text: string }[] = []
+  const notes: { name: Speaker; paper: string; text: string }[] = []
   const has = (id: Parameters<typeof journey.grant>[number]) => journey.rewards.has(id)
   if (journey.mailDelivered.has('墨墨')) notes.push({ name: '墨墨', paper: '铅笔速写', text: '那只邮票上倒着飞的海鸥，我又画了一遍。你看，它正好接住了往下掉的太阳。' })
   if (has('silver-1')) notes.push({ name: '墨墨', paper: '画板背面', text: '今天我坐到了台子的最外边。画里的海，终于有地方放下你的三处远方了。' })
@@ -73,5 +80,10 @@ export function replies(journey: Expedition) {
   if (has('fruit-2')) notes.push({ name: '小浪', paper: '印着沙粒的球票', text: '第十下我差点没接住！明天退潮，老地方。帽子飞了算海风得一分。' })
   if (has('fruit-3')) notes.push({ name: '茶婶', paper: '焙茶纸', text: '你带来的松果还剩两枚。我种在红伞旁了，往后每年来量一量吧。' })
   if (has('fruit-5')) notes.push({ name: '阿澈', paper: '竹溪航线图', text: '最后一个圈轻轻响了六次。水车旁的风柱已经调高，来试试一口气飞到云上吧！' })
+  const book = journey.almanac
+  if (book.owned.has('foxMask')) notes.push({ name: '栗丸', paper: '饭团的竹叶', text: '今晚豆豆自己钻出来了。他说，远远看见一只小狐狸，脸上写着「饭好了」。第三个饭团在你那边。' })
+  if (book.owned.has('starCharm')) notes.push({ name: '花音', paper: '向日葵拓印', text: '你记下的第十样风物，我今天也去看了。回来时才发现，一路上我都在找你的脚印。' })
+  if (book.hasRecited) notes.push({ name: '五郎', paper: '灯台值夜簿', text: '昨夜灯下真有一船星。我把咱们那首小诗念给它们听，船尾亮了好一会儿。' })
+  if (book.owned.has('furoshiki')) notes.push({ name: '波波', paper: '一角旧海图', text: '两处宝藏都让你找到啦。我又寄出一只瓶子，里面是包袱的系法。要是先收到这封信，就先打个蝴蝶结吧。' })
   return notes
 }

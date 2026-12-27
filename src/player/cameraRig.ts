@@ -154,7 +154,8 @@ export class CameraRig {
     const { x, y, z } = buildings.court
     const wide = Math.max(1, 1.12 / this.camera.aspect)
     this.focus.set(x + 1, y + 1, z)
-    this.camera.position.set(x + 12.8 * wide, y + 10.6 * wide, z)
+    // Stay above the eastern bank so the near sideline remains in view.
+    this.camera.position.set(x + 10.4 * wide, y + 12.6 * wide, z)
     this.camera.lookAt(this.focus)
   }
   panorama(time: number, duration: number) {

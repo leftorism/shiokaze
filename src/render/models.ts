@@ -4,7 +4,7 @@ import { gouache } from './pixelRenderer'
 
 export const libraries = [
   'hefeng', 'post_skiff', 'landmarks', 'neighbors',
-  'architecture', 'flora', 'props', 'wildlife',
+  'architecture', 'flora', 'props', 'wildlife', 'expansion',
 ] as const
 export type Library = typeof libraries[number]
 export const houseModels = {
@@ -56,7 +56,10 @@ export function paintModel(root: THREE.Group, library?: Library) {
     const convert = (source: THREE.MeshStandardMaterial) => paintMaterial(source, vertexColors, houses.has(asset.name))
     mesh.material = Array.isArray(mesh.material) ? mesh.material.map(convert) : convert(mesh.material)
     const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material]
-    const caster = library === 'hefeng' || library === 'neighbors' || library === 'post_skiff' || structures.has(asset.name)
+    // The mixed expansion library shares the neighbors' named head/body rig.
+    // Keep the small field specimens and transparent props out of the shadow pass.
+    const resident = library === 'expansion' && asset.children.some(child => child.name === asset.name + 'Head')
+    const caster = resident || library === 'hefeng' || library === 'neighbors' || library === 'post_skiff' || structures.has(asset.name)
     if (caster && materials.every(material => !material.transparent)) mesh.layers.enable(1)
     else mesh.layers.disable(1)
   })

@@ -1,0 +1,4244 @@
+{
+  "date": "2026-12-28",
+  "preview": "http://127.0.0.1:5296/",
+  "mode": "slipwing run --mode background, independent HeadlessChrome",
+  "method": "Native rAF timestamp intervals after warmup. No advanceTime or screenshot during samples. Shadow update means exclude cached frames. One 2-triangle postprocess pass in addition to main and shadows. Percentiles use nearest rank.",
+  "models": [
+    {
+      "name": "hefeng",
+      "bytes": 640808,
+      "sourceSHA256": "cc714c9d2e321487a452646922071f483718bdb4e21211e9bf799a1520e4aef0",
+      "rebuiltSHA256": "cc714c9d2e321487a452646922071f483718bdb4e21211e9bf799a1520e4aef0",
+      "identical": true
+    },
+    {
+      "name": "post_skiff",
+      "bytes": 366700,
+      "sourceSHA256": "0c31eec0a7a9f15e0a624bea1f2203a9af001dd4fb6514eb1d11a8109835f95d",
+      "rebuiltSHA256": "0c31eec0a7a9f15e0a624bea1f2203a9af001dd4fb6514eb1d11a8109835f95d",
+      "identical": true
+    },
+    {
+      "name": "landmarks",
+      "bytes": 1077864,
+      "sourceSHA256": "f9c9a5860b17f92f58b8f229da01f1f110c9081ecb49c4d93763978187411e7c",
+      "rebuiltSHA256": "f9c9a5860b17f92f58b8f229da01f1f110c9081ecb49c4d93763978187411e7c",
+      "identical": true
+    },
+    {
+      "name": "neighbors",
+      "bytes": 2248704,
+      "sourceSHA256": "d63712d31b84423777aa4c064f5293f878220f875e09966e214819a77de479a0",
+      "rebuiltSHA256": "d63712d31b84423777aa4c064f5293f878220f875e09966e214819a77de479a0",
+      "identical": true
+    },
+    {
+      "name": "architecture",
+      "bytes": 3421284,
+      "sourceSHA256": "2931c0f7aa669932e6adff69f32e73c76d832a392ef17c80d8e97de7e6f16d11",
+      "rebuiltSHA256": "2931c0f7aa669932e6adff69f32e73c76d832a392ef17c80d8e97de7e6f16d11",
+      "identical": true
+    },
+    {
+      "name": "flora",
+      "bytes": 313136,
+      "sourceSHA256": "b3c4d73b51dd01c1e8ac32d858ac830b7443ca3d967b85e461742b07eec30f7b",
+      "rebuiltSHA256": "b3c4d73b51dd01c1e8ac32d858ac830b7443ca3d967b85e461742b07eec30f7b",
+      "identical": true
+    },
+    {
+      "name": "props",
+      "bytes": 2428360,
+      "sourceSHA256": "9bf59eb75e2aaedb27efa9bacd07f6e1add503388333ff7e63e6586ae869eab2",
+      "rebuiltSHA256": "9bf59eb75e2aaedb27efa9bacd07f6e1add503388333ff7e63e6586ae869eab2",
+      "identical": true
+    },
+    {
+      "name": "wildlife",
+      "bytes": 966048,
+      "sourceSHA256": "7a634a344460569f529a61232507e10d29b31d699b8acaf3f11a00fee4d4be4c",
+      "rebuiltSHA256": "7a634a344460569f529a61232507e10d29b31d699b8acaf3f11a00fee4d4be4c",
+      "identical": true
+    },
+    {
+      "name": "expansion",
+      "bytes": 2720576,
+      "sourceSHA256": "3c4c15b8e8816529af4d2ff665d71c619e8abbfe952a4ef9d7719468f657db67",
+      "rebuiltSHA256": "3c4c15b8e8816529af4d2ff665d71c619e8abbfe952a4ef9d7719468f657db67",
+      "identical": true
+    }
+  ],
+  "scenes": {
+    "rally_1080p": {
+      "checks": [
+        [
+          -0.05,
+          2,
+          66.966,
+          "walk",
+          "",
+          "follow",
+          null
+        ],
+        [
+          -20.011,
+          1.961,
+          65.034,
+          "walk",
+          "",
+          "follow",
+          null
+        ],
+        [
+          -35.031,
+          1.85,
+          54.012,
+          "walk",
+          "夏滨羽子板风球",
+          "follow",
+          null
+        ]
+      ],
+      "atShot": [
+        [
+          -34.7,
+          1.85,
+          53,
+          "walk",
+          "",
+          "court",
+          null
+        ],
+        {
+          "eye": {
+            "x": -27.6,
+            "y": 14.45,
+            "z": 53
+          },
+          "focus": {
+            "x": -37,
+            "y": 2.85,
+            "z": 53
+          },
+          "index": 0,
+          "view": "court",
+          "yaw": -1.571
+        },
+        {
+          "ball": {
+            "x": -37.691,
+            "y": 5.062,
+            "z": 53
+          },
+          "best": 0,
+          "canSwing": false,
+          "incoming": true,
+          "kind": "battledore",
+          "rally": 0,
+          "target": {
+            "x": -34.7,
+            "y": 1.85,
+            "z": 53
+          }
+        }
+      ],
+      "gl": 0,
+      "errors": {
+        "errors": []
+      },
+      "console": {
+        "messages": []
+      },
+      "state": {
+        "player": {
+          "mode": "walk",
+          "spin": 0,
+          "vy": 0,
+          "x": -34.7,
+          "y": 1.85,
+          "yaw": -1.571,
+          "z": 53
+        },
+        "records": {
+          "flight": 0,
+          "rally": 0,
+          "regatta": 0,
+          "skyglide": 0
+        },
+        "medals": [],
+        "pinecones": 3,
+        "seaGlass": 0,
+        "almanac": {
+          "clues": [],
+          "met": [],
+          "observed": [],
+          "owned": [],
+          "recited": false,
+          "solved": [],
+          "version": 1,
+          "worn": []
+        },
+        "audio": {
+          "arranged": "minigame",
+          "ensembleVoices": 0,
+          "muted": false,
+          "notes": 9,
+          "scheduled": 9,
+          "state": "running",
+          "theme": "minigame",
+          "volume": 0.65
+        },
+        "render": {
+          "calls": 48,
+          "height": 1080,
+          "mainCalls": 47,
+          "mainTriangles": 300995,
+          "postCalls": 1,
+          "postTriangles": 2,
+          "shadowCalls": 0,
+          "shadowTriangles": 0,
+          "triangles": 300997,
+          "width": 1920,
+          "windCalls": 0,
+          "windInstances": 0
+        },
+        "camera": {
+          "eye": {
+            "x": -27.6,
+            "y": 14.45,
+            "z": 53
+          },
+          "focus": {
+            "x": -37,
+            "y": 2.85,
+            "z": 53
+          },
+          "index": 0,
+          "view": "court",
+          "yaw": -1.571
+        },
+        "action": "",
+        "saved": true,
+        "journalOpen": false,
+        "minigame": {
+          "ball": {
+            "x": -42,
+            "y": 3.05,
+            "z": 53
+          },
+          "best": 0,
+          "canSwing": false,
+          "incoming": true,
+          "kind": "battledore",
+          "rally": 0,
+          "target": {
+            "x": -35.97,
+            "y": 1.85,
+            "z": 54.757
+          }
+        }
+      },
+      "capture": {
+        "file": "rally_1080p.png",
+        "size": [
+          1920,
+          1080
+        ],
+        "sha256": "81fa19cd95ff09f2ee89fa1d3f8cac4ba9ffe35d1c5e1b0e8d22aa52ba051141"
+      },
+      "nearBlackPixels": {
+        "ROIxyxyInclusive": [
+          646,
+          272,
+          1272,
+          944
+        ],
+        "maxChannelBelow32": 0
+      },
+      "performance": {
+        "frames": 300,
+        "durationMs": 4999.8,
+        "fps": 60.0024,
+        "frameMs": {
+          "mean": 16.666,
+          "p95": 16.8,
+          "max": 22,
+          "min": 11.4
+        },
+        "mainCalls": {
+          "mean": 47,
+          "p95": 47,
+          "max": 47,
+          "min": 47
+        },
+        "mainTriangles": {
+          "mean": 300995,
+          "p95": 300995,
+          "max": 300995,
+          "min": 300995
+        },
+        "shadowUpdates": 30,
+        "shadowCallsWhenUpdated": {
+          "mean": 90,
+          "p95": 90,
+          "max": 90,
+          "min": 90
+        },
+        "shadowTrianglesWhenUpdated": {
+          "mean": 477483,
+          "p95": 477483,
+          "max": 477483,
+          "min": 477483
+        },
+        "totalCalls": {
+          "mean": 57,
+          "p95": 138,
+          "max": 138,
+          "min": 48
+        },
+        "totalTriangles": {
+          "mean": 348745.3,
+          "p95": 778480,
+          "max": 778480,
+          "min": 300997
+        },
+        "windInstancesAndCalls": [
+          [
+            0,
+            0
+          ]
+        ],
+        "glErrors": [],
+        "first": {
+          "audio": {
+            "arranged": "minigame",
+            "ensembleVoices": 0,
+            "muted": false,
+            "notes": 12,
+            "scheduled": 24,
+            "state": "running",
+            "theme": "minigame",
+            "volume": 0.65
+          },
+          "player": {
+            "mode": "walk",
+            "spin": 0,
+            "vy": 0,
+            "x": -34.7,
+            "y": 1.85,
+            "yaw": -1.571,
+            "z": 53
+          },
+          "minigame": {
+            "ball": {
+              "x": -42,
+              "y": 3.05,
+              "z": 53
+            },
+            "best": 0,
+            "canSwing": false,
+            "incoming": true,
+            "kind": "battledore",
+            "rally": 0,
+            "target": {
+              "x": -35.162,
+              "y": 1.85,
+              "z": 50.969
+            }
+          },
+          "camera": {
+            "eye": {
+              "x": -27.6,
+              "y": 14.45,
+              "z": 53
+            },
+            "focus": {
+              "x": -37,
+              "y": 2.85,
+              "z": 53
+            },
+            "index": 0,
+            "view": "court",
+            "yaw": -1.571
+          },
+          "render": {
+            "calls": 48,
+            "height": 1080,
+            "mainCalls": 47,
+            "mainTriangles": 300995,
+            "postCalls": 1,
+            "postTriangles": 2,
+            "shadowCalls": 0,
+            "shadowTriangles": 0,
+            "triangles": 300997,
+            "width": 1920,
+            "windCalls": 0,
+            "windInstances": 0
+          },
+          "pinecones": 3
+        },
+        "last": {
+          "audio": {
+            "arranged": "minigame",
+            "ensembleVoices": 0,
+            "muted": false,
+            "notes": 8,
+            "scheduled": 8,
+            "state": "running",
+            "theme": "minigame",
+            "volume": 0.65
+          },
+          "player": {
+            "mode": "walk",
+            "spin": 0,
+            "vy": 0,
+            "x": -34.7,
+            "y": 1.85,
+            "yaw": -1.571,
+            "z": 53
+          },
+          "minigame": {
+            "ball": {
+              "x": -42,
+              "y": 3.05,
+              "z": 53
+            },
+            "best": 0,
+            "canSwing": false,
+            "incoming": true,
+            "kind": "battledore",
+            "rally": 0,
+            "target": {
+              "x": -35.97,
+              "y": 1.85,
+              "z": 54.757
+            }
+          },
+          "camera": {
+            "eye": {
+              "x": -27.6,
+              "y": 14.45,
+              "z": 53
+            },
+            "focus": {
+              "x": -37,
+              "y": 2.85,
+              "z": 53
+            },
+            "index": 0,
+            "view": "court",
+            "yaw": -1.571
+          },
+          "render": {
+            "calls": 48,
+            "height": 1080,
+            "mainCalls": 47,
+            "mainTriangles": 300995,
+            "postCalls": 1,
+            "postTriangles": 2,
+            "shadowCalls": 0,
+            "shadowTriangles": 0,
+            "triangles": 300997,
+            "width": 1920,
+            "windCalls": 0,
+            "windInstances": 0
+          },
+          "pinecones": 3
+        }
+      }
+    },
+    "waterfall_1080p": {
+      "checks": [
+        [
+          -0.05,
+          2,
+          66.966,
+          "walk",
+          "",
+          "follow",
+          null
+        ],
+        [
+          -20.011,
+          1.961,
+          65.034,
+          "walk",
+          "",
+          "follow",
+          null
+        ],
+        [
+          -35.031,
+          1.85,
+          54.012,
+          "walk",
+          "夏滨羽子板风球",
+          "follow",
+          null
+        ],
+        [
+          -73.031,
+          2,
+          37.042,
+          "walk",
+          "",
+          "follow",
+          null
+        ],
+        [
+          -82.004,
+          5.168,
+          8.996,
+          "walk",
+          "",
+          "follow",
+          null
+        ],
+        [
+          -74.073,
+          30,
+          -23.681,
+          "walk",
+          "写生取景",
+          "follow",
+          null
+        ],
+        [
+          -74.641,
+          30.537,
+          -27.436,
+          "air",
+          "吹响苇笛",
+          "follow",
+          null
+        ]
+      ],
+      "atShot": [
+        [
+          -74.66,
+          30,
+          -27.564,
+          "walk",
+          "吹响苇笛",
+          "follow",
+          null
+        ],
+        {
+          "eye": {
+            "x": -86.081,
+            "y": 33.708,
+            "z": -22.872
+          },
+          "focus": {
+            "x": -74.66,
+            "y": 32.18,
+            "z": -27.564
+          },
+          "index": 0,
+          "view": "follow",
+          "yaw": 1.181
+        },
+        null
+      ],
+      "gl": 0,
+      "errors": {
+        "errors": []
+      },
+      "console": {
+        "messages": []
+      },
+      "state": {
+        "player": {
+          "mode": "walk",
+          "spin": 0,
+          "vy": 0,
+          "x": -74.66,
+          "y": 30,
+          "yaw": -0.15,
+          "z": -27.564
+        },
+        "records": {
+          "flight": 0,
+          "rally": 0,
+          "regatta": 0,
+          "skyglide": 0
+        },
+        "medals": [],
+        "pinecones": 5,
+        "seaGlass": 0,
+        "almanac": {
+          "clues": [
+            1,
+            2,
+            3,
+            4
+          ],
+          "met": [
+            "花音",
+            "五郎",
+            "栗丸",
+            "豆豆",
+            "玄伯",
+            "猿吉",
+            "波波",
+            "黑泽"
+          ],
+          "observed": [
+            "gull",
+            "calico",
+            "capybara",
+            "tit",
+            "koi",
+            "crab",
+            "firefly",
+            "butterfly",
+            "bamboo",
+            "torii",
+            "moss",
+            "light"
+          ],
+          "owned": [
+            "hat",
+            "foxMask",
+            "pinwheelPin",
+            "furoshiki",
+            "starCharm"
+          ],
+          "recited": true,
+          "solved": [],
+          "version": 1,
+          "worn": [
+            "hat",
+            "foxMask",
+            "pinwheelPin",
+            "furoshiki",
+            "starCharm"
+          ]
+        },
+        "audio": {
+          "arranged": "terrace",
+          "ensembleVoices": 0,
+          "muted": false,
+          "notes": 7,
+          "scheduled": 8,
+          "state": "running",
+          "theme": "terrace",
+          "volume": 0.65
+        },
+        "render": {
+          "calls": 248,
+          "height": 1080,
+          "mainCalls": 247,
+          "mainTriangles": 951888,
+          "postCalls": 1,
+          "postTriangles": 2,
+          "shadowCalls": 0,
+          "shadowTriangles": 0,
+          "triangles": 951890,
+          "width": 1920,
+          "windCalls": 0,
+          "windInstances": 0
+        },
+        "camera": {
+          "eye": {
+            "x": -86.081,
+            "y": 33.708,
+            "z": -22.872
+          },
+          "focus": {
+            "x": -74.66,
+            "y": 32.18,
+            "z": -27.564
+          },
+          "index": 0,
+          "view": "follow",
+          "yaw": 1.181
+        },
+        "action": "吹响苇笛",
+        "saved": true,
+        "journalOpen": false,
+        "minigame": null
+      },
+      "capture": {
+        "file": "waterfall_1080p.png",
+        "size": [
+          1920,
+          1080
+        ],
+        "sha256": "5358831173f3ca30a6f16457cef7b880b55f28a835497a9f200d521c5ccb5a9f"
+      },
+      "performance": {
+        "frames": 300,
+        "durationMs": 4999.8,
+        "fps": 60.0024,
+        "frameMs": {
+          "mean": 16.666,
+          "p95": 16.8,
+          "max": 17.5,
+          "min": 15.8
+        },
+        "mainCalls": {
+          "mean": 247,
+          "p95": 247,
+          "max": 247,
+          "min": 247
+        },
+        "mainTriangles": {
+          "mean": 951888,
+          "p95": 951888,
+          "max": 951888,
+          "min": 951888
+        },
+        "shadowUpdates": 30,
+        "shadowCallsWhenUpdated": {
+          "mean": 84,
+          "p95": 84,
+          "max": 84,
+          "min": 84
+        },
+        "shadowTrianglesWhenUpdated": {
+          "mean": 461366,
+          "p95": 461366,
+          "max": 461366,
+          "min": 461366
+        },
+        "totalCalls": {
+          "mean": 256.4,
+          "p95": 332,
+          "max": 332,
+          "min": 248
+        },
+        "totalTriangles": {
+          "mean": 998026.6,
+          "p95": 1413256,
+          "max": 1413256,
+          "min": 951890
+        },
+        "windInstancesAndCalls": [
+          [
+            0,
+            0
+          ]
+        ],
+        "glErrors": [],
+        "first": {
+          "audio": {
+            "arranged": "terrace",
+            "ensembleVoices": 0,
+            "muted": false,
+            "notes": 5,
+            "scheduled": 5,
+            "state": "running",
+            "theme": "terrace",
+            "volume": 0.65
+          },
+          "player": {
+            "mode": "walk",
+            "spin": 0,
+            "vy": 0,
+            "x": -74.66,
+            "y": 30,
+            "yaw": -0.15,
+            "z": -27.564
+          },
+          "minigame": null,
+          "camera": {
+            "eye": {
+              "x": -86.081,
+              "y": 33.708,
+              "z": -22.872
+            },
+            "focus": {
+              "x": -74.66,
+              "y": 32.18,
+              "z": -27.564
+            },
+            "index": 0,
+            "view": "follow",
+            "yaw": 1.181
+          },
+          "render": {
+            "calls": 248,
+            "height": 1080,
+            "mainCalls": 247,
+            "mainTriangles": 951888,
+            "postCalls": 1,
+            "postTriangles": 2,
+            "shadowCalls": 0,
+            "shadowTriangles": 0,
+            "triangles": 951890,
+            "width": 1920,
+            "windCalls": 0,
+            "windInstances": 0
+          },
+          "pinecones": 5
+        },
+        "last": {
+          "audio": {
+            "arranged": "terrace",
+            "ensembleVoices": 0,
+            "muted": false,
+            "notes": 6,
+            "scheduled": 8,
+            "state": "running",
+            "theme": "terrace",
+            "volume": 0.65
+          },
+          "player": {
+            "mode": "walk",
+            "spin": 0,
+            "vy": 0,
+            "x": -74.66,
+            "y": 30,
+            "yaw": -0.15,
+            "z": -27.564
+          },
+          "minigame": null,
+          "camera": {
+            "eye": {
+              "x": -86.081,
+              "y": 33.708,
+              "z": -22.872
+            },
+            "focus": {
+              "x": -74.66,
+              "y": 32.18,
+              "z": -27.564
+            },
+            "index": 0,
+            "view": "follow",
+            "yaw": 1.181
+          },
+          "render": {
+            "calls": 248,
+            "height": 1080,
+            "mainCalls": 247,
+            "mainTriangles": 951888,
+            "postCalls": 1,
+            "postTriangles": 2,
+            "shadowCalls": 0,
+            "shadowTriangles": 0,
+            "triangles": 951890,
+            "width": 1920,
+            "windCalls": 0,
+            "windInstances": 0
+          },
+          "pinecones": 5
+        }
+      }
+    },
+    "sunflower_hana": {
+      "checks": [
+        [
+          -0.05,
+          2,
+          66.966,
+          "walk",
+          "",
+          "follow",
+          null
+        ],
+        [
+          17.972,
+          2.168,
+          64.999,
+          "walk",
+          "",
+          "follow",
+          null
+        ],
+        [
+          26.289,
+          2.194,
+          63.934,
+          "walk",
+          "与花音交谈",
+          "follow",
+          null
+        ]
+      ],
+      "atShot": [
+        [
+          26.236,
+          2.165,
+          64.169,
+          "walk",
+          "与花音交谈",
+          "follow",
+          null
+        ],
+        {
+          "eye": {
+            "x": 26.466,
+            "y": 5.702,
+            "z": 69.968
+          },
+          "focus": {
+            "x": 26.236,
+            "y": 4.345,
+            "z": 64.169
+          },
+          "index": 0,
+          "view": "follow",
+          "yaw": 6.243
+        },
+        null
+      ],
+      "finish": [
+        "与花音交谈",
+        {
+          "choices": [
+            "好呀，再见！"
+          ],
+          "line": "听，徽章一响，花都朝你转过来了。十二篇，刚好装满一本。封底我留白了，想请你画画趴在地上看蚂蚁的我。",
+          "name": "花音"
+        }
+      ],
+      "gl": 0,
+      "errors": {
+        "errors": []
+      },
+      "console": {
+        "messages": []
+      },
+      "state": {
+        "player": {
+          "mode": "walk",
+          "spin": 0,
+          "vy": 0,
+          "x": 26.236,
+          "y": 2.165,
+          "yaw": -2.908,
+          "z": 64.169
+        },
+        "records": {
+          "flight": 0,
+          "rally": 0,
+          "regatta": 0,
+          "skyglide": 0
+        },
+        "medals": [],
+        "pinecones": 4,
+        "seaGlass": 0,
+        "almanac": {
+          "clues": [
+            1,
+            2,
+            3,
+            4
+          ],
+          "met": [
+            "花音",
+            "五郎",
+            "栗丸",
+            "豆豆",
+            "玄伯",
+            "猿吉",
+            "波波",
+            "黑泽"
+          ],
+          "observed": [
+            "gull",
+            "calico",
+            "capybara",
+            "tit",
+            "koi",
+            "crab",
+            "firefly",
+            "butterfly",
+            "bamboo",
+            "torii",
+            "moss",
+            "light"
+          ],
+          "owned": [
+            "hat",
+            "foxMask",
+            "pinwheelPin",
+            "furoshiki",
+            "starCharm"
+          ],
+          "recited": true,
+          "solved": [],
+          "version": 1,
+          "worn": [
+            "hat",
+            "foxMask",
+            "pinwheelPin",
+            "furoshiki",
+            "starCharm"
+          ]
+        },
+        "audio": {
+          "arranged": "harbor",
+          "ensembleVoices": 0,
+          "muted": false,
+          "notes": 6,
+          "scheduled": 16,
+          "state": "running",
+          "theme": "harbor",
+          "volume": 0.65
+        },
+        "render": {
+          "calls": 191,
+          "height": 1080,
+          "mainCalls": 190,
+          "mainTriangles": 914825,
+          "postCalls": 1,
+          "postTriangles": 2,
+          "shadowCalls": 0,
+          "shadowTriangles": 0,
+          "triangles": 914827,
+          "width": 1920,
+          "windCalls": 0,
+          "windInstances": 0
+        },
+        "camera": {
+          "eye": {
+            "x": 26.466,
+            "y": 5.702,
+            "z": 69.968
+          },
+          "focus": {
+            "x": 26.236,
+            "y": 4.345,
+            "z": 64.169
+          },
+          "index": 0,
+          "view": "follow",
+          "yaw": 6.243
+        },
+        "action": "与花音交谈",
+        "saved": true,
+        "journalOpen": false,
+        "minigame": null
+      },
+      "capture": {
+        "file": "sunflower_hana.png",
+        "size": [
+          1920,
+          1080
+        ],
+        "sha256": "ba3baf65577972b6a981ef981f5b0e86d754c87a153882fbe7d74a6e14ce3c37"
+      },
+      "performance": {
+        "frames": 300,
+        "durationMs": 4999.8,
+        "fps": 60.0024,
+        "frameMs": {
+          "mean": 16.666,
+          "p95": 16.8,
+          "max": 19.5,
+          "min": 13.7
+        },
+        "mainCalls": {
+          "mean": 190,
+          "p95": 190,
+          "max": 190,
+          "min": 190
+        },
+        "mainTriangles": {
+          "mean": 914825,
+          "p95": 914825,
+          "max": 914825,
+          "min": 914825
+        },
+        "shadowUpdates": 30,
+        "shadowCallsWhenUpdated": {
+          "mean": 66,
+          "p95": 66,
+          "max": 66,
+          "min": 66
+        },
+        "shadowTrianglesWhenUpdated": {
+          "mean": 365749,
+          "p95": 365749,
+          "max": 365749,
+          "min": 365749
+        },
+        "totalCalls": {
+          "mean": 197.6,
+          "p95": 257,
+          "max": 257,
+          "min": 191
+        },
+        "totalTriangles": {
+          "mean": 951401.9,
+          "p95": 1280576,
+          "max": 1280576,
+          "min": 914827
+        },
+        "windInstancesAndCalls": [
+          [
+            0,
+            0
+          ]
+        ],
+        "glErrors": [],
+        "first": {
+          "audio": {
+            "arranged": "harbor",
+            "ensembleVoices": 0,
+            "muted": false,
+            "notes": 8,
+            "scheduled": 10,
+            "state": "running",
+            "theme": "harbor",
+            "volume": 0.65
+          },
+          "player": {
+            "mode": "walk",
+            "spin": 0,
+            "vy": 0,
+            "x": 26.236,
+            "y": 2.165,
+            "yaw": -2.908,
+            "z": 64.169
+          },
+          "minigame": null,
+          "camera": {
+            "eye": {
+              "x": 26.466,
+              "y": 5.702,
+              "z": 69.968
+            },
+            "focus": {
+              "x": 26.236,
+              "y": 4.345,
+              "z": 64.169
+            },
+            "index": 0,
+            "view": "follow",
+            "yaw": 6.243
+          },
+          "render": {
+            "calls": 191,
+            "height": 1080,
+            "mainCalls": 190,
+            "mainTriangles": 914825,
+            "postCalls": 1,
+            "postTriangles": 2,
+            "shadowCalls": 0,
+            "shadowTriangles": 0,
+            "triangles": 914827,
+            "width": 1920,
+            "windCalls": 0,
+            "windInstances": 0
+          },
+          "pinecones": 4
+        },
+        "last": {
+          "audio": {
+            "arranged": "harbor",
+            "ensembleVoices": 0,
+            "muted": false,
+            "notes": 9,
+            "scheduled": 9,
+            "state": "running",
+            "theme": "harbor",
+            "volume": 0.65
+          },
+          "player": {
+            "mode": "walk",
+            "spin": 0,
+            "vy": 0,
+            "x": 26.236,
+            "y": 2.165,
+            "yaw": -2.908,
+            "z": 64.169
+          },
+          "minigame": null,
+          "camera": {
+            "eye": {
+              "x": 26.466,
+              "y": 5.702,
+              "z": 69.968
+            },
+            "focus": {
+              "x": 26.236,
+              "y": 4.345,
+              "z": 64.169
+            },
+            "index": 0,
+            "view": "follow",
+            "yaw": 6.243
+          },
+          "render": {
+            "calls": 191,
+            "height": 1080,
+            "mainCalls": 190,
+            "mainTriangles": 914825,
+            "postCalls": 1,
+            "postTriangles": 2,
+            "shadowCalls": 0,
+            "shadowTriangles": 0,
+            "triangles": 914827,
+            "width": 1920,
+            "windCalls": 0,
+            "windInstances": 0
+          },
+          "pinecones": 4
+        }
+      }
+    },
+    "north_cove_kuro": {
+      "checks": [
+        [
+          -0.05,
+          2,
+          66.966,
+          "walk",
+          "",
+          "follow",
+          null
+        ],
+        [
+          -20.01,
+          1.974,
+          64.971,
+          "walk",
+          "",
+          "follow",
+          null
+        ],
+        [
+          -34.973,
+          1.85,
+          53.991,
+          "walk",
+          "夏滨羽子板风球",
+          "follow",
+          null
+        ],
+        [
+          -73.005,
+          2,
+          37.01,
+          "walk",
+          "",
+          "follow",
+          null
+        ],
+        [
+          -82.034,
+          5.141,
+          9.003,
+          "walk",
+          "",
+          "follow",
+          null
+        ],
+        [
+          -97.017,
+          1.278,
+          -18.004,
+          "walk",
+          "",
+          "follow",
+          null
+        ],
+        [
+          -94.007,
+          2,
+          -63.004,
+          "walk",
+          "",
+          "follow",
+          null
+        ],
+        [
+          -81.106,
+          1.992,
+          -91.066,
+          "walk",
+          "",
+          "follow",
+          null
+        ],
+        [
+          -61.016,
+          2,
+          -110.023,
+          "walk",
+          "",
+          "follow",
+          null
+        ],
+        [
+          -28.017,
+          1.635,
+          -125.051,
+          "walk",
+          "",
+          "follow",
+          null
+        ],
+        [
+          -6.997,
+          2.349,
+          -122.007,
+          "walk",
+          "",
+          "follow",
+          null
+        ],
+        [
+          -5.531,
+          4.443,
+          -120.437,
+          "walk",
+          "与黑泽交谈",
+          "follow",
+          null
+        ]
+      ],
+      "atShot": [
+        [
+          -5.531,
+          4.443,
+          -120.436,
+          "walk",
+          "与黑泽交谈",
+          "follow",
+          null
+        ],
+        {
+          "eye": {
+            "x": -10.669,
+            "y": 10.24,
+            "z": -121.839
+          },
+          "focus": {
+            "x": -5.531,
+            "y": 6.623,
+            "z": -120.436
+          },
+          "index": 0,
+          "view": "follow",
+          "yaw": 1.837
+        },
+        null
+      ],
+      "finish": [
+        "与黑泽交谈",
+        {
+          "choices": [
+            "好呀，再见！"
+          ],
+          "line": "徽章叮一声，咖喱刚好开锅。趁热，海鲜咖喱！露水全干，风绒也蓬起来了。北壁的洞口就在锅边往东。原来你也见过那双蓝翅膀。",
+          "name": "黑泽"
+        }
+      ],
+      "gl": 0,
+      "errors": {
+        "errors": []
+      },
+      "console": {
+        "messages": []
+      },
+      "state": {
+        "player": {
+          "mode": "walk",
+          "spin": 0,
+          "vy": 0,
+          "x": -5.531,
+          "y": 4.443,
+          "yaw": 2.325,
+          "z": -120.436
+        },
+        "records": {
+          "flight": 0,
+          "rally": 0,
+          "regatta": 29.6,
+          "skyglide": 18.63
+        },
+        "medals": [
+          "青岚掌舵手",
+          "樱岚追风翼"
+        ],
+        "pinecones": 56,
+        "seaGlass": 0,
+        "almanac": {
+          "clues": [
+            1,
+            2,
+            3,
+            4
+          ],
+          "met": [
+            "花音",
+            "五郎",
+            "栗丸",
+            "豆豆",
+            "玄伯",
+            "猿吉",
+            "波波",
+            "黑泽"
+          ],
+          "observed": [
+            "gull",
+            "calico",
+            "capybara",
+            "tit",
+            "koi",
+            "crab",
+            "firefly",
+            "butterfly",
+            "bamboo",
+            "torii",
+            "moss",
+            "light"
+          ],
+          "owned": [
+            "hat",
+            "foxMask",
+            "pinwheelPin",
+            "furoshiki",
+            "starCharm"
+          ],
+          "recited": true,
+          "solved": [],
+          "version": 1,
+          "worn": [
+            "hat",
+            "foxMask",
+            "pinwheelPin",
+            "furoshiki",
+            "starCharm"
+          ]
+        },
+        "audio": {
+          "arranged": "terrace",
+          "ensembleVoices": 0,
+          "muted": false,
+          "notes": 4,
+          "scheduled": 14,
+          "state": "running",
+          "theme": "terrace",
+          "volume": 0.65
+        },
+        "render": {
+          "calls": 83,
+          "height": 1080,
+          "mainCalls": 82,
+          "mainTriangles": 421891,
+          "postCalls": 1,
+          "postTriangles": 2,
+          "shadowCalls": 0,
+          "shadowTriangles": 0,
+          "triangles": 421893,
+          "width": 1920,
+          "windCalls": 1,
+          "windInstances": 24
+        },
+        "camera": {
+          "eye": {
+            "x": -10.669,
+            "y": 10.24,
+            "z": -121.839
+          },
+          "focus": {
+            "x": -5.531,
+            "y": 6.623,
+            "z": -120.436
+          },
+          "index": 0,
+          "view": "follow",
+          "yaw": 1.837
+        },
+        "action": "与黑泽交谈",
+        "saved": true,
+        "journalOpen": false,
+        "minigame": null
+      },
+      "capture": {
+        "file": "north_cove_kuro.png",
+        "size": [
+          1920,
+          1080
+        ],
+        "sha256": "d237b3aa70659c89dadd4c0133262e308816a8c2afab6013621eac51e6f4fa04"
+      },
+      "performance": {
+        "frames": 300,
+        "durationMs": 4999.8,
+        "fps": 60.0024,
+        "frameMs": {
+          "mean": 16.666,
+          "p95": 16.8,
+          "max": 18.7,
+          "min": 14.7
+        },
+        "mainCalls": {
+          "mean": 82,
+          "p95": 82,
+          "max": 82,
+          "min": 82
+        },
+        "mainTriangles": {
+          "mean": 421891,
+          "p95": 421891,
+          "max": 421891,
+          "min": 421891
+        },
+        "shadowUpdates": 30,
+        "shadowCallsWhenUpdated": {
+          "mean": 59,
+          "p95": 59,
+          "max": 59,
+          "min": 59
+        },
+        "shadowTrianglesWhenUpdated": {
+          "mean": 320178,
+          "p95": 320178,
+          "max": 320178,
+          "min": 320178
+        },
+        "totalCalls": {
+          "mean": 88.9,
+          "p95": 142,
+          "max": 142,
+          "min": 83
+        },
+        "totalTriangles": {
+          "mean": 453910.8,
+          "p95": 742071,
+          "max": 742071,
+          "min": 421893
+        },
+        "windInstancesAndCalls": [
+          [
+            24,
+            1
+          ]
+        ],
+        "glErrors": [],
+        "first": {
+          "audio": {
+            "arranged": "terrace",
+            "ensembleVoices": 0,
+            "muted": false,
+            "notes": 6,
+            "scheduled": 6,
+            "state": "running",
+            "theme": "terrace",
+            "volume": 0.65
+          },
+          "player": {
+            "mode": "walk",
+            "spin": 0,
+            "vy": 0,
+            "x": -5.531,
+            "y": 4.443,
+            "yaw": 2.325,
+            "z": -120.436
+          },
+          "minigame": null,
+          "camera": {
+            "eye": {
+              "x": -10.669,
+              "y": 10.24,
+              "z": -121.839
+            },
+            "focus": {
+              "x": -5.531,
+              "y": 6.623,
+              "z": -120.436
+            },
+            "index": 0,
+            "view": "follow",
+            "yaw": 1.837
+          },
+          "render": {
+            "calls": 83,
+            "height": 1080,
+            "mainCalls": 82,
+            "mainTriangles": 421891,
+            "postCalls": 1,
+            "postTriangles": 2,
+            "shadowCalls": 0,
+            "shadowTriangles": 0,
+            "triangles": 421893,
+            "width": 1920,
+            "windCalls": 1,
+            "windInstances": 24
+          },
+          "pinecones": 56
+        },
+        "last": {
+          "audio": {
+            "arranged": "terrace",
+            "ensembleVoices": 0,
+            "muted": false,
+            "notes": 7,
+            "scheduled": 7,
+            "state": "running",
+            "theme": "terrace",
+            "volume": 0.65
+          },
+          "player": {
+            "mode": "walk",
+            "spin": 0,
+            "vy": 0,
+            "x": -5.531,
+            "y": 4.443,
+            "yaw": 2.325,
+            "z": -120.436
+          },
+          "minigame": null,
+          "camera": {
+            "eye": {
+              "x": -10.669,
+              "y": 10.24,
+              "z": -121.839
+            },
+            "focus": {
+              "x": -5.531,
+              "y": 6.623,
+              "z": -120.436
+            },
+            "index": 0,
+            "view": "follow",
+            "yaw": 1.837
+          },
+          "render": {
+            "calls": 83,
+            "height": 1080,
+            "mainCalls": 82,
+            "mainTriangles": 421891,
+            "postCalls": 1,
+            "postTriangles": 2,
+            "shadowCalls": 0,
+            "shadowTriangles": 0,
+            "triangles": 421893,
+            "width": 1920,
+            "windCalls": 1,
+            "windInstances": 24
+          },
+          "pinecones": 56
+        }
+      }
+    },
+    "regatta_1080p": {
+      "checks": [
+        1.417,
+        1.32,
+        73.494,
+        "walk",
+        "青岚海峡 · 登船竞速",
+        "follow",
+        null
+      ],
+      "atShot": [
+        [
+          29.281,
+          0.84,
+          94.255,
+          "boat",
+          "",
+          "follow",
+          0
+        ],
+        {
+          "eye": {
+            "x": 16.131,
+            "y": 7.143,
+            "z": 87.943
+          },
+          "focus": {
+            "x": 29.281,
+            "y": 4.64,
+            "z": 94.255
+          },
+          "index": 0,
+          "view": "follow",
+          "yaw": 2.018
+        },
+        {
+          "best": 0,
+          "direction": "直行",
+          "elapsed": 1.908,
+          "failed": false,
+          "finished": false,
+          "hud": "青岚海峡·乘风帆船计时赛　0 / 8　1.91 秒最佳 —　·　顺风直行",
+          "kind": "regatta",
+          "passed": 0,
+          "record": false,
+          "steering": 0,
+          "target": {
+            "radius": 5,
+            "x": 35,
+            "y": 0,
+            "yaw": 2.018,
+            "z": 97
+          },
+          "title": "青岚海峡·乘风帆船计时赛",
+          "total": 8
+        }
+      ],
+      "after": [
+        10.014,
+        0.84,
+        85.007,
+        "boat",
+        "",
+        "follow",
+        0
+      ],
+      "finish": [
+        [
+          [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7
+          ],
+          {
+            "best": 29.6,
+            "direction": "",
+            "elapsed": 29.6,
+            "failed": false,
+            "finished": true,
+            "hud": "青岚海峡·乘风帆船计时赛　8 / 8　29.60 秒最佳 29.60 秒　·　新纪录！ · E 继续旅行",
+            "kind": "regatta",
+            "passed": 8,
+            "record": true,
+            "steering": 0,
+            "title": "青岚海峡·乘风帆船计时赛",
+            "total": 8
+          }
+        ],
+        [
+          "樱岚追风翼",
+          "青岚掌舵手"
+        ],
+        {
+          "mode": "boat",
+          "spin": 0,
+          "vy": 0,
+          "x": -6.684,
+          "y": 0.84,
+          "yaw": 8.159,
+          "z": 94.614
+        }
+      ],
+      "gl": 0,
+      "errors": {
+        "errors": []
+      },
+      "console": {
+        "messages": []
+      },
+      "state": {
+        "player": {
+          "mode": "boat",
+          "spin": 0,
+          "vy": 0,
+          "x": -5.389,
+          "y": 0.84,
+          "yaw": 8.159,
+          "z": 95.022
+        },
+        "records": {
+          "flight": 0,
+          "rally": 0,
+          "regatta": 29.6,
+          "skyglide": 18.63
+        },
+        "medals": [
+          "樱岚追风翼",
+          "青岚掌舵手"
+        ],
+        "pinecones": 65,
+        "seaGlass": 0,
+        "almanac": {
+          "clues": [
+            1,
+            2,
+            3,
+            4
+          ],
+          "met": [
+            "花音",
+            "五郎",
+            "栗丸",
+            "豆豆",
+            "玄伯",
+            "猿吉",
+            "波波",
+            "黑泽"
+          ],
+          "observed": [
+            "gull",
+            "calico",
+            "capybara",
+            "tit",
+            "koi",
+            "crab",
+            "firefly",
+            "butterfly",
+            "bamboo",
+            "torii",
+            "moss",
+            "light"
+          ],
+          "owned": [
+            "hat",
+            "foxMask",
+            "pinwheelPin",
+            "furoshiki",
+            "starCharm"
+          ],
+          "recited": true,
+          "solved": [],
+          "version": 1,
+          "worn": [
+            "hat",
+            "foxMask",
+            "pinwheelPin",
+            "furoshiki",
+            "starCharm"
+          ]
+        },
+        "audio": {
+          "arranged": "minigame",
+          "ensembleVoices": 0,
+          "muted": false,
+          "notes": 10,
+          "scheduled": 78,
+          "state": "running",
+          "theme": "harbor",
+          "volume": 0.65
+        },
+        "render": {
+          "calls": 250,
+          "height": 1080,
+          "mainCalls": 249,
+          "mainTriangles": 806002,
+          "postCalls": 1,
+          "postTriangles": 2,
+          "shadowCalls": 0,
+          "shadowTriangles": 0,
+          "triangles": 806004,
+          "width": 1920,
+          "windCalls": 1,
+          "windInstances": 24
+        },
+        "camera": {
+          "eye": {
+            "x": -19.3,
+            "y": 7.144,
+            "z": 90.637
+          },
+          "focus": {
+            "x": -5.389,
+            "y": 4.64,
+            "z": 95.022
+          },
+          "index": 0,
+          "view": "follow",
+          "yaw": 8.159
+        },
+        "action": "跳上栈桥",
+        "saved": true,
+        "journalOpen": false,
+        "minigame": null
+      },
+      "capture": {
+        "file": "regatta_1080p.png",
+        "size": [
+          1920,
+          1080
+        ],
+        "sha256": "f553d3771d712bcefff4c5e7dd8e51fdf24c6fb57c255e27a197e9e6ec1fae6e"
+      },
+      "performance": {
+        "frames": 300,
+        "durationMs": 4999.7,
+        "fps": 60.0036,
+        "frameMs": {
+          "mean": 16.666,
+          "p95": 16.8,
+          "max": 17.9,
+          "min": 15.4
+        },
+        "mainCalls": {
+          "mean": 200.813,
+          "p95": 241,
+          "max": 244,
+          "min": 155
+        },
+        "mainTriangles": {
+          "mean": 602101.69,
+          "p95": 746401,
+          "max": 778687,
+          "min": 518201
+        },
+        "shadowUpdates": 108,
+        "shadowCallsWhenUpdated": {
+          "mean": 66.704,
+          "p95": 72,
+          "max": 72,
+          "min": 63
+        },
+        "shadowTrianglesWhenUpdated": {
+          "mean": 410195.537,
+          "p95": 430957,
+          "max": 439431,
+          "min": 370815
+        },
+        "totalCalls": {
+          "mean": 225.827,
+          "p95": 291,
+          "max": 315,
+          "min": 157
+        },
+        "totalTriangles": {
+          "mean": 749774.083,
+          "p95": 1048794,
+          "max": 1218120,
+          "min": 518203
+        },
+        "windInstancesAndCalls": [
+          [
+            24,
+            1
+          ]
+        ],
+        "glErrors": [],
+        "first": {
+          "audio": {
+            "arranged": "minigame",
+            "ensembleVoices": 0,
+            "muted": false,
+            "notes": 13,
+            "scheduled": 25,
+            "state": "running",
+            "theme": "minigame",
+            "volume": 0.65
+          },
+          "player": {
+            "mode": "boat",
+            "spin": 0,
+            "vy": 0,
+            "x": 10.735,
+            "y": 0.84,
+            "yaw": 2.018,
+            "z": 85.353
+          },
+          "minigame": {
+            "best": 0,
+            "direction": "直行",
+            "elapsed": 0.225,
+            "failed": false,
+            "finished": false,
+            "hud": "青岚海峡·乘风帆船计时赛　0 / 8　0.22 秒最佳 —　·　顺风直行",
+            "kind": "regatta",
+            "passed": 0,
+            "record": false,
+            "steering": 0,
+            "target": {
+              "radius": 5,
+              "x": 35,
+              "y": 0,
+              "yaw": 2.018,
+              "z": 97
+            },
+            "title": "青岚海峡·乘风帆船计时赛",
+            "total": 8
+          },
+          "camera": {
+            "eye": {
+              "x": -2.415,
+              "y": 7.144,
+              "z": 79.041
+            },
+            "focus": {
+              "x": 10.735,
+              "y": 4.64,
+              "z": 85.353
+            },
+            "index": 0,
+            "view": "follow",
+            "yaw": 2.018
+          },
+          "render": {
+            "calls": 246,
+            "height": 1080,
+            "mainCalls": 245,
+            "mainTriangles": 779599,
+            "postCalls": 1,
+            "postTriangles": 2,
+            "shadowCalls": 0,
+            "shadowTriangles": 0,
+            "triangles": 779601,
+            "width": 1920,
+            "windCalls": 1,
+            "windInstances": 24
+          },
+          "pinecones": 35
+        },
+        "last": {
+          "audio": {
+            "arranged": "minigame",
+            "ensembleVoices": 0,
+            "muted": false,
+            "notes": 12,
+            "scheduled": 15,
+            "state": "running",
+            "theme": "minigame",
+            "volume": 0.65
+          },
+          "player": {
+            "mode": "boat",
+            "spin": 0,
+            "vy": 0,
+            "x": 74.337,
+            "y": 0.84,
+            "yaw": 1.163,
+            "z": 85.449
+          },
+          "minigame": {
+            "best": 0,
+            "direction": "直行",
+            "elapsed": 5.225,
+            "failed": false,
+            "finished": false,
+            "hud": "青岚海峡·乘风帆船计时赛　1 / 8　5.23 秒最佳 —　·　顺风直行",
+            "kind": "regatta",
+            "passed": 1,
+            "record": false,
+            "steering": -0.029,
+            "target": {
+              "radius": 5,
+              "x": 86,
+              "y": 0,
+              "yaw": 1.249,
+              "z": 80
+            },
+            "title": "青岚海峡·乘风帆船计时赛",
+            "total": 8
+          },
+          "camera": {
+            "eye": {
+              "x": 60.946,
+              "y": 7.144,
+              "z": 91.231
+            },
+            "focus": {
+              "x": 74.337,
+              "y": 4.64,
+              "z": 85.449
+            },
+            "index": 0,
+            "view": "follow",
+            "yaw": 1.163
+          },
+          "render": {
+            "calls": 160,
+            "height": 1080,
+            "mainCalls": 159,
+            "mainTriangles": 521949,
+            "postCalls": 1,
+            "postTriangles": 2,
+            "shadowCalls": 0,
+            "shadowTriangles": 0,
+            "triangles": 521951,
+            "width": 1920,
+            "windCalls": 1,
+            "windInstances": 24
+          },
+          "pinecones": 35
+        }
+      }
+    },
+    "skyglide_1080p": {
+      "checks": [
+        -4.499,
+        111.963,
+        -23.529,
+        "walk",
+        "樱岚大滑翔 · 迎风起飞",
+        "follow",
+        null
+      ],
+      "atShot": [
+        [
+          -6.945,
+          113.679,
+          -8.338,
+          "glide",
+          "",
+          "follow",
+          0
+        ],
+        {
+          "eye": {
+            "x": -3.26,
+            "y": 122.936,
+            "z": -24.183
+          },
+          "focus": {
+            "x": -6.945,
+            "y": 115.859,
+            "z": -8.338
+          },
+          "index": 0,
+          "view": "follow",
+          "yaw": -2.913
+        },
+        {
+          "best": 0,
+          "direction": "直行",
+          "elapsed": 1,
+          "failed": false,
+          "finished": false,
+          "hud": "云巅跨海·樱岚大滑翔航线　0 / 8　1.00 秒最佳 —　·　顺风直行",
+          "kind": "skyglide",
+          "passed": 0,
+          "record": false,
+          "steering": 0,
+          "target": {
+            "radius": 4.5,
+            "x": -9.28,
+            "y": 109.169,
+            "yaw": -2.913,
+            "z": 1.7
+          },
+          "title": "云巅跨海·樱岚大滑翔航线",
+          "total": 8
+        }
+      ],
+      "after": [
+        -4.074,
+        118.96,
+        -20.683,
+        "glide",
+        "",
+        "follow",
+        0
+      ],
+      "finish": [
+        [
+          [
+            2,
+            3,
+            4,
+            5,
+            6,
+            7
+          ],
+          {
+            "best": 18.63,
+            "direction": "",
+            "elapsed": 18.63,
+            "failed": false,
+            "finished": true,
+            "hud": "云巅跨海·樱岚大滑翔航线　8 / 8　18.63 秒最佳 18.63 秒　·　新纪录！ · E 继续旅行",
+            "kind": "skyglide",
+            "passed": 8,
+            "record": true,
+            "steering": 0,
+            "title": "云巅跨海·樱岚大滑翔航线",
+            "total": 8
+          }
+        ],
+        [
+          "樱岚追风翼"
+        ],
+        {
+          "mode": "glide",
+          "spin": 0,
+          "vy": -2.389,
+          "x": -137.198,
+          "y": 24.41,
+          "yaw": -3.026,
+          "z": 84.664
+        }
+      ],
+      "gl": 0,
+      "errors": {
+        "errors": []
+      },
+      "console": {
+        "messages": []
+      },
+      "state": {
+        "player": {
+          "mode": "glide",
+          "spin": 0,
+          "vy": -2.151,
+          "x": -137.374,
+          "y": 24.148,
+          "yaw": -3.026,
+          "z": 86.172
+        },
+        "records": {
+          "flight": 0,
+          "rally": 0,
+          "regatta": 0,
+          "skyglide": 18.63
+        },
+        "medals": [
+          "樱岚追风翼"
+        ],
+        "pinecones": 35,
+        "seaGlass": 0,
+        "almanac": {
+          "clues": [
+            1,
+            2,
+            3,
+            4
+          ],
+          "met": [
+            "花音",
+            "五郎",
+            "栗丸",
+            "豆豆",
+            "玄伯",
+            "猿吉",
+            "波波",
+            "黑泽"
+          ],
+          "observed": [
+            "gull",
+            "calico",
+            "capybara",
+            "tit",
+            "koi",
+            "crab",
+            "firefly",
+            "butterfly",
+            "bamboo",
+            "torii",
+            "moss",
+            "light"
+          ],
+          "owned": [
+            "hat",
+            "foxMask",
+            "pinwheelPin",
+            "furoshiki",
+            "starCharm"
+          ],
+          "recited": true,
+          "solved": [],
+          "version": 1,
+          "worn": [
+            "hat",
+            "foxMask",
+            "pinwheelPin",
+            "furoshiki",
+            "starCharm"
+          ]
+        },
+        "audio": {
+          "arranged": "minigame",
+          "ensembleVoices": 0,
+          "muted": false,
+          "notes": 16,
+          "scheduled": 88,
+          "state": "running",
+          "theme": "spring",
+          "volume": 0.65
+        },
+        "render": {
+          "calls": 108,
+          "height": 1080,
+          "mainCalls": 107,
+          "mainTriangles": 510257,
+          "postCalls": 1,
+          "postTriangles": 2,
+          "shadowCalls": 0,
+          "shadowTriangles": 0,
+          "triangles": 510259,
+          "width": 1920,
+          "windCalls": 1,
+          "windInstances": 24
+        },
+        "camera": {
+          "eye": {
+            "x": -135.492,
+            "y": 33.159,
+            "z": 70.013
+          },
+          "focus": {
+            "x": -137.374,
+            "y": 26.328,
+            "z": 86.172
+          },
+          "index": 0,
+          "view": "follow",
+          "yaw": -3.026
+        },
+        "action": "",
+        "saved": true,
+        "journalOpen": false,
+        "minigame": null
+      },
+      "capture": {
+        "file": "skyglide_1080p.png",
+        "size": [
+          1920,
+          1080
+        ],
+        "sha256": "dbe2c1025543ad904bd429a31c55716504ed6f2988ff04304e478b9ab8b323bb"
+      },
+      "performance": {
+        "frames": 300,
+        "durationMs": 4999.7,
+        "fps": 60.0036,
+        "frameMs": {
+          "mean": 16.666,
+          "p95": 16.8,
+          "max": 20.1,
+          "min": 13.1
+        },
+        "mainCalls": {
+          "mean": 202.367,
+          "p95": 294,
+          "max": 301,
+          "min": 133
+        },
+        "mainTriangles": {
+          "mean": 831743.9,
+          "p95": 1083370,
+          "max": 1126333,
+          "min": 628981
+        },
+        "shadowUpdates": 104,
+        "shadowCallsWhenUpdated": {
+          "mean": 77.635,
+          "p95": 86,
+          "max": 87,
+          "min": 65
+        },
+        "shadowTrianglesWhenUpdated": {
+          "mean": 436283.192,
+          "p95": 470366,
+          "max": 473462,
+          "min": 369702
+        },
+        "totalCalls": {
+          "mean": 230.28,
+          "p95": 350,
+          "max": 383,
+          "min": 134
+        },
+        "totalTriangles": {
+          "mean": 982990.74,
+          "p95": 1440143,
+          "max": 1581921,
+          "min": 628983
+        },
+        "windInstancesAndCalls": [
+          [
+            24,
+            1
+          ]
+        ],
+        "glErrors": [],
+        "first": {
+          "audio": {
+            "arranged": "minigame",
+            "ensembleVoices": 0,
+            "muted": false,
+            "notes": 20,
+            "scheduled": 29,
+            "state": "running",
+            "theme": "minigame",
+            "volume": 0.65
+          },
+          "player": {
+            "mode": "glide",
+            "spin": 0,
+            "vy": -5.383,
+            "x": -4.712,
+            "y": 117.924,
+            "yaw": -2.913,
+            "z": -17.94
+          },
+          "minigame": {
+            "best": 0,
+            "direction": "直行",
+            "elapsed": 0.242,
+            "failed": false,
+            "finished": false,
+            "hud": "云巅跨海·樱岚大滑翔航线　0 / 8　0.24 秒最佳 —　·　顺风直行",
+            "kind": "skyglide",
+            "passed": 0,
+            "record": false,
+            "steering": 0,
+            "target": {
+              "radius": 4.5,
+              "x": -9.28,
+              "y": 109.169,
+              "yaw": -2.913,
+              "z": 1.7
+            },
+            "title": "云巅跨海·樱岚大滑翔航线",
+            "total": 8
+          },
+          "camera": {
+            "eye": {
+              "x": -1.026,
+              "y": 127.124,
+              "z": -33.785
+            },
+            "focus": {
+              "x": -4.712,
+              "y": 120.104,
+              "z": -17.94
+            },
+            "index": 0,
+            "view": "follow",
+            "yaw": -2.913
+          },
+          "render": {
+            "calls": 302,
+            "height": 1080,
+            "mainCalls": 301,
+            "mainTriangles": 1126333,
+            "postCalls": 1,
+            "postTriangles": 2,
+            "shadowCalls": 0,
+            "shadowTriangles": 0,
+            "triangles": 1126335,
+            "width": 1920,
+            "windCalls": 1,
+            "windInstances": 24
+          },
+          "pinecones": 5
+        },
+        "last": {
+          "audio": {
+            "arranged": "minigame",
+            "ensembleVoices": 0,
+            "muted": false,
+            "notes": 19,
+            "scheduled": 31,
+            "state": "running",
+            "theme": "minigame",
+            "volume": 0.65
+          },
+          "player": {
+            "mode": "glide",
+            "spin": 0,
+            "vy": -4.972,
+            "x": -44.911,
+            "y": 92.023,
+            "yaw": -1.29,
+            "z": 20.452
+          },
+          "minigame": {
+            "best": 0,
+            "direction": "直行",
+            "elapsed": 5.242,
+            "failed": false,
+            "finished": false,
+            "hud": "云巅跨海·樱岚大滑翔航线　2 / 8　5.24 秒最佳 —　·　顺风直行",
+            "kind": "skyglide",
+            "passed": 2,
+            "record": false,
+            "steering": 0.006,
+            "target": {
+              "radius": 4.5,
+              "x": -60,
+              "y": 86,
+              "yaw": -1.373,
+              "z": 16
+            },
+            "title": "云巅跨海·樱岚大滑翔航线",
+            "total": 8
+          },
+          "camera": {
+            "eye": {
+              "x": -29.254,
+              "y": 101.223,
+              "z": 24.869
+            },
+            "focus": {
+              "x": -44.911,
+              "y": 94.203,
+              "z": 20.452
+            },
+            "index": 0,
+            "view": "follow",
+            "yaw": -1.296
+          },
+          "render": {
+            "calls": 163,
+            "height": 1080,
+            "mainCalls": 162,
+            "mainTriangles": 769031,
+            "postCalls": 1,
+            "postTriangles": 2,
+            "shadowCalls": 0,
+            "shadowTriangles": 0,
+            "triangles": 769033,
+            "width": 1920,
+            "windCalls": 1,
+            "windInstances": 24
+          },
+          "pinecones": 5
+        }
+      }
+    },
+    "summit_1080p": {
+      "checks": [
+        [
+          [
+            -77.854,
+            30,
+            -26.665,
+            "walk",
+            "吹笛唤醒旋风花",
+            "follow",
+            null
+          ],
+          [
+            -76.851,
+            114.681,
+            -26.735,
+            "air",
+            "",
+            "follow",
+            null
+          ],
+          [
+            -6.51,
+            113.109,
+            -31.606,
+            "glide",
+            "",
+            "follow",
+            null
+          ],
+          [
+            -4.934,
+            112,
+            -31.715,
+            "walk",
+            "",
+            "follow",
+            null
+          ]
+        ],
+        [
+          4.511,
+          112,
+          -27.933,
+          "walk",
+          "写生取景",
+          "follow",
+          null
+        ]
+      ],
+      "atShot": [
+        [
+          4.511,
+          112,
+          -27.933,
+          "walk",
+          "",
+          "sketch",
+          null
+        ],
+        {
+          "eye": {
+            "x": 0,
+            "y": 390,
+            "z": 135
+          },
+          "focus": {
+            "x": 0,
+            "y": 74,
+            "z": 25
+          },
+          "index": 5,
+          "view": "sketch",
+          "yaw": -4.332
+        },
+        null
+      ],
+      "gl": 0,
+      "errors": {
+        "errors": []
+      },
+      "console": {
+        "messages": []
+      },
+      "state": {
+        "player": {
+          "mode": "walk",
+          "spin": 0,
+          "vy": 0,
+          "x": 4.511,
+          "y": 112,
+          "yaw": 1.952,
+          "z": -27.933
+        },
+        "records": {
+          "flight": 0,
+          "rally": 0,
+          "regatta": 0,
+          "skyglide": 0
+        },
+        "medals": [],
+        "pinecones": 5,
+        "seaGlass": 0,
+        "almanac": {
+          "clues": [
+            1,
+            2,
+            3,
+            4
+          ],
+          "met": [
+            "花音",
+            "五郎",
+            "栗丸",
+            "豆豆",
+            "玄伯",
+            "猿吉",
+            "波波",
+            "黑泽"
+          ],
+          "observed": [
+            "gull",
+            "calico",
+            "capybara",
+            "tit",
+            "koi",
+            "crab",
+            "firefly",
+            "butterfly",
+            "bamboo",
+            "torii",
+            "moss",
+            "light"
+          ],
+          "owned": [
+            "hat",
+            "foxMask",
+            "pinwheelPin",
+            "furoshiki",
+            "starCharm"
+          ],
+          "recited": true,
+          "solved": [],
+          "version": 1,
+          "worn": [
+            "hat",
+            "foxMask",
+            "pinwheelPin",
+            "furoshiki",
+            "starCharm"
+          ]
+        },
+        "audio": {
+          "arranged": "terrace",
+          "ensembleVoices": 0,
+          "muted": false,
+          "notes": 0,
+          "scheduled": 0,
+          "state": "running",
+          "theme": "summit",
+          "volume": 0.65
+        },
+        "render": {
+          "calls": 827,
+          "height": 1080,
+          "mainCalls": 729,
+          "mainTriangles": 2572670,
+          "postCalls": 1,
+          "postTriangles": 2,
+          "shadowCalls": 97,
+          "shadowTriangles": 500950,
+          "triangles": 3073622,
+          "width": 1920,
+          "windCalls": 1,
+          "windInstances": 24
+        },
+        "camera": {
+          "eye": {
+            "x": 0,
+            "y": 390,
+            "z": 135
+          },
+          "focus": {
+            "x": 0,
+            "y": 74,
+            "z": 25
+          },
+          "index": 5,
+          "view": "sketch",
+          "yaw": -4.332
+        },
+        "action": "",
+        "saved": true,
+        "journalOpen": false,
+        "minigame": null
+      },
+      "capture": {
+        "file": "summit_1080p.png",
+        "size": [
+          1920,
+          1080
+        ],
+        "sha256": "6c246abd77b5b61ced45de43bacb94916efa50416248af0a7f2f8020d0fb0f56"
+      },
+      "performance": {
+        "frames": 300,
+        "durationMs": 4999.7,
+        "fps": 60.0036,
+        "frameMs": {
+          "mean": 16.666,
+          "p95": 16.8,
+          "max": 22.1,
+          "min": 11.3
+        },
+        "mainCalls": {
+          "mean": 729,
+          "p95": 729,
+          "max": 729,
+          "min": 729
+        },
+        "mainTriangles": {
+          "mean": 2572670,
+          "p95": 2572670,
+          "max": 2572670,
+          "min": 2572670
+        },
+        "shadowUpdates": 30,
+        "shadowCallsWhenUpdated": {
+          "mean": 97,
+          "p95": 97,
+          "max": 97,
+          "min": 97
+        },
+        "shadowTrianglesWhenUpdated": {
+          "mean": 500950,
+          "p95": 500950,
+          "max": 500950,
+          "min": 500950
+        },
+        "totalCalls": {
+          "mean": 739.7,
+          "p95": 827,
+          "max": 827,
+          "min": 730
+        },
+        "totalTriangles": {
+          "mean": 2622767,
+          "p95": 3073622,
+          "max": 3073622,
+          "min": 2572672
+        },
+        "windInstancesAndCalls": [
+          [
+            24,
+            1
+          ]
+        ],
+        "glErrors": [],
+        "first": {
+          "audio": {
+            "arranged": "terrace",
+            "ensembleVoices": 0,
+            "muted": false,
+            "notes": 0,
+            "scheduled": 0,
+            "state": "running",
+            "theme": "summit",
+            "volume": 0.65
+          },
+          "player": {
+            "mode": "walk",
+            "spin": 0,
+            "vy": 0,
+            "x": 4.511,
+            "y": 112,
+            "yaw": 1.952,
+            "z": -27.933
+          },
+          "minigame": null,
+          "camera": {
+            "eye": {
+              "x": 0,
+              "y": 390,
+              "z": 135
+            },
+            "focus": {
+              "x": 0,
+              "y": 74,
+              "z": 25
+            },
+            "index": 5,
+            "view": "sketch",
+            "yaw": -4.332
+          },
+          "render": {
+            "calls": 730,
+            "height": 1080,
+            "mainCalls": 729,
+            "mainTriangles": 2572670,
+            "postCalls": 1,
+            "postTriangles": 2,
+            "shadowCalls": 0,
+            "shadowTriangles": 0,
+            "triangles": 2572672,
+            "width": 1920,
+            "windCalls": 1,
+            "windInstances": 24
+          },
+          "pinecones": 5
+        },
+        "last": {
+          "audio": {
+            "arranged": "terrace",
+            "ensembleVoices": 0,
+            "muted": false,
+            "notes": 0,
+            "scheduled": 0,
+            "state": "running",
+            "theme": "summit",
+            "volume": 0.65
+          },
+          "player": {
+            "mode": "walk",
+            "spin": 0,
+            "vy": 0,
+            "x": 4.511,
+            "y": 112,
+            "yaw": 1.952,
+            "z": -27.933
+          },
+          "minigame": null,
+          "camera": {
+            "eye": {
+              "x": 0,
+              "y": 390,
+              "z": 135
+            },
+            "focus": {
+              "x": 0,
+              "y": 74,
+              "z": 25
+            },
+            "index": 5,
+            "view": "sketch",
+            "yaw": -4.332
+          },
+          "render": {
+            "calls": 730,
+            "height": 1080,
+            "mainCalls": 729,
+            "mainTriangles": 2572670,
+            "postCalls": 1,
+            "postTriangles": 2,
+            "shadowCalls": 0,
+            "shadowTriangles": 0,
+            "triangles": 2572672,
+            "width": 1920,
+            "windCalls": 1,
+            "windInstances": 24
+          },
+          "pinecones": 5
+        }
+      }
+    },
+    "journal_almanac": {
+      "checks": [
+        "almanac",
+        683,
+        683,
+        12,
+        1130,
+        1130
+      ],
+      "atShot": [
+        [
+          26.236,
+          2.165,
+          64.169,
+          "walk",
+          "",
+          "follow",
+          null
+        ],
+        {
+          "eye": {
+            "x": 26.466,
+            "y": 5.702,
+            "z": 69.968
+          },
+          "focus": {
+            "x": 26.236,
+            "y": 4.345,
+            "z": 64.169
+          },
+          "index": 0,
+          "view": "follow",
+          "yaw": 6.243
+        },
+        null
+      ],
+      "gl": 0,
+      "errors": {
+        "errors": []
+      },
+      "console": {
+        "messages": []
+      },
+      "state": {
+        "player": {
+          "mode": "walk",
+          "spin": 0,
+          "vy": 0,
+          "x": 26.236,
+          "y": 2.165,
+          "yaw": -2.908,
+          "z": 64.169
+        },
+        "records": {
+          "flight": 0,
+          "rally": 0,
+          "regatta": 0,
+          "skyglide": 0
+        },
+        "medals": [],
+        "pinecones": 4,
+        "seaGlass": 0,
+        "almanac": {
+          "clues": [
+            1,
+            2,
+            3,
+            4
+          ],
+          "met": [
+            "花音",
+            "五郎",
+            "栗丸",
+            "豆豆",
+            "玄伯",
+            "猿吉",
+            "波波",
+            "黑泽"
+          ],
+          "observed": [
+            "gull",
+            "calico",
+            "capybara",
+            "tit",
+            "koi",
+            "crab",
+            "firefly",
+            "butterfly",
+            "bamboo",
+            "torii",
+            "moss",
+            "light"
+          ],
+          "owned": [
+            "hat",
+            "foxMask",
+            "pinwheelPin",
+            "furoshiki",
+            "starCharm"
+          ],
+          "recited": true,
+          "solved": [],
+          "version": 1,
+          "worn": [
+            "hat",
+            "foxMask",
+            "pinwheelPin",
+            "furoshiki",
+            "starCharm"
+          ]
+        },
+        "audio": {
+          "arranged": "harbor",
+          "ensembleVoices": 0,
+          "muted": false,
+          "notes": 4,
+          "scheduled": 5,
+          "state": "running",
+          "theme": "harbor",
+          "volume": 0.65
+        },
+        "render": {
+          "calls": 257,
+          "height": 1080,
+          "mainCalls": 190,
+          "mainTriangles": 914825,
+          "postCalls": 1,
+          "postTriangles": 2,
+          "shadowCalls": 66,
+          "shadowTriangles": 365749,
+          "triangles": 1280576,
+          "width": 1920,
+          "windCalls": 0,
+          "windInstances": 0
+        },
+        "camera": {
+          "eye": {
+            "x": 26.466,
+            "y": 5.702,
+            "z": 69.968
+          },
+          "focus": {
+            "x": 26.236,
+            "y": 4.345,
+            "z": 64.169
+          },
+          "index": 0,
+          "view": "follow",
+          "yaw": 6.243
+        },
+        "action": "",
+        "saved": true,
+        "journalOpen": true,
+        "minigame": null
+      },
+      "capture": {
+        "file": "journal_almanac.png",
+        "size": [
+          1920,
+          1080
+        ],
+        "sha256": "3709ead88db5fc485e92db06c84e48f44a817533f0145c619f5d33a4bfb60421"
+      }
+    },
+    "journal_riddles": {
+      "checks": [
+        "riddles",
+        462,
+        462,
+        4,
+        1130,
+        1130
+      ],
+      "atShot": [
+        [
+          26.236,
+          2.165,
+          64.169,
+          "walk",
+          "",
+          "follow",
+          null
+        ],
+        {
+          "eye": {
+            "x": 26.466,
+            "y": 5.702,
+            "z": 69.968
+          },
+          "focus": {
+            "x": 26.236,
+            "y": 4.345,
+            "z": 64.169
+          },
+          "index": 0,
+          "view": "follow",
+          "yaw": 6.243
+        },
+        null
+      ],
+      "gl": 0,
+      "errors": {
+        "errors": []
+      },
+      "console": {
+        "messages": []
+      },
+      "state": {
+        "player": {
+          "mode": "walk",
+          "spin": 0,
+          "vy": 0,
+          "x": 26.236,
+          "y": 2.165,
+          "yaw": -2.908,
+          "z": 64.169
+        },
+        "records": {
+          "flight": 0,
+          "rally": 0,
+          "regatta": 0,
+          "skyglide": 0
+        },
+        "medals": [],
+        "pinecones": 4,
+        "seaGlass": 0,
+        "almanac": {
+          "clues": [
+            1,
+            2,
+            3,
+            4
+          ],
+          "met": [
+            "花音",
+            "五郎",
+            "栗丸",
+            "豆豆",
+            "玄伯",
+            "猿吉",
+            "波波",
+            "黑泽"
+          ],
+          "observed": [
+            "gull",
+            "calico",
+            "capybara",
+            "tit",
+            "koi",
+            "crab",
+            "firefly",
+            "butterfly",
+            "bamboo",
+            "torii",
+            "moss",
+            "light"
+          ],
+          "owned": [
+            "hat",
+            "foxMask",
+            "pinwheelPin",
+            "furoshiki",
+            "starCharm"
+          ],
+          "recited": true,
+          "solved": [],
+          "version": 1,
+          "worn": [
+            "hat",
+            "foxMask",
+            "pinwheelPin",
+            "furoshiki",
+            "starCharm"
+          ]
+        },
+        "audio": {
+          "arranged": "harbor",
+          "ensembleVoices": 0,
+          "muted": false,
+          "notes": 0,
+          "scheduled": 0,
+          "state": "running",
+          "theme": "harbor",
+          "volume": 0.65
+        },
+        "render": {
+          "calls": 257,
+          "height": 1080,
+          "mainCalls": 190,
+          "mainTriangles": 914825,
+          "postCalls": 1,
+          "postTriangles": 2,
+          "shadowCalls": 66,
+          "shadowTriangles": 365749,
+          "triangles": 1280576,
+          "width": 1920,
+          "windCalls": 0,
+          "windInstances": 0
+        },
+        "camera": {
+          "eye": {
+            "x": 26.466,
+            "y": 5.702,
+            "z": 69.968
+          },
+          "focus": {
+            "x": 26.236,
+            "y": 4.345,
+            "z": 64.169
+          },
+          "index": 0,
+          "view": "follow",
+          "yaw": 6.243
+        },
+        "action": "",
+        "saved": true,
+        "journalOpen": true,
+        "minigame": null
+      },
+      "capture": {
+        "file": "journal_riddles.png",
+        "size": [
+          1920,
+          1080
+        ],
+        "sha256": "aebcf3cf74d1746abf33d53db2376bb4190ceec4a828651a89698ed66d6e2063"
+      }
+    },
+    "harbor_calm": {
+      "gl": 0,
+      "errors": {
+        "errors": []
+      },
+      "console": {
+        "messages": []
+      },
+      "state": {
+        "player": {
+          "mode": "walk",
+          "spin": 0,
+          "vy": 0,
+          "x": 0,
+          "y": 1.32,
+          "yaw": 0,
+          "z": 86.6
+        },
+        "records": {
+          "flight": 0,
+          "rally": 0,
+          "regatta": 0,
+          "skyglide": 0
+        },
+        "medals": [],
+        "pinecones": 0,
+        "seaGlass": 0,
+        "almanac": {
+          "clues": [
+            1,
+            2,
+            3,
+            4
+          ],
+          "met": [
+            "花音",
+            "五郎",
+            "栗丸",
+            "豆豆",
+            "玄伯",
+            "猿吉",
+            "波波",
+            "黑泽"
+          ],
+          "observed": [
+            "gull",
+            "calico",
+            "capybara",
+            "tit",
+            "koi",
+            "crab",
+            "firefly",
+            "butterfly",
+            "bamboo",
+            "torii",
+            "moss",
+            "light"
+          ],
+          "owned": [
+            "hat",
+            "foxMask",
+            "pinwheelPin",
+            "furoshiki",
+            "starCharm"
+          ],
+          "recited": true,
+          "solved": [],
+          "version": 1,
+          "worn": [
+            "hat",
+            "foxMask",
+            "pinwheelPin",
+            "furoshiki",
+            "starCharm"
+          ]
+        },
+        "audio": {
+          "arranged": "harbor",
+          "ensembleVoices": 0,
+          "muted": false,
+          "notes": 7,
+          "scheduled": 9,
+          "state": "running",
+          "theme": "harbor",
+          "volume": 0.65
+        },
+        "render": {
+          "calls": 311,
+          "height": 1080,
+          "mainCalls": 310,
+          "mainTriangles": 1139862,
+          "postCalls": 1,
+          "postTriangles": 2,
+          "shadowCalls": 0,
+          "shadowTriangles": 0,
+          "triangles": 1139864,
+          "width": 1920,
+          "windCalls": 0,
+          "windInstances": 0
+        },
+        "camera": {
+          "eye": {
+            "x": -5.392,
+            "y": 4.056,
+            "z": 93.405
+          },
+          "focus": {
+            "x": 0,
+            "y": 3.5,
+            "z": 86.6
+          },
+          "index": 0,
+          "view": "follow",
+          "yaw": 0.67
+        },
+        "action": "登上邮便小木船",
+        "saved": true,
+        "journalOpen": false,
+        "minigame": null
+      },
+      "performance": {
+        "frames": 300,
+        "durationMs": 4999.8,
+        "fps": 60.0024,
+        "frameMs": {
+          "mean": 16.666,
+          "p95": 16.8,
+          "max": 22.2,
+          "min": 11.1
+        },
+        "mainCalls": {
+          "mean": 312.19,
+          "p95": 321,
+          "max": 321,
+          "min": 307
+        },
+        "mainTriangles": {
+          "mean": 1141667.36,
+          "p95": 1149918,
+          "max": 1149918,
+          "min": 1136726
+        },
+        "shadowUpdates": 30,
+        "shadowCallsWhenUpdated": {
+          "mean": 70,
+          "p95": 70,
+          "max": 70,
+          "min": 70
+        },
+        "shadowTrianglesWhenUpdated": {
+          "mean": 443679,
+          "p95": 443679,
+          "max": 443679,
+          "min": 443679
+        },
+        "totalCalls": {
+          "mean": 320.19,
+          "p95": 381,
+          "max": 392,
+          "min": 308
+        },
+        "totalTriangles": {
+          "mean": 1186037.26,
+          "p95": 1583279,
+          "max": 1593599,
+          "min": 1136728
+        },
+        "windInstancesAndCalls": [
+          [
+            0,
+            0
+          ]
+        ],
+        "glErrors": [],
+        "first": {
+          "audio": {
+            "arranged": "harbor",
+            "ensembleVoices": 0,
+            "muted": false,
+            "notes": 6,
+            "scheduled": 8,
+            "state": "running",
+            "theme": "harbor",
+            "volume": 0.65
+          },
+          "player": {
+            "mode": "walk",
+            "spin": 0,
+            "vy": 0,
+            "x": 0,
+            "y": 1.32,
+            "yaw": 0,
+            "z": 86.6
+          },
+          "minigame": null,
+          "camera": {
+            "eye": {
+              "x": -5.392,
+              "y": 4.056,
+              "z": 93.405
+            },
+            "focus": {
+              "x": 0,
+              "y": 3.5,
+              "z": 86.6
+            },
+            "index": 0,
+            "view": "follow",
+            "yaw": 0.67
+          },
+          "render": {
+            "calls": 320,
+            "height": 1080,
+            "mainCalls": 319,
+            "mainTriangles": 1149270,
+            "postCalls": 1,
+            "postTriangles": 2,
+            "shadowCalls": 0,
+            "shadowTriangles": 0,
+            "triangles": 1149272,
+            "width": 1920,
+            "windCalls": 0,
+            "windInstances": 0
+          },
+          "pinecones": 0
+        },
+        "last": {
+          "audio": {
+            "arranged": "harbor",
+            "ensembleVoices": 0,
+            "muted": false,
+            "notes": 5,
+            "scheduled": 7,
+            "state": "running",
+            "theme": "harbor",
+            "volume": 0.65
+          },
+          "player": {
+            "mode": "walk",
+            "spin": 0,
+            "vy": 0,
+            "x": 0,
+            "y": 1.32,
+            "yaw": 0,
+            "z": 86.6
+          },
+          "minigame": null,
+          "camera": {
+            "eye": {
+              "x": -5.392,
+              "y": 4.056,
+              "z": 93.405
+            },
+            "focus": {
+              "x": 0,
+              "y": 3.5,
+              "z": 86.6
+            },
+            "index": 0,
+            "view": "follow",
+            "yaw": 0.67
+          },
+          "render": {
+            "calls": 311,
+            "height": 1080,
+            "mainCalls": 310,
+            "mainTriangles": 1139862,
+            "postCalls": 1,
+            "postTriangles": 2,
+            "shadowCalls": 0,
+            "shadowTriangles": 0,
+            "triangles": 1139864,
+            "width": 1920,
+            "windCalls": 0,
+            "windInstances": 0
+          },
+          "pinecones": 0
+        }
+      }
+    },
+    "harbor_wind": {
+      "gl": 0,
+      "errors": {
+        "errors": []
+      },
+      "console": {
+        "messages": []
+      },
+      "state": {
+        "player": {
+          "mode": "walk",
+          "spin": 0,
+          "vy": 0,
+          "x": 0,
+          "y": 1.32,
+          "yaw": 0,
+          "z": 86.6
+        },
+        "records": {
+          "flight": 0,
+          "rally": 0,
+          "regatta": 0,
+          "skyglide": 0
+        },
+        "medals": [],
+        "pinecones": 0,
+        "seaGlass": 0,
+        "almanac": {
+          "clues": [
+            1,
+            2,
+            3,
+            4
+          ],
+          "met": [
+            "花音",
+            "五郎",
+            "栗丸",
+            "豆豆",
+            "玄伯",
+            "猿吉",
+            "波波",
+            "黑泽"
+          ],
+          "observed": [
+            "gull",
+            "calico",
+            "capybara",
+            "tit",
+            "koi",
+            "crab",
+            "firefly",
+            "butterfly",
+            "bamboo",
+            "torii",
+            "moss",
+            "light"
+          ],
+          "owned": [
+            "hat",
+            "foxMask",
+            "pinwheelPin",
+            "furoshiki",
+            "starCharm"
+          ],
+          "recited": true,
+          "solved": [],
+          "version": 1,
+          "worn": [
+            "hat",
+            "foxMask",
+            "pinwheelPin",
+            "furoshiki",
+            "starCharm"
+          ]
+        },
+        "audio": {
+          "arranged": "harbor",
+          "ensembleVoices": 0,
+          "muted": false,
+          "notes": 8,
+          "scheduled": 10,
+          "state": "running",
+          "theme": "harbor",
+          "volume": 0.65
+        },
+        "render": {
+          "calls": 312,
+          "height": 1080,
+          "mainCalls": 311,
+          "mainTriangles": 1152406,
+          "postCalls": 1,
+          "postTriangles": 2,
+          "shadowCalls": 0,
+          "shadowTriangles": 0,
+          "triangles": 1152408,
+          "width": 1920,
+          "windCalls": 1,
+          "windInstances": 112
+        },
+        "camera": {
+          "eye": {
+            "x": -5.392,
+            "y": 4.056,
+            "z": 93.405
+          },
+          "focus": {
+            "x": 0,
+            "y": 3.5,
+            "z": 86.6
+          },
+          "index": 0,
+          "view": "follow",
+          "yaw": 0.67
+        },
+        "action": "登上邮便小木船",
+        "saved": true,
+        "journalOpen": false,
+        "minigame": null
+      },
+      "performance": {
+        "frames": 300,
+        "durationMs": 4999.7,
+        "fps": 60.0036,
+        "frameMs": {
+          "mean": 16.666,
+          "p95": 16.8,
+          "max": 21.5,
+          "min": 11.8
+        },
+        "mainCalls": {
+          "mean": 313.37,
+          "p95": 322,
+          "max": 322,
+          "min": 308
+        },
+        "mainTriangles": {
+          "mean": 1154399.52,
+          "p95": 1162462,
+          "max": 1162462,
+          "min": 1149270
+        },
+        "shadowUpdates": 29,
+        "shadowCallsWhenUpdated": {
+          "mean": 70,
+          "p95": 70,
+          "max": 70,
+          "min": 70
+        },
+        "shadowTrianglesWhenUpdated": {
+          "mean": 443679,
+          "p95": 443679,
+          "max": 443679,
+          "min": 443679
+        },
+        "totalCalls": {
+          "mean": 321.137,
+          "p95": 382,
+          "max": 393,
+          "min": 309
+        },
+        "totalTriangles": {
+          "mean": 1197290.49,
+          "p95": 1595823,
+          "max": 1606143,
+          "min": 1149272
+        },
+        "windInstancesAndCalls": [
+          [
+            112,
+            1
+          ]
+        ],
+        "glErrors": [],
+        "first": {
+          "audio": {
+            "arranged": "harbor",
+            "ensembleVoices": 0,
+            "muted": false,
+            "notes": 6,
+            "scheduled": 8,
+            "state": "running",
+            "theme": "harbor",
+            "volume": 0.65
+          },
+          "player": {
+            "mode": "walk",
+            "spin": 0,
+            "vy": 0,
+            "x": 0,
+            "y": 1.32,
+            "yaw": 0,
+            "z": 86.6
+          },
+          "minigame": null,
+          "camera": {
+            "eye": {
+              "x": -5.392,
+              "y": 4.056,
+              "z": 93.405
+            },
+            "focus": {
+              "x": 0,
+              "y": 3.5,
+              "z": 86.6
+            },
+            "index": 0,
+            "view": "follow",
+            "yaw": 0.67
+          },
+          "render": {
+            "calls": 321,
+            "height": 1080,
+            "mainCalls": 320,
+            "mainTriangles": 1161814,
+            "postCalls": 1,
+            "postTriangles": 2,
+            "shadowCalls": 0,
+            "shadowTriangles": 0,
+            "triangles": 1161816,
+            "width": 1920,
+            "windCalls": 1,
+            "windInstances": 112
+          },
+          "pinecones": 0
+        },
+        "last": {
+          "audio": {
+            "arranged": "harbor",
+            "ensembleVoices": 0,
+            "muted": false,
+            "notes": 5,
+            "scheduled": 5,
+            "state": "running",
+            "theme": "harbor",
+            "volume": 0.65
+          },
+          "player": {
+            "mode": "walk",
+            "spin": 0,
+            "vy": 0,
+            "x": 0,
+            "y": 1.32,
+            "yaw": 0,
+            "z": 86.6
+          },
+          "minigame": null,
+          "camera": {
+            "eye": {
+              "x": -5.392,
+              "y": 4.056,
+              "z": 93.405
+            },
+            "focus": {
+              "x": 0,
+              "y": 3.5,
+              "z": 86.6
+            },
+            "index": 0,
+            "view": "follow",
+            "yaw": 0.67
+          },
+          "render": {
+            "calls": 312,
+            "height": 1080,
+            "mainCalls": 311,
+            "mainTriangles": 1152406,
+            "postCalls": 1,
+            "postTriangles": 2,
+            "shadowCalls": 0,
+            "shadowTriangles": 0,
+            "triangles": 1152408,
+            "width": 1920,
+            "windCalls": 1,
+            "windInstances": 112
+          },
+          "pinecones": 0
+        }
+      }
+    },
+    "treasure_echo": {
+      "checks": {
+        "delta": [
+          9,
+          2
+        ],
+        "dialogue": {
+          "choices": [
+            "好呀，再见！"
+          ],
+          "line": "这瓶子绕了海湾一整圈！第一张藏宝诗笺给你。照着画找地方，按 R 或 E 吹笛，风之木宝箱就会冒出来。",
+          "name": "波波"
+        },
+        "r": [
+          [
+            -0.05,
+            2,
+            67.038,
+            "walk",
+            "",
+            "follow",
+            null
+          ],
+          [
+            -19,
+            2,
+            64.98,
+            "walk",
+            "",
+            "follow",
+            null
+          ],
+          [
+            -24.986,
+            2.001,
+            62.393,
+            "walk",
+            "与波波交谈",
+            "follow",
+            null
+          ],
+          [
+            -15.98,
+            2.048,
+            65.034,
+            "walk",
+            "",
+            "follow",
+            null
+          ],
+          [
+            -3.008,
+            2.049,
+            65.085,
+            "walk",
+            "吹笛唤醒旋风花",
+            "follow",
+            null
+          ],
+          [
+            -3.487,
+            1.029,
+            70.868,
+            "walk",
+            "案内板 · 汐见港",
+            "follow",
+            null
+          ],
+          [
+            -4.967,
+            0.209,
+            72.62,
+            "walk",
+            "吹响苇笛",
+            "follow",
+            null
+          ]
+        ],
+        "solved": [
+          1
+        ]
+      },
+      "atShot": [
+        [
+          -4.968,
+          0.209,
+          72.622,
+          "walk",
+          "",
+          "follow",
+          null
+        ],
+        {
+          "eye": {
+            "x": -7.452,
+            "y": 4.555,
+            "z": 78.051
+          },
+          "focus": {
+            "x": -4.968,
+            "y": 2.389,
+            "z": 72.622
+          },
+          "index": 0,
+          "view": "follow",
+          "yaw": 6.712
+        },
+        null
+      ],
+      "finish": [
+        11,
+        2,
+        {
+          "clues": [
+            1
+          ],
+          "met": [
+            "波波"
+          ],
+          "observed": [],
+          "owned": [],
+          "recited": false,
+          "solved": [
+            1
+          ],
+          "version": 1,
+          "worn": []
+        }
+      ],
+      "gl": 0,
+      "errors": {
+        "errors": []
+      },
+      "console": {
+        "messages": []
+      },
+      "state": {
+        "player": {
+          "mode": "walk",
+          "spin": 0,
+          "vy": 0,
+          "x": -4.968,
+          "y": 0.209,
+          "yaw": -2.44,
+          "z": 72.622
+        },
+        "records": {
+          "flight": 0,
+          "rally": 0,
+          "regatta": 0,
+          "skyglide": 0
+        },
+        "medals": [],
+        "pinecones": 11,
+        "seaGlass": 2,
+        "almanac": {
+          "clues": [
+            1
+          ],
+          "met": [
+            "波波"
+          ],
+          "observed": [],
+          "owned": [],
+          "recited": false,
+          "solved": [
+            1
+          ],
+          "version": 1,
+          "worn": []
+        },
+        "audio": {
+          "arranged": "harbor",
+          "ensembleVoices": 0,
+          "muted": false,
+          "notes": 9,
+          "scheduled": 39,
+          "state": "running",
+          "theme": "harbor",
+          "volume": 0.65
+        },
+        "render": {
+          "calls": 225,
+          "height": 1080,
+          "mainCalls": 224,
+          "mainTriangles": 905591,
+          "postCalls": 1,
+          "postTriangles": 2,
+          "shadowCalls": 0,
+          "shadowTriangles": 0,
+          "triangles": 905593,
+          "width": 1920,
+          "windCalls": 0,
+          "windInstances": 0
+        },
+        "camera": {
+          "eye": {
+            "x": -7.452,
+            "y": 4.554,
+            "z": 78.051
+          },
+          "focus": {
+            "x": -4.968,
+            "y": 2.389,
+            "z": 72.622
+          },
+          "index": 0,
+          "view": "follow",
+          "yaw": 6.712
+        },
+        "action": "",
+        "saved": true,
+        "journalOpen": false,
+        "minigame": null
+      },
+      "capture": {
+        "file": "treasure_echo.png",
+        "size": [
+          1920,
+          1080
+        ],
+        "sha256": "ec6d37f10879a6a82eb016a09e9c0904137d2a0f095dc1a6aee3f0db0a42f4ae"
+      }
+    },
+    "field_trip": {
+      "checks": {
+        "a": {
+          "clues": [
+            1
+          ],
+          "met": [
+            "波波",
+            "花音"
+          ],
+          "observed": [
+            "torii"
+          ],
+          "owned": [],
+          "recited": false,
+          "solved": [
+            1
+          ],
+          "version": 1,
+          "worn": []
+        },
+        "action": "静静观察",
+        "b": {
+          "clues": [
+            1
+          ],
+          "met": [
+            "波波",
+            "花音"
+          ],
+          "observed": [
+            "torii",
+            "crab"
+          ],
+          "owned": [],
+          "recited": false,
+          "solved": [
+            1
+          ],
+          "version": 1,
+          "worn": []
+        },
+        "gift": {
+          "choices": [
+            "好呀，再见！"
+          ],
+          "line": "嘘，禾风，脚边这片叶子刚才打了个哈欠。送你《离岛生灵与风物观察手帖》！靠近小家伙或奇景，按 R 吹苇笛，或按 E 静静观察。记满五种、十种，都回来给我瞧瞧吧。",
+          "name": "花音"
+        },
+        "path": [
+          [
+            -0.05,
+            2,
+            67.038,
+            "walk",
+            "",
+            "follow",
+            null
+          ],
+          [
+            18.043,
+            2.166,
+            65.063,
+            "walk",
+            "",
+            "follow",
+            null
+          ],
+          [
+            26.764,
+            2.197,
+            63.78,
+            "walk",
+            "与花音交谈",
+            "follow",
+            null
+          ],
+          [
+            33.964,
+            1.37,
+            66.804,
+            "walk",
+            "静静观察",
+            "follow",
+            null
+          ],
+          [
+            42.051,
+            1.986,
+            60.629,
+            "walk",
+            "静静观察",
+            "follow",
+            null
+          ]
+        ]
+      },
+      "gl": 0,
+      "errors": {
+        "errors": []
+      },
+      "console": {
+        "messages": []
+      },
+      "state": {
+        "player": {
+          "mode": "walk",
+          "spin": 0,
+          "vy": 0,
+          "x": 42.053,
+          "y": 1.986,
+          "yaw": 0.918,
+          "z": 60.628
+        },
+        "records": {
+          "flight": 0,
+          "rally": 0,
+          "regatta": 0,
+          "skyglide": 0
+        },
+        "medals": [],
+        "pinecones": 12,
+        "seaGlass": 2,
+        "almanac": {
+          "clues": [
+            1
+          ],
+          "met": [
+            "波波",
+            "花音"
+          ],
+          "observed": [
+            "torii",
+            "crab"
+          ],
+          "owned": [],
+          "recited": false,
+          "solved": [
+            1
+          ],
+          "version": 1,
+          "worn": []
+        },
+        "audio": {
+          "arranged": "harbor",
+          "ensembleVoices": 0,
+          "muted": false,
+          "notes": 8,
+          "scheduled": 48,
+          "state": "running",
+          "theme": "harbor",
+          "volume": 0.65
+        },
+        "render": {
+          "calls": 130,
+          "height": 1080,
+          "mainCalls": 129,
+          "mainTriangles": 666338,
+          "postCalls": 1,
+          "postTriangles": 2,
+          "shadowCalls": 0,
+          "shadowTriangles": 0,
+          "triangles": 666340,
+          "width": 1920,
+          "windCalls": 1,
+          "windInstances": 8
+        },
+        "camera": {
+          "eye": {
+            "x": 35.154,
+            "y": 4.723,
+            "z": 65.898
+          },
+          "focus": {
+            "x": 42.053,
+            "y": 4.166,
+            "z": 60.628
+          },
+          "index": 0,
+          "view": "follow",
+          "yaw": 0.918
+        },
+        "action": "",
+        "saved": true,
+        "journalOpen": false,
+        "minigame": null
+      }
+    }
+  },
+  "device": {
+    "buffer": [
+      1920,
+      1080
+    ],
+    "files": [
+      [
+        "index-BvyGtVck.js",
+        200,
+        197813
+      ],
+      [
+        "three-INrgIPvp.js",
+        200,
+        635296
+      ],
+      [
+        "index-B6OHz7Hw.css",
+        200,
+        16237
+      ],
+      [
+        "hefeng.glb",
+        200,
+        640808
+      ],
+      [
+        "post_skiff.glb",
+        200,
+        366700
+      ],
+      [
+        "landmarks.glb",
+        200,
+        1077864
+      ],
+      [
+        "neighbors.glb",
+        200,
+        2248704
+      ],
+      [
+        "architecture.glb",
+        200,
+        3421284
+      ],
+      [
+        "flora.glb",
+        200,
+        313136
+      ],
+      [
+        "props.glb",
+        200,
+        2428360
+      ],
+      [
+        "wildlife.glb",
+        200,
+        966048
+      ],
+      [
+        "expansion.glb",
+        200,
+        2720576
+      ]
+    ],
+    "gpu": "ANGLE (AMD, AMD Radeon 780M Graphics (0x00001900) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+    "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.0.0 Safari/537.36",
+    "version": "WebGL 2.0 (OpenGL ES 3.0 Chromium)",
+    "view": [
+      1920,
+      1080,
+      1
+    ]
+  },
+  "summary": {
+    "samples": 9,
+    "frames": 2700,
+    "captures": 10,
+    "maxFrameMs": 22.2,
+    "maxTotalCalls": 827,
+    "maxTotalTriangles": 3073622,
+    "maxShadowTriangles": 500950,
+    "consoleMessages": 0,
+    "pageErrors": 0,
+    "webglErrors": 0
+  }
+}

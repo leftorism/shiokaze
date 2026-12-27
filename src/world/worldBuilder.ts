@@ -9,6 +9,7 @@ import { buildProps, buildSkiff } from './propBuilders'
 import { batch, group, seeded } from './model'
 import { buildings, sunbeams, winds } from './islandLayout'
 import { placeGLBSceneUpgrade } from './glbSceneUpgrade'
+import { placeExpansion } from './expansionScene'
 import { distance, islands, smooth, terrainHeight } from './islandTerrain'
 import type { Point, Position } from './islandTerrain'
 import { finds } from '../game/expedition'
@@ -57,7 +58,7 @@ function windEffects(scene: THREE.Scene, props: ReturnType<typeof placeGLBSceneU
   })
   const waves = Array.from({ length: 3 }, () => halo(0xfff6a2))
   scene.add(...waves)
-  return (player: PlayerPhysics, seconds: number) => {
+  function update(player: PlayerPhysics, seconds: number) {
     rings.count = 0
     for (const { site } of props.buds) {
       if (!player.awake.has(site.id)) continue
@@ -92,6 +93,7 @@ function windEffects(scene: THREE.Scene, props: ReturnType<typeof placeGLBSceneU
       ring.material.opacity = .98 - phase
     })
   }
+  return { rings, update }
 }
 
 function lightShaft(scene: THREE.Scene, site: Position) {
@@ -139,10 +141,10 @@ function particles(scene: THREE.Scene) {
           transform.position.set(drop.x + phase, drop.y + .36 + phase * 3, drop.z)
           transform.scale.setScalar(.48 * Math.sin(Math.PI * phase))
         } else {
-          transform.position.set(-68.58, 30 + phase * 9, drop.z)
-          transform.scale.set(.06, .56, .085)
+          transform.position.set(-68.42 - .13 * phase, 39.36 - 9.1 * phase * phase, drop.z)
+          transform.scale.set(.052, .07 + .61 * phase, .058)
         }
-        transform.rotation.set(angle, 0, floating ? angle * 1.62 : 0)
+        transform.rotation.set(kind === 'foam' ? .045 * Math.sin(angle) : angle, 0, floating ? angle * 1.62 : 0)
         transform.updateMatrix()
         mesh.setMatrixAt(index, transform.matrix)
       })
@@ -169,10 +171,11 @@ export function buildWorld() {
   batch(scenery, false, true)
   const skiff = buildSkiff(scene)
   const upgrade = placeGLBSceneUpgrade(scene, model, { finds, cones, shards })
+  const expansion = placeExpansion(scene)
   const wind = windEffects(scene, upgrade.props)
   const drifting = particles(scene)
   sunbeams.forEach(site => lightShaft(scene, site))
-  return { scene, props: upgrade.props, factory: upgrade.factory, update(player: PlayerPhysics, seconds: number, camera: THREE.Camera, focus: Point, journey: Expedition) {
+  function update(player: PlayerPhysics, seconds: number, camera: THREE.Camera, focus: Point, journey: Expedition, racing = false) {
     time.value = seconds
     const air = seaBreeze(seconds)
     breeze.value.set(air.x, air.z)
@@ -182,12 +185,14 @@ export function buildWorld() {
       awake: player.awake, focus, rewards: journey.rewards, collected: journey.collected, opened: journey.opened,
       popAge: (pile, now) => journey.popAge(pile, now),
     })
+    expansion.update(seconds, focus, journey.almanac, racing)
     falls.scale.x = 1 + Math.sin(seconds * 3) * .07
     const boat = player.boat
     skiff.position.set(boat.x, player.riding ? 0 : .048 * Math.sin(seconds * 2), boat.z)
     skiff.rotation.set(0, -boat.yaw, Math.sin(seconds * 1.6) * .029, 'YXZ')
-    wind(player, seconds)
+    wind.update(player, seconds)
     ocean(boat, camera)
     for (const update of drifting) update(seconds, player.songAt, player.song)
-  } }
+  }
+  return { scene, props: upgrade.props, factory: upgrade.factory, liveSightings: expansion.liveSightings, windRings: wind.rings, update }
 }

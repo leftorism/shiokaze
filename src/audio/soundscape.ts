@@ -1,5 +1,5 @@
 import { neighborsBook } from '../game/dialogue'
-import type { Expedition, Neighbor } from '../game/expedition'
+import type { Expedition } from '../game/expedition'
 import type { PlayerPhysics } from '../player/playerPhysics'
 import { seaBreeze } from '../world/breeze'
 import { buildings, bridges, docks, lookout, onPier } from '../world/islandLayout'
@@ -247,7 +247,7 @@ export class Soundscape {
       this.foot = now + clamp(1.64 / speed, .19, .42)
     }
   }
-  speak(name: Neighbor, text: string) {
+  speak(name: keyof typeof neighborsBook, text: string) {
     if (!this.context || this.backgrounded) return
     const base = neighborsBook[name].pitch
     for (let index = 0; index < 5; index++) {

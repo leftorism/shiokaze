@@ -167,7 +167,8 @@ export class PixelRenderer {
 
   get metrics() {
     const { calls, triangles } = this.renderer.info.render
-    return { calls, triangles, shadowCalls: this.shadowCalls, shadowTriangles: this.shadowTriangles,
+    return { calls, triangles, mainCalls: calls - this.shadowCalls - 1, mainTriangles: triangles - this.shadowTriangles - 2,
+      postCalls: 1, postTriangles: 2, shadowCalls: this.shadowCalls, shadowTriangles: this.shadowTriangles,
       width: this.target.width, height: this.target.height }
   }
 

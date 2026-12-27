@@ -1,6 +1,6 @@
 # 汐风风铃群岛：夏云寄声
 
-这是一段可以自由安排顺序的四岛邮差旅行。[第一轮总装与实机报告](docs/round-1/README.md)记录了 8 套 Blender 模型、144 小节配乐、碰撞与逐帧实测；[Milestone 3](docs/MILESTONE_3.md)保留此前的登山路线与验收记录。使用 Node.js 24、npm 和支持 WebGL 2 的桌面浏览器。在项目目录执行 `npm ci`、`npm run dev`，打开终端显示的本地地址。生产预览使用 `npm run build`，然后执行 `npm run preview`。
+这是一段可以自由安排顺序的四岛邮差旅行。[第二轮总装与 1080p 验收报告](docs/round-2/README.md)收录 15 位岛民、博物手帖、藏宝诗笺、夏祭装扮和两条新赛道的实机画面与性能数据。[第一轮总装与实机报告](docs/round-1/README.md)记录了 8 套 Blender 模型、144 小节配乐、碰撞与逐帧实测；[Milestone 3](docs/MILESTONE_3.md)保留此前的登山路线与验收记录。使用 Node.js 24、npm 和支持 WebGL 2 的桌面浏览器。在项目目录执行 `npm ci`、`npm run dev`，打开终端显示的本地地址。生产预览使用 `npm run build`，然后执行 `npm run preview`。
 
 ![禾风、邮船和海中鸟居](docs/milestone-3/harbor.png)
 
@@ -19,9 +19,16 @@
 | 取景时 A、D / 空格 / Esc | 环望或切换地标 / 记录写生点 / 返回 |
 | F1 / Esc / Tab | 循环画风 / 暂停、调音量、静音或返回港口 / 开合手账 |
 | 对话时 A、D 或左右箭头 / E / Esc | 选择答复 / 确认 / 告别，也可以直接点击按钮 |
-| 手账里 A、D 或左右箭头 / E | 翻页 / 在邮便袋里戴上或摘下已获得的草帽 |
+| 手账里 A、D 或左右箭头 / ↑ ↓ / E | 翻页 / 选择夏祭装扮 / 独立穿脱选中装扮，五件可以同时佩戴 |
 | 羽子板 WASD / 空格、E 或 R / Esc | 在近侧半场追落点 / 亮圈变绿时挥拍 / 收拍。漏接会重新发球，不清除历史纪录 |
 | 穿环 A、D / W、S / R / Esc | 左右转向 / 加减速 / 随时重飞 / 退出。结算后按 E 继续旅行，完赛后不转向可顺势滑回港口 |
+| 海峡帆船 W、S / A、D | 前进或倒船 / 左右转舵，从两面鲤鱼旗之间穿过八门 |
+| 跨海滑翔 A、D / W、S | 左右压翼 / 俯冲或拉升。依次飞过八个竹环 |
+| 海峡与跨海赛 R / E 或 Esc | 回到起点重赛 / 退出计时并继续航行或滑翔 |
+
+在汐见港栈桥东边找一面鲤鱼旗，按 E 登船开赛。云顶鸟居以南的风铃标通往樱见汤岛。两条赛道各有一枚首胜勋章和 30 枚松果，之后刷新该项纪录得 12 枚。四项成绩都在邮便袋里。
+
+到港口东面向日葵花坡认识花音，领到手帖后靠近生灵与风物，按 E 观察或 R 吹笛。记满五种、十种时再去看她。找波波和玄伯打听藏宝诗笺，岸边还藏着两只漂流瓶。对照手绘地图和诗句，在目的地附近吹响苇笛。塔台演奏、写生、拾瓶、观察与对话共用 E，重叠时看屏幕下方的最近目标提示。
 
 先去邮便舍找松伯取两封信。沿途留意琥珀松果，另有 6 堆花叶可用 E 或 R 吹开。茶婶每 15 枚换一颗灯果，最多两颗。向墨墨展示任意三幅写生，或到朱红鸟居、白石海蚀拱门和红叶浅岸找齐 14 片海硝子中的 8 片，听听邻居们的故事。小浪的 10、18 连拍奖即时发放；阿澈的六环首胜还会唤醒水车旋风花。
 
@@ -33,7 +40,7 @@
 
 ## 重建模型
 
-八套 GLB 随项目提供，普通开发和游玩无需安装 Blender。只校验现有文件用 `npm run build:models -- --check`。完整重建用 `npm run build:models`，依次执行 `scripts/` 下的 `build_models.py`、`kit_architecture.py`、`kit_flora.py`、`kit_props.py`、`kit_wildlife.py`。包装脚本默认调用 `D:\Blender\blender.exe`（4.5.9 LTS，可通过 `BLENDER_PATH` 覆盖），在 `.blender-tmp/` 内按套件隔离临时目录与用户配置，输出至 `public/models/`。Vite 构建时复制到 `dist/models/`，请用 HTTP 服务打开游戏。
+九套 GLB 随项目提供，普通开发和游玩无需安装 Blender。用 `npm run build:models -- --check` 校验文件拓扑和 `scripts/models.sha256.json` 中的字节摘要。完整重建用 `npm run build:models`，依次执行 `scripts/` 下的 `build_models.py`、`kit_architecture.py`、`kit_flora.py`、`kit_props.py`、`kit_wildlife.py`、`kit_expansion.py`，成功后更新摘要清单。包装脚本默认调用 `D:\Blender\blender.exe`（4.5.9 LTS，可通过 `BLENDER_PATH` 覆盖），在 `.blender-tmp/` 内按套件隔离临时目录与用户配置，输出至 `public/models/`。Vite 构建时复制到 `dist/models/`，请用 HTTP 服务打开游戏。
 
 ## 验收与扩展
 

@@ -1,17 +1,21 @@
-import { anchor, breakwater, bridgeDeck, buildings, easels, flowers, walkingSurface, windSites } from '../world/islandLayout'
+import { anchor, breakwater, bridgeDeck, buildings, easels, flowers, trialSigns, walkingSurface, windSites } from '../world/islandLayout'
 import { distance } from '../world/islandTerrain'
 import type { Position } from '../world/islandTerrain'
 import { near, PlayerPhysics } from '../player/playerPhysics'
 import { piles, trinkets } from './trails'
+import { AlmanacAndRiddles, type Sighting, type AlmanacEvent } from './almanacAndRiddles'
+import { trialAwards, type TrialResult } from './seaAndSkyTrials'
 
 export const neighbors = {
   松伯: anchor(5, 61.5), 小浪: anchor(-42, 56), 茶婶: anchor(67, -4), 阿澈: anchor(-76, -32),
   墨墨: anchor(52.65, -31.95), 云婆婆: anchor(-147, 100), 璃音: anchor(147, 93.5),
 }
-export const activities = { battledore: buildings.court, flightTrial: buildings.mill }
+export const activities = { battledore: buildings.court, flightTrial: buildings.mill, ...trialSigns }
+const activityLabels = { battledore: '夏滨羽子板风球', flightTrial: '竹溪御风穿环试飞',
+  regatta: '青岚海峡 · 登船竞速', skyglide: '樱岚大滑翔 · 迎风起飞' }
 export type Neighbor = keyof typeof neighbors
 export type Activity = keyof typeof activities
-export interface Interaction { label: string; start?: () => void; notice?: string }
+export interface Interaction { label: string; start?: () => void }
 export type Candidate = Interaction & { site: Position; radius: number; enabled?: () => boolean }
 export const names = Object.keys(neighbors) as Neighbor[]
 export const recipients = ['墨墨', '云婆婆'] as const
@@ -29,10 +33,17 @@ export interface JourneyHooks {
   play?(activity: keyof typeof activities): void
   score?(area: string, mode: PlayerPhysics['mode']): void
   journal?(expedition: Expedition): void
+  discovery?(event: AlmanacEvent): void
 }
 
 const saveKey = 'shiokaze.journey.1'
 export class Expedition {
+  private handbook = new AlmanacAndRiddles()
+  get almanac() { return this.handbook }
+  readonly medals = new Set<string>()
+  private improvements = 0
+  bestRegatta = 0
+  bestSkyglide = 0
   postcards = new Set<string>()
   rewards = new Set<Reward>()
   met = new Set<Neighbor>()
@@ -56,8 +67,8 @@ export class Expedition {
   private readonly events: Candidate[] = [
     ...names.map(name => ({ site: neighbors[name], radius: 2.3, label: `与${name}交谈`,
       enabled: () => !!this.hooks.talk, start: () => this.hooks.talk?.(name) })),
-    ...(Object.keys(activities) as Activity[]).map(activity => ({ site: activities[activity], radius: 5,
-      label: activity === 'battledore' ? '夏滨羽子板风球' : '竹溪御风穿环试飞',
+    ...(Object.keys(activities) as Activity[]).map(activity => ({ site: activities[activity], radius: activity in trialSigns ? 2.5 : 5,
+      label: activityLabels[activity],
       enabled: () => !!this.hooks.play, start: () => this.hooks.play?.(activity) })),
   ]
   player: PlayerPhysics
@@ -67,6 +78,7 @@ export class Expedition {
     try {
       const raw = localStorage.getItem(saveKey)
       const data = JSON.parse(raw ?? '{}')
+      this.handbook = new AlmanacAndRiddles(data)
       this.introSeen = !!raw && data.introSeen !== false
       if ([0, 1, 2].includes(data.style)) this.style = data.style
       const has = (list: unknown, key: string) => Array.isArray(list) && list.includes(key)
@@ -84,10 +96,23 @@ export class Expedition {
         else this.pinecones++
       }
       if (this.mailDelivered.has('墨墨')) this.pinecones += 6
+      const earnings = this.almanac.earnings
+      this.pinecones += earnings.pinecones
+      this.seaGlass += earnings.seaGlass
+      const time = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0
+      this.bestRegatta = time(data.bestRegatta)
+      this.bestSkyglide = time(data.bestSkyglide)
+      // A valid finish is the receipt for a first-win medal. Rebuild the purse
+      // from receipts, never from a user-editable cached balance.
+      if (this.bestRegatta) this.medals.add(trialAwards.regatta)
+      if (this.bestSkyglide) this.medals.add(trialAwards.skyglide)
+      if (this.medals.size && Number.isSafeInteger(data.improvements) && data.improvements > 0 &&
+          Number.isSafeInteger(data.improvements * trialAwards.record)) this.improvements = data.improvements
+      this.pinecones += this.medals.size * trialAwards.first + this.improvements * trialAwards.record
       this.pinecones = Math.max(0, this.pinecones - 15 * (Number(this.rewards.has('fruit-3')) + Number(this.rewards.has('fruit-4'))))
       this.seaGlass = Math.max(0, this.seaGlass - (this.hasCopperReed ? 8 : 0))
       this.bestRally = Number.isSafeInteger(data.bestRally) && data.bestRally > 0 ? data.bestRally : 0
-      this.bestFlight = Number.isFinite(data.bestFlight) && data.bestFlight > 0 ? data.bestFlight : 0
+      this.bestFlight = time(data.bestFlight)
       this.fullResonance = this.hasCopperReed && data.fullResonance === true
       this.summitPlayed = this.fullResonance || data.summitPlayed === true
       this.wearingHat = this.rewards.has('hat') && data.wearingHat !== false
@@ -142,6 +167,19 @@ export class Expedition {
     if (!this.grant('fruit-5')) this.save()
     return record
   }
+  finishTrial(result: TrialResult) {
+    const key = result.kind === 'regatta' ? 'bestRegatta' : 'bestSkyglide'
+    const previous = this[key]
+    if (!Number.isFinite(result.elapsed) || result.elapsed <= 0 || !result.record ||
+        (previous && result.elapsed >= previous)) return 0
+    this[key] = result.elapsed
+    if (previous) this.improvements++
+    else this.medals.add(trialAwards[result.kind])
+    const prize = previous ? trialAwards.record : trialAwards.first
+    this.pinecones += prize
+    this.save()
+    return prize
+  }
   canPerform() {
     return this.player.settled && Math.hypot(this.player.vx, this.player.vz) < 1 && near(this.player, buildings.tower, 4.9)
   }
@@ -176,6 +214,9 @@ export class Expedition {
     }
   }
   newJourney() {
+    this.handbook = new AlmanacAndRiddles()
+    this.bestRegatta = this.bestSkyglide = this.improvements = 0
+    this.medals.clear()
     this.postcards.clear()
     this.rewards.clear()
     this.met.clear()
@@ -197,7 +238,7 @@ export class Expedition {
     this.apply()
     return this.player
   }
-  nearbyEvent(candidates: readonly Candidate[] = []) {
+  nearbyEvent(candidates: readonly Candidate[] = [], live: readonly Sighting[] = [], seconds?: number): Interaction | undefined {
     let nearest: Candidate | undefined, best = Infinity
     for (const group of [candidates, this.events]) for (const candidate of group) {
       const { site, radius } = candidate
@@ -206,6 +247,11 @@ export class Expedition {
       const gap = dx * dx + dz * dz + (site.y - this.player.y) ** 2
       if (gap < best) { nearest = candidate; best = gap }
     }
+    const field = this.almanac.nearbyEvent(this, live)
+    if (field && field.distance ** 2 < best) return { label: field.label, start: () => {
+      const event = field.start(seconds)
+      if (event) this.hooks.discovery?.(event)
+    } }
     return nearest
   }
   updateScore(area: string) {
@@ -230,8 +276,11 @@ export class Expedition {
     this.player.fluff = this.player.available
   }
   save() {
+    this.almanac.syncHat(this)
     try {
       localStorage.setItem(saveKey, JSON.stringify({
+        almanac: this.almanac.toJSON(), medals: [...this.medals], improvements: this.improvements,
+        bestRegatta: this.bestRegatta, bestSkyglide: this.bestSkyglide,
         awake: [...this.player.awake], postcards: [...this.postcards], rewards: [...this.rewards],
         met: [...this.met], mailDelivered: [...this.mailDelivered], opened: [...this.opened], collected: [...this.collected],
         summitPlayed: this.summitPlayed, fullResonance: this.fullResonance, bestRally: this.bestRally, bestFlight: this.bestFlight,

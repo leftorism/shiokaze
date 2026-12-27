@@ -1,8 +1,5 @@
-import {
-  ConeGeometry, CylinderGeometry, Group, Mesh, MeshBasicMaterial, MeshLambertMaterial,
-  OctahedronGeometry, TorusGeometry,
-} from 'three'
-import type { BufferGeometry, Material } from 'three'
+import { Group, Mesh, MeshBasicMaterial, DoubleSide } from 'three'
+import { model } from '../render/models'
 import { boatDeck, heading } from '../player/boatController'
 import { idle } from '../player/playerPhysics'
 import type { Controls, PlayerPhysics } from '../player/playerPhysics'
@@ -47,6 +44,7 @@ export const skyglideRings = course(skyglideStart, [
 ], 4.5)
 
 type Gate = typeof skyglideRings[number]
+export const trialAwards = { regatta: '青岚掌舵手', skyglide: '樱岚追风翼', first: 30, record: 12 } as const
 type TrialKind = 'regatta' | 'skyglide'
 // Map the R and Escape keydown edges here. E is already Controls.interact.
 export type TrialControls = Controls & { restart?: boolean; escape?: boolean }
@@ -158,7 +156,7 @@ abstract class TimedTrial {
     if (this.kind === 'skyglide') player.handOffGlide()
     return {
       kind: this.kind, elapsed: this.elapsed, best: this.best, firstWin, record: this.record,
-      pinecones: firstWin ? 30 : this.record ? 12 : 0, medal: firstWin ? this.medal : undefined,
+      pinecones: firstWin ? trialAwards.first : this.record ? trialAwards.record : 0, medal: firstWin ? this.medal : undefined,
     }
   }
 }
@@ -167,7 +165,7 @@ export class RegattaTrial extends TimedTrial {
   readonly kind = 'regatta'
   readonly title = '青岚海峡·乘风帆船计时赛'
   readonly gates = regattaBuoys
-  readonly medal = '青岚掌舵手'
+  readonly medal = trialAwards.regatta
 
   constructor(player: PlayerPhysics, best = 0) {
     super(player, best)
@@ -196,7 +194,7 @@ export class SkyglideTrial extends TimedTrial {
   readonly kind = 'skyglide'
   readonly title = '云巅跨海·樱岚大滑翔航线'
   readonly gates = skyglideRings
-  readonly medal = '樱岚追风翼'
+  readonly medal = trialAwards.skyglide
 
   constructor(player: PlayerPhysics, best = 0) {
     super(player, best)
@@ -235,52 +233,25 @@ export type SeaAndSkyTrial = RegattaTrial | SkyglideTrial
 export function createTrialMarkers(trial: SeaAndSkyTrial) {
   const group = new Group()
   group.name = trial.title
-  const model = new Group()
+  const current = new Group()
   const radius = trial.gates[0].radius
-  const gold = new MeshBasicMaterial({ color: 0xffe37e })
-  const preview = new MeshBasicMaterial({ color: 0xfff4ce, transparent: true, opacity: .36, depthWrite: false })
-  const geometries = new Set<BufferGeometry>()
-  const materials = new Set<Material>([preview])
-  function part(parent: Group, geometry: BufferGeometry, material: Material, x: number, y: number) {
-    geometries.add(geometry)
-    materials.add(material)
-    const mesh = new Mesh(geometry, material)
-    mesh.position.set(x, y, 0)
-    parent.add(mesh)
-    return mesh
-  }
-
   if (trial.kind === 'regatta') {
-    const buoy = new Group()
-    const white = new MeshLambertMaterial({ color: 0xfff9e9 })
-    const red = new MeshLambertMaterial({ color: 0xe83728 })
-    part(buoy, new CylinderGeometry(.67, .53, .85, 10), red, 0, .18)
-    part(buoy, new CylinderGeometry(.38, .62, .75, 10), white, 0, .98)
-    part(buoy, new CylinderGeometry(.26, .38, .42, 10), red, 0, 1.56)
-    part(buoy, new CylinderGeometry(.065, .09, 1.6, 6), white, 0, 2.46)
-    part(buoy, new OctahedronGeometry(.32), gold, 0, 3.32)
-    part(buoy, new ConeGeometry(.38, 1.35, 3), red, .68, 2.67).rotation.z = -Math.PI / 2
     for (const side of [-1, 1]) {
-      const post = buoy.clone()
+      const post = model('expansion', 'RegattaBuoy', current)
       post.position.x = side * radius
       post.rotation.y = side < 0 ? Math.PI : 0
-      model.add(post)
     }
   } else {
-    part(model, new TorusGeometry(radius, .105, 6, 48), gold, 0, 0)
-    const blade = new ConeGeometry(.38, 1.28, 3)
-    const petal = new MeshBasicMaterial({ color: 0xff9db6 })
-    for (let i = 0; i < 12; i++) {
-      const spoke = new Group()
-      spoke.rotation.z = i * Math.PI / 6
-      part(spoke, blade, i % 2 ? petal : gold, 0, radius + .52).rotation.z = -.72
-      model.add(spoke)
-    }
+    model('props', 'BreezeRing', current).scale.setScalar(radius)
   }
 
-  const ghost = model.clone()
+  // All GLB clones share the library's geometry and paint. Only the
+  // translucent preview material belongs to this race.
+  const preview = new MeshBasicMaterial({ color: 0xfff3b5, transparent: true, opacity: .43,
+    depthWrite: false, side: DoubleSide, forceSinglePass: true })
+  const ghost = current.clone()
   ghost.traverse(node => { if (node instanceof Mesh) node.material = preview })
-  group.add(model, ghost)
+  group.add(current, ghost)
   function place(marker: Group, gate: Gate | undefined, time: number) {
     marker.visible = !!gate && trial.active
     if (!marker.visible || !gate) return
@@ -290,7 +261,7 @@ export function createTrialMarkers(trial: SeaAndSkyTrial) {
     else marker.rotation.z = time * .6 + seaBreeze(time).travel
   }
   function update(time: number) {
-    place(model, trial.target, time)
+    place(current, trial.target, time)
     place(ghost, trial.gates[trial.passed + 1], time)
   }
   update(0)
@@ -298,8 +269,7 @@ export function createTrialMarkers(trial: SeaAndSkyTrial) {
     group, update,
     dispose() {
       group.removeFromParent()
-      for (const geometry of geometries) geometry.dispose()
-      for (const material of materials) material.dispose()
+      preview.dispose()
     },
   }
 }

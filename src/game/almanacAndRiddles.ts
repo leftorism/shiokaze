@@ -104,22 +104,35 @@ export const treasureRiddles = [
 ] as const
 export type Riddle = typeof treasureRiddles[number]['id']
 
-const inReach = (a: Position, b: Position, radius: number) =>
-  Math.hypot(a.x - b.x, a.z - b.z, a.y - b.y) <= radius
+const gap = (a: Position, b: Position) => Math.hypot(a.x - b.x, a.z - b.z, a.y - b.y)
+type Entry = typeof almanacEntries[number]
 
-export function canObserve(player: Position, entry: typeof almanacEntries[number], live: readonly Sighting[] = []) {
-  if (entry.id === 'butterfly' && player.y < 68) return false
-  if (inReach(player, entry, entry.radius)) return true
+function observationDistance(player: Position, entry: Entry, live: readonly Sighting[]) {
+  if (entry.id === 'butterfly' && player.y < 68) return Infinity
+  let best = gap(player, entry)
   const sea = entry.id === 'torii' ? seaGate : entry.id === 'firefly' ? arch : undefined
-  if (sea && inReach(player, { ...sea, y: 0 }, entry.radius)) return true
-  if (entry.id === 'light') return sunbeams.some(beam => {
+  if (sea) best = Math.min(best, gap(player, { ...sea, y: 0 }))
+  if (entry.id === 'light') for (const beam of sunbeams) {
     const height = player.y - beam.y
-    return height >= -1.5 && height <= 25 &&
-      distance(player, { x: beam.x + height * .23, z: beam.z }) <= entry.radius
-  })
-  return live.some(animal => animal.id === entry.id && (animal.id !== 'butterfly' || animal.y >= 68)
-    && inReach(player, animal, entry.radius))
+    if (height >= -1.5 && height <= 25)
+      best = Math.min(best, distance(player, { x: beam.x + height * .23, z: beam.z }))
+  }
+  for (const animal of live) {
+    if (animal.id === entry.id && (animal.id !== 'butterfly' || animal.y >= 68))
+      best = Math.min(best, gap(player, animal))
+  }
+  return best
 }
+export function canObserve(player: Position, entry: Entry, live: readonly Sighting[] = []) {
+  return observationDistance(player, entry, live) <= entry.radius
+}
+
+type Target = { label: string; distance: number } & (
+  | { kind: 'talk'; name: AlmanacNeighbor }
+  | { kind: 'bottle'; bottle: typeof riddleBottles[number] }
+  | { kind: 'chest'; chest: typeof treasureRiddles[number] }
+  | { kind: 'observe'; entry: Entry }
+)
 
 /** Expedition already satisfies this interface. The extension never imports it at runtime. */
 export interface AlmanacJourney {
@@ -229,6 +242,7 @@ export class AlmanacAndRiddles {
     return this.saved
   }
 
+  get hasRecited() { return this.recited }
   get hasHandbook() { return this.met.has('花音') }
 
   get earnings() {
@@ -345,25 +359,43 @@ export class AlmanacAndRiddles {
   }
 
   private target(player: Position, key: 'E' | 'R', live: readonly Sighting[]) {
+    let best: Target | undefined
     if (key === 'E') {
-      const name = almanacNames.find(person => inReach(player, almanacNeighbors[person], 2.3))
-      if (name) return { kind: 'talk', name, label: `与${name}交谈` } as const
-      const bottle = riddleBottles.find(item => !this.clues.has(item.id) && inReach(player, item, 2.3))
-      if (bottle) return { kind: 'bottle', bottle, label: '捡起漂流瓶' } as const
+      for (const name of almanacNames) {
+        const distance = gap(player, almanacNeighbors[name])
+        if (distance <= 2.3 && (!best || distance < best.distance))
+          best = { kind: 'talk', name, label: `与${name}交谈`, distance }
+      }
+      for (const bottle of riddleBottles) {
+        if (this.clues.has(bottle.id)) continue
+        const distance = gap(player, bottle)
+        if (distance <= 2.3 && (!best || distance < best.distance))
+          best = { kind: 'bottle', bottle, label: '捡起漂流瓶', distance }
+      }
     }
-    const chest = treasureRiddles.find(item => this.clues.has(item.id) && !this.solved.has(item.id)
-      && inReach(player, item, treasureRadius))
-    // No chest, distance, compass arrow or treasure name in the exploration UI.
-    if (chest) return { kind: 'chest', chest, label: '吹响苇笛' } as const
-    if (!this.hasHandbook) return
-    const entry = almanacEntries.find(item => !this.observed.has(item.id) && canObserve(player, item, live))
-    if (entry) return { kind: 'observe', entry, label: '静静观察' } as const
+    for (const chest of treasureRiddles) {
+      if (!this.clues.has(chest.id) || this.solved.has(chest.id)) continue
+      const distance = gap(player, chest)
+      if (distance <= treasureRadius && (!best || distance < best.distance))
+        best = { kind: 'chest', chest, label: '吹响苇笛', distance }
+    }
+    // A deliberate whistle always solves a held clue in range, even if a
+    // passing animal is closer. E competes with every other nearby action.
+    if (!this.hasHandbook || (key === 'R' && best)) return best
+    for (const entry of almanacEntries) {
+      if (this.observed.has(entry.id)) continue
+      const distance = observationDistance(player, entry, live)
+      if (distance <= entry.radius && (!best || distance < best.distance))
+        best = { kind: 'observe', entry, label: '静静观察', distance }
+    }
+    return best
   }
 
   /** Optional E prompt, shaped like Expedition.nearbyEvent(). Recheck on keydown. */
   nearbyEvent(journey: AlmanacJourney, live: readonly Sighting[] = []) {
     const target = this.target(journey.player, 'E', live)
-    if (target) return { label: target.label, start: () => this.interact(journey, 'E', live) }
+    if (target) return { label: target.label, distance: target.distance,
+      start: (seconds?: number) => this.interact(journey, 'E', live, seconds) }
   }
 
   interact(journey: AlmanacJourney, key: 'R' | 'E', live: readonly Sighting[] = [], seconds = clock()): AlmanacEvent | undefined {

@@ -7,6 +7,7 @@ import type { XYZ } from '../src/world/model'
 import { buildWorld } from '../src/world/worldBuilder'
 import { joint, model } from '../src/render/models'
 import { Expedition, names, neighbors } from '../src/game/expedition'
+import { almanacNames, almanacNeighbors, outfitIds } from '../src/game/almanacAndRiddles'
 import { residentModels } from '../src/entities/npcs'
 import { squirrelAvatar } from '../src/player/squirrelAvatar'
 import { cones, piles, trinkets } from '../src/game/trails'
@@ -158,7 +159,12 @@ describe('实际场景网格与物理支撑面', () => {
     const actors = new THREE.Scene()
     world.scene.add(actors)
     for (const name of names) if (distance(focus, neighbors[name]) < 65) model('neighbors', residentModels[name], actors).position.copy(neighbors[name])
+    for (const name of almanacNames) {
+      const site = almanacNeighbors[name]
+      if (distance(focus, site) < 65) model('expansion', site.id, actors).position.copy(site)
+    }
     const avatar = squirrelAvatar(actors)
+    avatar.setOutfits(new Set(outfitIds))
     avatar.update(player, 1)
     world.scene.updateMatrixWorld(true)
     const light = new ShadowCamera()

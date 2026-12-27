@@ -3,6 +3,7 @@ import { model, joint } from '../render/models'
 import type { Point } from '../world/islandTerrain'
 import { names, neighbors } from '../game/expedition'
 import type { Neighbor } from '../game/expedition'
+import { almanacNames, almanacNeighbors, type AlmanacNeighbor } from '../game/almanacAndRiddles'
 import type { Rally } from '../game/activities'
 import type { PlayerPhysics } from '../player/playerPhysics'
 import { distance } from '../world/islandTerrain'
@@ -10,10 +11,15 @@ import { distance } from '../world/islandTerrain'
 export const residentModels: Record<Neighbor, string> = {
   松伯: 'Songbo', 小浪: 'Xiaolang', 茶婶: 'Chashen', 阿澈: 'Ache', 墨墨: 'Momo', 云婆婆: 'Yun', 璃音: 'Liyin',
 }
-function islander(scene: THREE.Scene, name: Neighbor) {
-  const site = neighbors[name], id = residentModels[name]
-  const root = model('neighbors', id, scene), body = joint(root, id + 'Body'), head = joint(root, id + 'Head')
+export type Resident = Neighbor | AlmanacNeighbor
+export const residentNames: Resident[] = [...names, ...almanacNames]
+export const residentSites = { ...neighbors, ...almanacNeighbors }
+
+function islander(scene: THREE.Scene, name: Resident, library: 'neighbors' | 'expansion', id: string) {
+  const site = residentSites[name]
+  const root = model(library, id, scene), body = joint(root, id + 'Body'), head = joint(root, id + 'Head')
   const arm = joint(root, id + 'ArmR'), restingHeight = head.position.y
+  const crown = new THREE.Box3().setFromObject(head).max.y - restingHeight
   const bubble = document.createElement('span')
   bubble.className = 'speech'
   bubble.hidden = true
@@ -39,7 +45,7 @@ function islander(scene: THREE.Scene, name: Neighbor) {
     arm.rotation.x = playing ? -1.04 - Math.sin(rally.dogSwing * 10) * 1.46 : 0
     if (range > 15 || Math.abs(player.y - point.y) > 6 || (rally && !playing)) return
     projection.copy(root.position)
-    projection.y += head.position.y + 1.07 + wave * .08
+    projection.y += head.position.y + Math.max(1.07, crown + .2) + wave * .08
     projection.project(camera)
     if (Math.abs(projection.z) > 1 || Math.abs(projection.x) > 1 || Math.abs(projection.y) > 1) return
     bubble.hidden = false
@@ -51,7 +57,10 @@ function islander(scene: THREE.Scene, name: Neighbor) {
 }
 
 export function islanders(scene: THREE.Scene) {
-  const residents = names.map(name => islander(scene, name))
+  const residents = [
+    ...names.map(name => islander(scene, name, 'neighbors', residentModels[name])),
+    ...almanacNames.map(name => islander(scene, name, 'expansion', almanacNeighbors[name].id)),
+  ]
   let previous = 0
   return (player: PlayerPhysics, seconds: number, camera: THREE.Camera, focus: Point, greeting: boolean, rally?: Rally) => {
     camera.updateMatrixWorld()

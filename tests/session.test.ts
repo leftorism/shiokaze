@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as THREE from 'three'
 import { Expedition, neighbors } from '../src/game/expedition'
-import { buildings, benches, easels, winds } from '../src/world/islandLayout'
+import { almanacNeighbors, almanacEntries, treasureRiddles, riddleBottles } from '../src/game/almanacAndRiddles'
+import { buildings, benches, easels, winds, trialSigns } from '../src/world/islandLayout'
 import { idle } from '../src/player/playerPhysics'
 import { Flight, Rally, rings } from '../src/game/activities'
 import { summerGames } from '../src/entities/summer'
@@ -71,7 +72,9 @@ beforeAll(async () => {
     draw() {}
   }}))
   vi.doMock('../src/world/worldBuilder', () => ({ buildWorld: () => ({ scene:new THREE.Scene(), update:drawWorld }) }))
-  vi.doMock('../src/entities/npcs', () => ({ islanders: () => vi.fn() }))
+  vi.doMock('../src/entities/npcs', async importOriginal => ({
+    ...await importOriginal<typeof import('../src/entities/npcs')>(), islanders: () => vi.fn(),
+  }))
   vi.doMock('../src/entities/trinkets', () => ({ souvenirs: () => vi.fn() }))
   vi.doMock('../src/entities/summer', () => ({ summerGames: () => vi.fn() }))
   vi.doMock('../src/entities/festival', () => ({ festival: () => vi.fn() }))
@@ -249,4 +252,49 @@ it('P2 羽子板绿圈与挥拍判定一致，时间到了但站得远时仍为�
   expect(course.map(root => root.visible)).toEqual([false, false, false, true, true, true])
   draw(undefined, 4, player)
   expect(course.every(root => !root.visible)).toBe(true)
+})
+
+describe('第二轮实机输入路由', () => {
+  it.each(['regatta', 'skyglide'] as const)('%s 起赛、重赛和两种退赛都保留移动', kind => {
+    const mode = kind === 'regatta' ? 'boat' : 'glide'
+    for (const exit of ['KeyE', 'Escape']) {
+      Object.assign(journey.player, trialSigns[kind], { mode: 'walk' })
+      journey.player.boat.underway = false
+      tap('KeyE')
+      expect(state().minigame).toMatchObject({ kind, passed: 0, total: 8, best: 0 })
+      send('KeyW')
+      advance(350)
+      expect(state().minigame.elapsed).toBeGreaterThan(.3)
+      tap('KeyR')
+      expect(state().minigame.elapsed).toBeLessThan(.03)
+      advance(250)
+      const before = state().player
+      tap(exit)
+      advance(60)
+      expect(state()).toMatchObject({ minigame: null, paused: false, player: { mode } })
+      expect(state().player.x).not.toBe(before.x)
+      send('KeyW', 'keyup')
+    }
+  })
+  it('对白取景不重复进入剧情，图鉴、漂流瓶和宝箱与场景使用同一时钟', () => {
+    Object.assign(journey.player, almanacNeighbors.花音)
+    tap('KeyE')
+    expect(state().dialogue.line).toContain('送你')
+    expect(state().camera.view).toBe('portrait')
+    tap('Escape')
+    Object.assign(journey.player, almanacEntries[5])
+    tap('KeyR')
+    expect(state().almanac.observed).toContain('crab')
+    Object.assign(journey.player, riddleBottles[0])
+    tap('KeyE')
+    expect(state().almanac.clues).toContain(2)
+    Object.assign(journey.player, treasureRiddles[1])
+    tap('KeyE')
+    expect(state().almanac.solved).toContain(2)
+    expect(journey.almanac.chestPose(2, state().seconds)?.offsetY).toBeLessThan(0)
+    expect(journey.player.song).toBeGreaterThan(1)
+    const balance = journey.pinecones
+    tap('KeyR')
+    expect(journey.pinecones).toBe(balance)
+  })
 })

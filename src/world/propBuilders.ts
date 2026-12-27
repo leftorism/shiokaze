@@ -1,5 +1,5 @@
 import * as THREE from 'three'
-import { beam, box, group, oval, pole, rock, seeded } from './model'
+import { batch, beam, box, group, oval, pole, rock, seeded } from './model'
 import type { Parent, XYZ } from './model'
 import { model, joint } from '../render/models'
 import { gouache } from '../render/pixelRenderer'
@@ -112,12 +112,27 @@ function valley(parent: Parent, scene: Parent) {
     if (Math.abs(offset) > 1.2) rock(pool, 0x788572, 5.1, 4, offset - 3, 1.2, 6, 1.27)
     else rock(pool, 0x788572, 5.1, 6, offset - 3, 1.2, 3.6, 1.27)
     box(falls, index % 2 ? 0xb4eee4 : 0x78d3db, -.22, 4.74, offset, .38, 9.5, .47)
-    oval(falls, 0xf2ffff, -.45, .24, offset, .77, .45, .55)
     const ripple = Math.sin(index * 2.39)
+    oval(falls, 0xf2ffff, -.45 + .18 * ripple, .24, offset, .79, .44 + .18 * ripple, .55)
     rock(pool, index % 2 ? 0x788e87 : 0x8ca49b, 4.68 + .13 * ripple, 9.16, offset - 3, .73, .64 + .12 * ripple, .68)
     oval(pool, 0xf4ffff, 3.83, 9.47 + .07 * ripple, offset - 3, .52, .32 + .06 * ripple, .46)
-    oval(pool, 0xf4ffff, 3.63 + .08 * ripple, 9.26, offset - 2.8, .28, .19, .23)
+    oval(pool, 0xf4ffff, 3.56 + .14 * ripple, 9.21 + .16 * ripple, offset - 2.8, .29, .29 + .13 * ripple, .25)
+    if (index % 2) oval(pool, 0xedffff, 3.31, 9.37 + ripple * .28, offset - 3.09, .11, .12, .12)
   }
+  // The two wet shoulders step down to the stream. Use the existing stone
+  // and foam batches, keeping the lip clear of the footpath and the bridge.
+  for (const side of [-1, 1]) {
+    for (let i = 0; i < 5; i++) {
+      const tilt = Math.sin(i * 2.6 + side)
+      const z = -3 + side * (side === 1 ? 1.92 + .1 * tilt : 2.58 + .29 * tilt)
+      const y = 1.04 + 1.94 * i + tilt * .29
+      rock(pool, i % 2 ? 0x70888a : 0x829792, 4.65, y, z, 1.27, 1.61, side === 1 ? .78 : 1.26).rotation.x = .24 * tilt
+      rock(pool, 0x87a350, 4.34, y + 1.12, z, .97, .33, .72).rotation.x = .19 * tilt
+    }
+    rock(pool, 0x849285, 4.87, 9.04, -3 + side * 1.88, .95, 1.46 + side * .32, 1.22)
+    rock(pool, 0x93b25d, 4.81, 10.24 + side * .29, -3 + side * 1.93, .86, .38, .94)
+  }
+  batch(falls)
   return falls
 }
 

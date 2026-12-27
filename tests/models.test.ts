@@ -1,7 +1,8 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import * as THREE from 'three'
 import { joint, libraries, model } from '../src/render/models'
-import { residentModels } from '../src/entities/npcs'
+import { islanders, residentModels, residentNames, residentSites } from '../src/entities/npcs'
+import { almanacNames, almanacNeighbors, outfitIds, outfits } from '../src/game/almanacAndRiddles'
 import { squirrelAvatar } from '../src/player/squirrelAvatar'
 import { PlayerPhysics } from '../src/player/playerPhysics'
 import { buildSkiff } from '../src/world/propBuilders'
@@ -10,8 +11,8 @@ import { batch, cluster } from '../src/world/model'
 import { createGLBPropsFactory, glbLibraries } from '../src/world/glbSceneUpgrade'
 
 describe('Blender GLB → 水粉着色器', () => {
-  it('八库保留顶点色，透明件和小道具不进阴影层', () => {
-    expect(libraries).toEqual(['hefeng', 'post_skiff', 'landmarks', 'neighbors', ...glbLibraries])
+  it('九库保留顶点色，透明件和小道具不进阴影层', () => {
+    expect(libraries).toEqual(['hefeng', 'post_skiff', 'landmarks', 'neighbors', ...glbLibraries, 'expansion'])
     const glass = new Set<string>()
     for (const library of libraries) {
       const scene = model(library, 'Scene')
@@ -36,6 +37,7 @@ describe('Blender GLB → 水粉着色器', () => {
           let asset = node as THREE.Object3D
           while (asset.parent && asset.parent !== scene) asset = asset.parent
           const caster = ['hefeng', 'post_skiff', 'neighbors'].includes(library) ||
+            almanacNames.some(name => almanacNeighbors[name].id === asset.name) ||
             ['Torii', 'Belfry', 'PostOffice', 'TownInn', 'FisheryHouse', 'WatermillHouse', 'OnsenRyokan', 'GlassWorkshop', 'Lighthouse', 'TaikoBridge', 'Waterwheel', 'FishingSkiff'].includes(asset.name)
           expect(node.layers.isEnabled(1), name).toBe(caster)
         }
@@ -43,7 +45,21 @@ describe('Blender GLB → 水粉着色器', () => {
       expect(meshes, library).toBeGreaterThan(0)
     }
     expect(glass).toEqual(new Set(['EdoChime_Glass', 'GlassWorkshop_Glass', 'Lighthouse_Glass',
-      'ShishiOdoshi_Glass', 'HinokiBath_Glass', 'SeaGlass_Glass']))
+      'ShishiOdoshi_Glass', 'HinokiBath_Glass', 'SeaGlass_Glass', 'DriftBottle_Glass']))
+  })
+
+  it('扩充库十八个根节点齐全，海萤、徽章与浮标的发光内嵌件独立保留', () => {
+    const roots = model('expansion', 'Scene').children.map(child => child.name)
+    expect(roots.sort()).toEqual([...almanacNames.map(name => almanacNeighbors[name].id),
+      'FoxMask', 'PinwheelPin', 'MapleFuroshiki', 'StarChimeCharm', 'CloudButterfly',
+      'HermitCrab', 'SeaFireflyCluster', 'DriftBottle', 'CampfirePot', 'RegattaBuoy'].sort())
+    for (const id of ['SeaFireflyCluster', 'StarChimeCharm', 'RegattaBuoy']) {
+      const glow = model('expansion', id + '_PigmentGlow') as THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>
+      expect(glow.material.uniforms.emissive.value.b).toBeCloseTo(.32)
+      expect(glow.material.uniforms.shadowMap).toBe(gouache(0xffffff, 'painted').uniforms.shadowMap)
+    }
+    const bottle = model('expansion', 'DriftBottle_Glass') as THREE.Mesh
+    expect(bottle.material).toMatchObject({ transparent: true, depthWrite: false, roughness: expect.closeTo(.14) })
   })
 
   it('建筑玻璃保留暖光，灯果内芯发光不影响普通水粉材质', () => {
@@ -87,6 +103,64 @@ describe('Blender GLB → 水粉着色器', () => {
     avatar.update(player, 1, true)
     expect(joint(avatar.root, 'LegR').rotation.x).toBeLessThan(-1)
     expect(joint(avatar.root, 'Torso').position.y).toBeLessThan(.55)
+  })
+
+  it('五件外观自由混搭，面具露出双眼，风车旋转时与帽檐隔开', () => {
+    const avatar = squirrelAvatar(new THREE.Scene()), player = new PlayerPhysics()
+    const pieces = outfitIds.map(id => joint(avatar.root, outfits[id].id))
+    expect(pieces.every(piece => !piece.visible)).toBe(true)
+    avatar.setOutfits(new Set(outfitIds))
+    expect(pieces.every(piece => piece.visible)).toBe(true)
+    expect(pieces.map(piece => piece.parent?.name)).toEqual(['Head', 'Head', 'Head', 'Torso', 'Torso'])
+    const head = joint(avatar.root, 'Head'), rotor = joint(avatar.root, 'PinRotor')
+    const inHead = (part: THREE.Object3D) => {
+      const mesh = part.children[0] as THREE.Mesh, pos = mesh.geometry.getAttribute('position')
+      const local = head.matrixWorld.clone().invert().multiply(mesh.matrixWorld)
+      const bounds = new THREE.Box3(), v = new THREE.Vector3()
+      for (let i = 0; i < pos.count; i++) bounds.expandByPoint(v.fromBufferAttribute(pos, i).applyMatrix4(local))
+      return bounds
+    }
+    const turns = new Set<number>()
+    for (let i = 0; i < 20; i++) {
+      avatar.update(player, i / 10)
+      avatar.root.updateMatrixWorld(true)
+      const mask = inHead(pieces[1])
+      expect(mask.min.x).toBeGreaterThan(.335)
+      expect(mask.max.y).toBeLessThan(inHead(avatar.hat).min.y)
+      expect(inHead(rotor).min.y).toBeGreaterThan(.56)
+      turns.add(rotor.rotation.z)
+    }
+    expect(turns.size).toBe(20)
+    avatar.setOutfits(new Set(['pinwheelPin', 'starCharm']))
+    expect(pieces.map(piece => piece.visible)).toEqual([false, false, true, false, true])
+  })
+
+  it('风吕敷随披风展开移到肩后，避开叶面、邮包和大尾巴', () => {
+    const avatar = squirrelAvatar(new THREE.Scene()), player = new PlayerPhysics()
+    avatar.setOutfits(new Set(outfitIds))
+    const bag = joint(avatar.root, 'MapleFuroshiki'), vertex = new THREE.Vector3()
+    // In bundle space the cloth has ellipsoidal radii .378 × .298 × .254 m,
+    // plus the embroidery. Check the full sweep of the tail and open cape.
+    const radii = new THREE.Vector3(.378, .298, .267)
+    let closest = Infinity
+    for (const mode of ['walk', 'air', 'glide'] as const) {
+      player.mode = mode
+      for (let i = 0; i < 32; i++) {
+        player.spin = mode === 'air' ? .42 * (i + 1) / 32 : 0
+        avatar.update(player, i * .38)
+        avatar.root.updateMatrixWorld(true)
+        for (const id of ['Cape', 'Tail', 'Satchel']) {
+          const mesh = joint(avatar.root, id + '_Pigment') as THREE.Mesh
+          const pos = mesh.geometry.getAttribute('position')
+          const local = bag.matrixWorld.clone().invert().multiply(mesh.matrixWorld)
+          for (let j = 0; j < pos.count; j++) {
+            vertex.fromBufferAttribute(pos, j).applyMatrix4(local).divide(radii)
+            closest = Math.min(closest, vertex.length())
+          }
+        }
+      }
+    }
+    expect(closest).toBeGreaterThan(1)
   })
 
   it('落座后全周期尾巴顶点避开靠背，起身还原枢轴', () => {
@@ -158,10 +232,14 @@ describe('Blender GLB → 水粉着色器', () => {
     expect(new THREE.Box3().setFromObject(skiff).max.y).toBeGreaterThan(5)
   })
 
-  it('七位邻里独立身体、头部、手臂。地标含清透玻璃、短册及活动钟', () => {
+  it('十五位邻里独立身体、头部、手臂。地标含清透玻璃、短册及活动钟', () => {
     const scene = new THREE.Scene()
     for (const id of Object.values(residentModels)) {
       const root = model('neighbors', id, scene)
+      for (const part of ['Head','Body','ArmL','ArmR']) expect(joint(root, id + part).children.length).toBeGreaterThan(0)
+    }
+    for (const name of almanacNames) {
+      const id = almanacNeighbors[name].id, root = model('expansion', id, scene)
       for (const part of ['Head','Body','ArmL','ArmR']) expect(joint(root, id + part).children.length).toBeGreaterThan(0)
     }
     for (const name of ['Torii','EdoChime','StoneLantern','Jizo','Belfry']) model('landmarks', name, scene)
@@ -177,6 +255,33 @@ describe('Blender GLB → 水粉着色器', () => {
       expect(node.material.vertexColors).toBe(true)
       expect(node.material.defines.CAMERA_OCCLUDER).toBeUndefined()
     })
+  })
+
+  it('十五位岛民共用注视与气泡，花音靠近时转头呼吸，远离后隐藏', () => {
+    const bubbles: { textContent: string; hidden: boolean }[] = []
+    vi.stubGlobal('document', { createElement: () => ({ style: {} }), getElementById: () => ({ append: (item: typeof bubbles[number]) => bubbles.push(item) }) })
+    try {
+      const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(52, 16 / 9, .1, 100)
+      const update = islanders(scene), site = residentSites.花音
+      expect(residentNames).toHaveLength(15)
+      expect(scene.children).toHaveLength(15)
+      expect(bubbles).toHaveLength(15)
+      const player = new PlayerPhysics({ ...site, x: site.x + 2 })
+      camera.position.set(site.x, site.y + 2, site.z + 6)
+      camera.lookAt(site.x, site.y + 1, site.z)
+      update(player, .1, camera, site, false)
+      const bubble = bubbles.find(item => item.textContent?.startsWith('花音'))
+      expect(bubble?.hidden).toBe(false)
+      const head = joint(scene, 'HanaHead'), before = head.position.y
+      expect(head.rotation.y).toBeGreaterThan(.1)
+      update(player, .6, camera, site, false)
+      expect(head.position.y).not.toBe(before)
+      update(player, 1, camera, residentSites.黑泽, false)
+      expect(bubble?.hidden).toBe(true)
+      expect(joint(scene, 'Hana').visible).toBe(false)
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('P1-11 树冠经分批后仍有独立片元裁切宏，不污染同色非植被', () => {

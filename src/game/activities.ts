@@ -145,4 +145,4 @@ export class Flight {
   }
 }
 
-export type Minigame = Rally | Flight
+export type Minigame = Rally | Flight | import('./seaAndSkyTrials').SeaAndSkyTrial

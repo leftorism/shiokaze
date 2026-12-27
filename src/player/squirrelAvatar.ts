@@ -1,9 +1,38 @@
 import * as THREE from 'three'
-import { group, oval } from '../world/model'
+import { beam, group, oval } from '../world/model'
 import { joint, model } from '../render/models'
 import { seaBreeze } from '../world/breeze'
 import { clamp } from '../world/islandTerrain'
+import { outfitIds, outfits, type Outfit } from '../game/almanacAndRiddles'
 import type { PlayerPhysics } from './playerPhysics'
+
+function summerWear(head: THREE.Object3D, torso: THREE.Object3D, hat: THREE.Object3D) {
+  const foxMask = model('expansion', outfits.foxMask.id, head)
+  foxMask.position.set(.548, .163, .25)
+  foxMask.rotation.set(0, 1.06, -.27, 'YXZ')
+  foxMask.scale.setScalar(.76)
+  const pinwheelPin = model('expansion', outfits.pinwheelPin.id, head)
+  pinwheelPin.rotation.set(0, -.55, .49, 'YXZ')
+  const rotor = joint(pinwheelPin, 'PinRotor')
+  const furoshiki = model('expansion', outfits.furoshiki.id, torso)
+  // Tie the bundle above the satchel on the shoulder opposite the curled tail.
+  furoshiki.position.set(.245, .255, -.524)
+  furoshiki.rotation.set(-.61, -.22, -.135, 'YXZ')
+  furoshiki.scale.setScalar(.57)
+  beam(furoshiki, 0xb62431, [0, 0, 0], [.06, -.42, .54], .088)
+  const starCharm = model('expansion', outfits.starCharm.id, torso)
+  starCharm.position.set(-.131, .026, .435)
+  starCharm.rotation.set(-.34, -.22, 0)
+  starCharm.scale.setScalar(.73)
+  const wear = { hat, foxMask, pinwheelPin, furoshiki, starCharm }
+  function setOutfits(worn: ReadonlySet<Outfit>) {
+    for (const id of outfitIds) wear[id].visible = worn.has(id)
+    if (hat.visible) pinwheelPin.position.set(-.56, .596, .305)
+    else pinwheelPin.position.set(-.535, .488, .145)
+  }
+  setOutfits(new Set())
+  return { setOutfits, rotor, furoshiki }
+}
 
 export function squirrelAvatar(scene: THREE.Scene) {
   const root = group(scene), rig = model('hefeng', 'Hefeng', root)
@@ -14,14 +43,18 @@ export function squirrelAvatar(scene: THREE.Scene) {
   const limbs = ['L', 'R'].map((suffix, index) => ({
     side: index ? 1 : -1, arm: joint(rig, 'Arm' + suffix), leg: joint(rig, 'Leg' + suffix), ear: joint(rig, 'Ear' + suffix),
   }))
-  hat.visible = false
+  const { setOutfits, rotor, furoshiki } = summerWear(head, torso, hat)
+  let previousTime = 0, motion = 0
   const shadow = new THREE.Mesh(new THREE.CircleGeometry(1, 40), new THREE.MeshBasicMaterial({ color: 0x163d52, transparent: true, opacity: .48, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 }))
   shadow.rotation.x = -Math.PI / 2
   scene.add(shadow)
   const specks = Array.from({ length: 12 }, () => oval(scene, 0xfff2cf, 0, 0, 0, .052, .052, .052))
-  return { root, hat, update(player: PlayerPhysics, seconds: number, seated = false) {
+  return { root, hat, setOutfits, update(player: PlayerPhysics, seconds: number, seated = false) {
     const wind = seaBreeze(seconds)
     const speed = Math.hypot(player.vx, player.vz), glide = player.mode === 'glide', climb = player.mode === 'climb'
+    motion = (motion + speed * clamp(seconds - previousTime, 0, .1)) % (2 * Math.PI)
+    previousTime = seconds
+    rotor.rotation.z = -wind.travel * 8 - motion
     const stride = climb ? .8 : player.mode === 'walk' ? Math.min(1, speed * .18) : 0
     const swing = Math.sin(seconds * (speed > 6 ? 16 : 12)) * stride
     root.position.set(player.x, player.y + (player.mode === 'swim' ? -.53 : 0), player.z)
@@ -38,6 +71,11 @@ export function squirrelAvatar(scene: THREE.Scene) {
     tail.rotation.x = seated ? .15 : glide ? -2.16 : -.23 - stride * .43
     cape.scale.set(glide ? 1 : .32, glide ? 1 : .54, glide ? 1 : .46)
     cape.rotation.set(glide ? -.72 + wind.z * .22 : -1.15 + wind.gust * .23, wind.x * .13, wind.z * .11)
+    // The open leaf pulls the shoulder tie taut and spreads below the bundle.
+    if (furoshiki.visible) {
+      furoshiki.position.z = glide ? -.615 : -.524
+      cape.rotation.x -= glide ? .31 : .05
+    }
     flute.visible = player.song > .78
     for (const { arm, leg, side, ear } of limbs) {
       ear.rotation.z = side * .048 * Math.sin(seconds * 3.8 + side)

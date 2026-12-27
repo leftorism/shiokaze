@@ -110,6 +110,13 @@ export class DaylightController {
     }])) as DaylightUniforms
   }
 
+  reset(mood: DaylightMood = 'day', auto = false) {
+    this.weights.copy(stops[mood])
+    this.begin(mood, 0)
+    this.mode = auto ? 'auto' : 'fixed'
+    sample(this.weights, this.state)
+  }
+
   get auto() { return this.mode === 'auto' }
 
   /** Selected menu item, or the dominant mood during the natural cycle. */
@@ -158,6 +165,9 @@ export class DaylightController {
   }
 }
 
+// Materials are cached across the scene, so keep their live uniform references stable.
+export const daylight = new DaylightController()
+
 // Optional fragment chunks. Insert after noiseGLSL in the respective materials.
 // Feed the existing time uniform in seconds. Twinkling stays local to each star
 // so the global night envelope and the light in the village remain steady.
@@ -183,6 +193,9 @@ export const daylightSkyGLSL = `
       color+=vec3(.82,.925,1.)*star*starAlpha*smoothstep(.04,.3,high);
     }
     float d=length(ray-sunDirection);
+    float dusk=smoothstep(.39,.66,sunTint.r);
+    color+=vec3(.42,.39,.18)*dusk*exp(-17.*d);
+    color=mix(color,vec3(1.,.95,.63),dusk*(1.-smoothstep(.048,.052,d)));
     color+=vec3(.25,.46,.7)*moonGlow*exp(-12.*d);
     return mix(color,vec3(.94,.99,1.),moonGlow*(1.-smoothstep(.043,.047,d)));
   }`

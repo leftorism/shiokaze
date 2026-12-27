@@ -1,4 +1,5 @@
 import * as THREE from 'three'
+import { daylight, daylightSeaGLSL, daylightSkyGLSL } from './daylightMoods'
 import { noiseGLSL, time } from '../render/pixelRenderer'
 import { CLOUD_LINE, islandIds, islands, shore } from './islandTerrain'
 import type { BoatController } from '../player/boatController'
@@ -37,19 +38,13 @@ function bathymetry() {
 
 export function atmosphere(scene: THREE.Scene) {
   const sky = new THREE.Mesh(new THREE.SphereGeometry(660, 40, 24), new THREE.ShaderMaterial({
-    side: THREE.BackSide, depthWrite: false, vertexShader,
+    side: THREE.BackSide, depthWrite: false, vertexShader, uniforms: { ...daylight.uniforms, time },
     fragmentShader: `varying vec3 world;
+      uniform float time;
       ${noiseGLSL}
+      ${daylightSkyGLSL}
       void main(){
-        vec3 ray=normalize(world-cameraPosition);
-        float high=max(ray.y,0.);
-        vec3 color=mix(vec3(.67,.922,.99),vec3(.064,.494,.90),smoothstep(-.08,.36,high));
-        color=mix(color,vec3(.04,.25,.72),smoothstep(.28,.84,high));
-        vec2 uv=ray.xz/max(.03,high);
-        float streak=wash(uv*vec2(1.4,7.))*.7+wash(uv*vec2(2.5,12.))*.3;
-        color+=.16*smoothstep(.55,.87,streak)*smoothstep(.05,.35,high);
-        color+=vec3(.36,.23,.10)*pow(max(dot(ray,normalize(vec3(.55,.83,.36))),0.),12.);
-        gl_FragColor=vec4(color,1.);
+        gl_FragColor=vec4(daylightSky(normalize(world-cameraPosition),time),1.);
       }`,
   }))
   sky.renderOrder = -5
@@ -59,7 +54,7 @@ export function atmosphere(scene: THREE.Scene) {
   const vessel = { value: new THREE.Vector4() }
   const gate = { value: new THREE.Vector2(seaGate.x, seaGate.z) }
   const sea = new THREE.Mesh(new THREE.PlaneGeometry(1550, 1550), new THREE.ShaderMaterial({
-    uniforms: { time, trail: { value: trail }, motion, vessel, gate, coast: { value: bathymetry() } }, vertexShader,
+    uniforms: { ...daylight.uniforms, time, trail: { value: trail }, motion, vessel, gate, coast: { value: bathymetry() } }, vertexShader,
     fragmentShader: `
       varying vec3 world;
       uniform float time, motion;
@@ -67,17 +62,16 @@ export function atmosphere(scene: THREE.Scene) {
       uniform vec2 trail[19];
       uniform vec4 vessel;
       uniform vec2 gate;
+      ${daylightSeaGLSL}
       ${noiseGLSL}
       void main(){
         vec2 point=world.xz;
-        float dist=length(world-cameraPosition);
         float depth=texture2D(coast,point/512.+.5).r*31.875-2.;
         float large=wash(point*.115+vec2(.04*time,0.));
         float wave=wash(point*vec2(.74,2.25)+vec2(time*.32,-.52*time));
         float ripple=wash(point*vec2(1.8,6.)+vec2(-time*.72,.24*time));
         float shoal=depth+large*4.-1.5;
-        vec3 color=mix(vec3(.25,.93,.72),vec3(.018,.68,.62),smoothstep(0.,8.,shoal));
-        color=mix(color,vec3(.012,.32,.66),smoothstep(5.,28.,shoal));
+        vec3 color=daylightSeaBase(shoal);
         color+=vec3(.016,.074,.065)*(large+wave-.84);
         float crest=depth+.4*wave+.42*large+.18*sin(time*1.8+point.x*1.2);
         float foam=1.-smoothstep(.7,1.05,crest);
@@ -108,10 +102,8 @@ export function atmosphere(scene: THREE.Scene) {
             foam=max(foam,(crestLine+churn)*strength);
           }
         }
-        float glitter=smoothstep(.77,.91,wave*.55+ripple*.45);
         float flash=smoothstep(.73,.82,wash(point*vec2(.58,5.)+time*.22))*smoothstep(.49,.74,large);
-        color=mix(color,vec3(.94,1.,.96),clamp(foam+(.8*glitter+.82*flash)*(1.-smoothstep(55.,165.,dist)),0.,1.));
-        color=mix(color,vec3(.57,.86,.96),smoothstep(62.,470.,length(world.xz-cameraPosition.xz)));
+        color=daylightSeaSurface(color,world-cameraPosition,foam,wave,ripple,flash);
         gl_FragColor=vec4(color,1.);
       }`,
   }))
@@ -119,16 +111,17 @@ export function atmosphere(scene: THREE.Scene) {
   scene.add(sea)
   const cloudCover = { value: 0 }
   const veil = new THREE.Mesh(new THREE.PlaneGeometry(780, 780), new THREE.ShaderMaterial({
-    side: THREE.DoubleSide, transparent: true, depthWrite: false, uniforms: { time, cloudCover }, vertexShader,
+    side: THREE.DoubleSide, transparent: true, depthWrite: false, uniforms: { ...daylight.uniforms, time, cloudCover }, vertexShader,
     fragmentShader: `varying vec3 world;
       uniform float time,cloudCover;
+      uniform vec3 cloudShadow,cloudHighlight;
       ${noiseGLSL}
       void main(){
         vec2 point=world.xz+vec2(time*.54,32.);
         float body=wash(point*.047)*.64+wash(point*.13)*.27+wash(point*.43)*.09;
         float radius=length(world.xz+vec2(0.,32.));
         float density=smoothstep(.27,.63,body)*smoothstep(24.,52.,radius)*(1.-smoothstep(77.,144.,radius));
-        gl_FragColor=vec4(mix(vec3(.68,.85,.96),vec3(1.,1.,.98),body),density*cloudCover);
+        gl_FragColor=vec4(mix(cloudShadow,cloudHighlight,.28+.72*body),density*cloudCover);
       }`,
   }))
   veil.rotation.x = -Math.PI / 2

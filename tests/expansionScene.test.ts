@@ -8,6 +8,7 @@ import { clearForExpansion } from '../src/world/expansionScene'
 import { arch, ground, trialSigns, walkingSurface } from '../src/world/islandLayout'
 import { distance, terrainHeight } from '../src/world/islandTerrain'
 import type { Position } from '../src/world/islandTerrain'
+import { daylight } from '../src/world/daylightMoods'
 import { buildWorld } from '../src/world/worldBuilder'
 
 describe('第二轮实景与观察手记', () => {
@@ -17,6 +18,24 @@ describe('第二轮实景与观察手记', () => {
   const step = (journey: Expedition, seconds: number, focus: Position = journey.player) =>
     world.update(journey.player, seconds, camera, focus, journey)
   beforeAll(() => { world = buildWorld() })
+
+  it('静态灯光合批且零投影，灯塔光束只在黄昏后旋转亮起', () => {
+    const journey = new Expedition(new PlayerPhysics())
+    const glow = joint(world.scene, 'IslandWindowLights') as THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>
+    const beam = joint(world.scene, 'LighthouseBeam')
+    step(journey, 0)
+    expect(glow.visible || beam.visible).toBe(false)
+    expect([glow.layers.mask, beam.layers.mask]).toEqual([1, 1])
+    try {
+      daylight.reset('night')
+      step(journey, 1)
+      expect(glow.visible && beam.visible).toBe(true)
+      expect(Array.from(glow.material.uniforms.levels.value).slice(0, 5)).toEqual([1, 1, 1, 1, 1])
+      const yaw = beam.rotation.y
+      step(journey, 2)
+      expect(beam.rotation.y).not.toBe(yaw)
+    } finally { daylight.reset() }
+  })
 
   it('同一份观察列表始终跟随 43 个动物与发光群的世界坐标', () => {
     const journey = new Expedition(new PlayerPhysics())
@@ -121,6 +140,8 @@ describe('第二轮实景与观察手记', () => {
     step(arrival, 0)
     expect(pot.visible).toBe(true)
     expect(distance(pot.position, almanacNeighbors.黑泽)).toBeLessThan(3)
+    // Leave room for the tripod outside the western foot of the stone arch.
+    expect(Math.hypot((pot.position.x + 3.25) / 1.24, (pot.position.z + 119) / 2.5)).toBeGreaterThan(1.3)
     expect(pot.position.y).toBe(ground(pot.position.x, pot.position.z))
     expect(steam).toBeInstanceOf(THREE.InstancedMesh)
     const puffs = steam.instanceMatrix.array.slice()

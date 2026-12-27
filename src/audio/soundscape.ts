@@ -14,7 +14,7 @@ export function attenuation(listener: Position, source: Position, range: number)
 
 type Zone = 'harbor' | 'garden' | 'summit'
 type MusicScene = Pick<MusicContextState, 'island' | 'area' | 'minigame' | 'resting'>
-type Cue = 'flute' | 'spin' | 'pinecone' | 'glass' | 'rally' | 'ring' | 'fruit' | 'paper'
+type Cue = 'flute' | 'spin' | 'pinecone' | 'glass' | 'rally' | 'ring' | 'fruit' | 'paper' | 'stamp'
 const musicLevel = .72
 type Stop = (until?: number) => void
 const scale = [0, 2, 4, 7, 9]
@@ -26,6 +26,14 @@ export class Soundscape {
   private context?: AudioContext
   private backgrounded = false
   private master!: GainNode
+  private effects?: GainNode
+  get sfxBus() {
+    if (!this.effects && this.context) {
+      this.effects = this.context.createGain()
+      this.effects.connect(this.master)
+    }
+    return this.effects
+  }
   private music!: GainNode
   private ambientBus!: GainNode
   private ambientPaused = false
@@ -256,6 +264,17 @@ export class Soundscape {
       this.tone(tone * 2, index * .109, .085, .034)
     }
   }
+  firework(listener: Position, source: Position) {
+    const bus = this.sfxBus
+    if (!bus || this.backgrounded) return
+    const range = Math.hypot(listener.x - source.x, listener.y - source.y, listener.z - source.z)
+    const delay = range / 343, power = .155 / (1 + (range / 170) ** 2)
+    // Stagger the low thump and quieter, longer reflections from the surrounding cliffs.
+    for (const [lag, frequency, gain, tail] of [[0, 63, 1, .82], [.086, 84, .46, 1.05],
+      [.24, 58, .35, 1.28], [.39, 71, .19, 1.5], [.57, 52, .09, 1.75]]) {
+      this.tone(frequency, delay + lag, tail, power * gain, 'sine', 1.76, bus)
+    }
+  }
   cue(cue: Cue) {
     if (!this.context || this.backgrounded) return
     switch (cue) {
@@ -267,6 +286,10 @@ export class Soundscape {
       case 'spin':
         this.breath(1900, 'bandpass', .33, .226)
         this.tone(612, 0, .31, .085, 'sine', .44)
+        break
+      case 'stamp':
+        this.breath(940, 'bandpass', .085, .22)
+        this.tone(168, .012, .14, .12, 'sine', 1.55, this.sfxBus)
         break
       case 'paper': this.breath(2700, 'bandpass', .24, .175); break
       case 'flute': {

@@ -11,10 +11,10 @@ export function fireworksEnabled(phase: string, fullResonance = false) {
 const program = [
   { kind: 'chrysanthemum', x: -56, y: 128, z: 123, outer: 0xff7669, inner: 0xffed94 },
   { kind: 'willow', x: 66, y: 144, z: 139, outer: 0xffbc58, inner: 0xfff7c0 },
-  { kind: 'peony', x: 9, y: 110, z: 116, outer: 0xbe94ff, inner: 0x68ffda },
-  { kind: 'chrysanthemum', x: -93, y: 137, z: 164, outer: 0x75daff, inner: 0xfff6db },
-  { kind: 'peony', x: 88, y: 98, z: 110, outer: 0xff87ad, inner: 0xffdb67 },
-  { kind: 'willow', x: -34, y: 142, z: 183, outer: 0xff9254, inner: 0xfff0a6 },
+  { kind: 'peony', x: 9, y: 93, z: 217, outer: 0xbe94ff, inner: 0x68ffda },
+  { kind: 'chrysanthemum', x: -93, y: 97, z: 209, outer: 0x75daff, inner: 0xfff6db },
+  { kind: 'peony', x: 88, y: 90, z: 208, outer: 0xff87ad, inner: 0xffdb67 },
+  { kind: 'willow', x: -34, y: 122, z: 223, outer: 0xff9254, inner: 0xfff0a6 },
 ] as const
 export type FireworkBurst = typeof program[number]
 export type BurstListener = (burst: FireworkBurst) => void
@@ -568,11 +568,12 @@ export function createEmaRacks(scene: THREE.Scene, progress = createFestivalProg
   function open(id: EmaRackId) {
     const site = EMA_RACKS.find(r => r.id === id)
     if (!site || disposed || dialog || typeof document === 'undefined') return false
+    const rack = site
     const plaques = EMA_PLAQUES.filter(p => p.rack === id)
     const page = document.createElement('dialog')
     dialog = page
     page.setAttribute('aria-label', site.name + '绘马架')
-    page.style.cssText = 'width:min(27rem,84vw);max-height:85dvh;padding:clamp(14px,4vw,30px);border:0;border-radius:16px;background:#fff6df;color:#513826;font:17px/1.8 KaiTi,STKaiti,serif;box-shadow:0 20px 80px #15283655'
+    page.style.cssText = 'width:min(31rem,88vw);max-height:85dvh;padding:clamp(14px,4vw,30px);border:0;border-radius:16px;background:#fff6df;color:#513826;font:19px/1.8 KaiTi,STKaiti,serif;box-shadow:0 20px 80px #15283655'
     const button = (action: string, text: string) => `<button type="button" data-action="${action}" style="font:inherit;color:#863723;background:#ffeac8;border:1px solid #c5885266;border-radius:10px;padding:.24em .7em;margin:3px">${text}</button>`
     let index = Math.max(0, plaques.findIndex(p => !progress.read.has(p.id)))
     function paint() {
@@ -580,12 +581,12 @@ export function createEmaRacks(scene: THREE.Scene, progress = createFestivalProg
       progress.readPlaque(p.id)
       const own = EMA_WISHES.find(w => w.id === progress.wish?.wish)
       const location = EMA_RACKS.find(r => r.id === progress.wish?.rack)
-      page.innerHTML = `<div style="display:flex;align-items:center;justify-content:space-between"><small>${site.name}　·　絵馬掛け</small>${button('close', '合上 ×')}</div>
+      page.innerHTML = `<div style="display:flex;align-items:center;justify-content:space-between"><small>${rack.name}　·　絵馬掛け</small>${button('close', '合上 ×')}</div>
         <section aria-live="polite" style="background:repeating-linear-gradient(3deg,#ffe0af,#ffdda6 9px,#ffe0af 12px);padding:1em 1.3em;border-radius:30% 30% 6px 6px / 13% 13% 6px 6px">
         <div style="text-align:center;color:#a33922">◉　${p.author}　·　${index + 1} / ${plaques.length}</div>
         <p style="margin:.5em 0;font-size:1.14em">${p.text}</p><small>${p.detail}</small></section>
         <div style="display:flex;align-items:center;justify-content:space-between">${button('prev', '← 上一枚')}<small>已读 ${progress.read.size} / 12</small>${button('next', '下一枚 →')}</div>
-        ${own ? `<p style="color:#a42f24">禾风　印 · ${location?.name}<br>${own.text}</p>` :
+        ${own ? `<p style="color:#a42f24"><span class="wish-seal">禾風</span>　· ${location?.name}<br>${own.text}</p>` :
           `<details><summary style="cursor:pointer">系上禾风的绘马 · 两岛共选一句</summary>${EMA_WISHES.map(w => button(w.id, w.text)).join('')}</details>`}
         ${progress.saved ? '' : '<small role="status">浏览器无法存档，心愿暂留在本次旅途。</small>'}`
     }
@@ -699,11 +700,11 @@ export function createPhotoPoser(rig: PhotoRig) {
         head?.rotateZ(.12)
         break
       case '吹奏苇笛':
-        leftWing.rotateX(-1.35)
-        rightWing.rotateX(-1.35)
-        leftWing.rotateY(-.55)
-        rightWing.rotateY(.55)
-        head?.rotateX(.17)
+        // Align the mouthpiece with the muzzle, even when the idle animation turned the head.
+        if (head) head.rotation.set(.055, 0, 0)
+        if (flute) { flute.position.x -= .09; flute.position.y -= .035 }
+        leftWing.rotation.set(-1.74, 0, .54)
+        rightWing.rotation.set(-1.74, 0, .07)
         break
       case '乖巧端坐':
         body.position.y -= .28
@@ -789,6 +790,8 @@ export type PhotoRenderer = Pick<THREE.WebGLRenderer, 'domElement' | 'render' | 
 }
 export interface PhotoCapture {
   renderer: PhotoRenderer
+  /** Draw a complete host frame at its native buffer size, including post-processing. */
+  renderFrame?: () => void
   scene: THREE.Scene
   camera: THREE.PerspectiveCamera
   frame: PhotoFrame
@@ -803,22 +806,25 @@ export function capturePostcard(options: PhotoCapture): string | null {
   try { return renderPostcard(options) } catch { return null }
 }
 
-function renderPostcard({ renderer, scene, camera, frame, makeCanvas, longEdge = 2560 }: PhotoCapture) {
+function renderPostcard({ renderer, renderFrame, scene, camera, frame, makeCanvas, longEdge = 2560 }: PhotoCapture) {
   let resized = false, ratio = 1
   const size = new THREE.Vector2()
   try {
     const gl = renderer.getContext?.()
     if (gl?.isContextLost()) return null
-    renderer.getSize(size)
-    ratio = renderer.getPixelRatio()
-    if (![size.x, size.y, ratio, longEdge].every(n => Number.isFinite(n) && n > 0)) return null
-    const edge = Math.max(size.x, size.y)
-    const scale = Math.min(4096, Math.max(longEdge, edge * ratio)) / edge
-    if (Math.abs(scale - ratio) > .00001) {
-      resized = true
-      renderer.setDrawingBufferSize(size.x, size.y, scale)
+    if (renderFrame) renderFrame()
+    else {
+      renderer.getSize(size)
+      ratio = renderer.getPixelRatio()
+      if (![size.x, size.y, ratio, longEdge].every(n => Number.isFinite(n) && n > 0)) return null
+      const edge = Math.max(size.x, size.y)
+      const scale = Math.min(4096, Math.max(longEdge, edge * ratio)) / edge
+      if (Math.abs(scale - ratio) > .00001) {
+        resized = true
+        renderer.setDrawingBufferSize(size.x, size.y, scale)
+      }
+      renderer.render(scene, camera)
     }
-    renderer.render(scene, camera)
     const source = renderer.domElement
     if (gl?.isContextLost() || !source.width || !source.height) return null
     const output = makeCanvas ? makeCanvas() : document.createElement('canvas')
@@ -1106,6 +1112,7 @@ export function createFestivalExtras(options: FestivalOptions) {
     photo.close()
     ema.close()
     progress.reset()
+    Object.assign(photo.state, initialPhotoState())
     seconds = 0
     ema.update(0)
     fireworks.update(0, 'day')

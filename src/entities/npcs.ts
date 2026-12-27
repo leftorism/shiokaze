@@ -6,7 +6,7 @@ import type { Neighbor } from '../game/expedition'
 import { almanacNames, almanacNeighbors, type AlmanacNeighbor } from '../game/almanacAndRiddles'
 import type { Rally } from '../game/activities'
 import type { PlayerPhysics } from '../player/playerPhysics'
-import { distance } from '../world/islandTerrain'
+import { clamp, distance } from '../world/islandTerrain'
 
 export const residentModels: Record<Neighbor, string> = {
   松伯: 'Songbo', 小浪: 'Xiaolang', 茶婶: 'Chashen', 阿澈: 'Ache', 墨墨: 'Momo', 云婆婆: 'Yun', 璃音: 'Liyin',
@@ -51,8 +51,8 @@ function islander(scene: THREE.Scene, name: Resident, library: 'neighbors' | 'ex
     bubble.hidden = false
     const text = playing ? rally.cheer : `${name}  ···`
     if (bubble.textContent !== text) bubble.textContent = text
-    bubble.style.left = `${(projection.x + 1) * 50}%`
-    bubble.style.top = `${(1 - projection.y) * 50}%`
+    bubble.style.left = `${clamp((projection.x + 1) * 50, 5.5, 94.5)}%`
+    bubble.style.top = `${clamp((1 - projection.y) * 50, 6, 93)}%`
   }
 }
 

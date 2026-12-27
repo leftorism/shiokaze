@@ -1,4 +1,5 @@
 import * as THREE from 'three'
+import { daylight } from '../world/daylightMoods'
 
 export const styles = [
   { name: '吉卜力水粉原画', scale: 1 }, { name: '绘本微像素', scale: 2 }, { name: '复古脆像素', scale: 3.5 },
@@ -39,10 +40,10 @@ export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud
     vertexColors: kind === 'land' || kind === 'painted',
     side: kind === 'painted' ? THREE.DoubleSide : THREE.FrontSide,
     defines: occluder ? { CAMERA_OCCLUDER: 1 } : {},
-    uniforms: { time, mist, breeze, shadowMap, lightSpace, subject, sun: { value: sun }, tint: { value: new THREE.Color(tint) },
+    uniforms: { ...daylight.uniforms, time, mist, breeze, shadowMap, lightSpace, subject, sun: { value: sun }, tint: { value: new THREE.Color(tint) },
       sway: { value: kind === 'leaves' ? 1 : 0 }, cloud: { value: kind === 'cloud' ? 1 : 0 } },
     vertexShader: `
-      uniform float time, sway;
+      uniform float time, sway, cloud, glitterStrength, moonGlow;
       uniform vec2 breeze;
       uniform vec3 tint;
       varying vec3 world, pigment, norm;
@@ -61,6 +62,8 @@ export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud
           pigment*=color.rgb;
         #endif
         world=(modelMatrix*local).xyz;
+        // A low offshore cloud bank leaves the sunset, stars and fireworks above the horizon.
+        if(cloud>.5) world.y*=1.-.48*glitterStrength-.14*moonGlow;
         world.xz+=sway*.24*breeze*sin(world.y*.58+time*1.7+world.x*.28+world.z*.21);
         norm=normalize(vec3(vec4(normalMatrix*normalObject,0.)*viewMatrix));
         gl_Position=projectionMatrix*viewMatrix*vec4(world,1.);
@@ -68,8 +71,9 @@ export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud
     fragmentShader: `
       uniform mat4 lightSpace;
       uniform sampler2D shadowMap;
-      uniform vec3 sun, subject;
-      uniform float mist, cloud;
+      uniform vec3 sun, subject, warmTint, coolShadowTint, shadowLift, warmLift;
+      uniform vec3 rimTint, hazeColor, cloudShadow, cloudHighlight;
+      uniform float mist, cloud, moonGlow;
       varying vec3 world, pigment, norm;
       ${noiseGLSL}
       #ifdef CAMERA_OCCLUDER
@@ -95,8 +99,8 @@ export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud
         float dist=length(cameraPosition-world);
         float lambert=dot(normal,sun);
         if(cloud>.5){
-          vec3 milk=mix(vec3(.53,.78,.98),vec3(.995,.996,.96),smoothstep(-.64,.22,lambert+normal.y*.5));
-          gl_FragColor=vec4(milk,1.);return;
+          vec3 milk=mix(cloudShadow,cloudHighlight,smoothstep(-.64,.22,lambert+normal.y*.5));
+          gl_FragColor=vec4(milk*(1.-.52*moonGlow),1.);return;
         }
         #ifdef CAMERA_OCCLUDER
           if(dist<3.4) discard;
@@ -115,10 +119,11 @@ export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud
         float paint=wash(brush*1.4)*.055+wash(brush*.33)*.09-.065;
         float light=lambert+paint;
         float bands=(.22*smoothstep(-.32,-.17,light)+.52*smoothstep(.02,.14,light)+.26*smoothstep(.51,.68,light))*sunlight(normal);
-        vec3 cool=pigment*vec3(.36,.60,.79)+vec3(.025,.073,.132)*(.72+normal.y*.23);
-        vec3 warm=pigment*vec3(1.11,1.035,.895)+vec3(.035,.024,.009);
+        vec3 cool=pigment*coolShadowTint+shadowLift*(.72+normal.y*.23);
+        vec3 warm=pigment*warmTint+warmLift;
         vec3 color=mix(cool,warm,bands)*(1.+paint);
-        color+=pow(1.-clamp(dot(normal,view),0.,1.),3.)*max(0.,lambert)*vec3(.32,.29,.16);
+        color+=pow(1.-clamp(dot(normal,view),0.,1.),3.)*max(0.,lambert)*rimTint;
+        color*=mix(vec3(1.),vec3(.47,.54,.71),moonGlow);
         float peak=max(color.r,max(color.g,color.b));
         if(peak>.76 && dist<58.){
           float shoulder=.76+.22*(1.-exp(-4.55*(peak-.76)));
@@ -126,7 +131,7 @@ export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud
         }
         float haze=1.-exp(-max(0.,dist-14.)*(.00265+mist*.013));
         haze*=1.-.65*smoothstep(68.,240.,cameraPosition.y);
-        color=mix(color,mix(vec3(.49,.81,.92),vec3(.85,.93,.95),mist),haze);
+        color=mix(color,mix(hazeColor,cloudHighlight,mist*.74),haze);
         gl_FragColor=vec4(color,1.);
       }`,
   })
@@ -154,6 +159,7 @@ export class PixelRenderer {
   private depth = new THREE.MeshDepthMaterial({ side: THREE.DoubleSide })
   private light = new ShadowCamera()
   private center = new THREE.Vector3(0, -999, 0)
+  private shadowSun = new THREE.Vector3()
   private lastShadow = -Infinity
   private screen = new THREE.Scene()
   private lens = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1)
@@ -229,7 +235,9 @@ export class PixelRenderer {
     this.shadowCalls = this.shadowTriangles = 0
     subject.value.copy(focus)
     subject.value.y -= 1.13
-    if (this.center.distanceTo(focus) > .48 || time.value - this.lastShadow >= .16) {
+    sun.copy(daylight.state.sunDirection)
+    if (this.shadowSun.distanceToSquared(sun) > .0001 || this.center.distanceTo(focus) > .48 || time.value - this.lastShadow >= .16) {
+      this.shadowSun.copy(sun)
       this.lastShadow = time.value
       this.center.copy(focus)
       this.light.frame(focus)

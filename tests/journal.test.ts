@@ -53,7 +53,7 @@ describe('风语邮差手账', () => {
 
   it('未遇白兔只显示拜访提示，未获的诗笺不透露诗句和藏品', () => {
     const book = open(journey)
-    expect(book.tabs.size).toBe(6)
+    expect(book.tabs.size).toBe(8)
     expect(book.page('almanac')).toContain('白兔')
     expect(book.page('riddles').match(/未拆的诗笺/g)).toHaveLength(4)
     for (const entry of treasureRiddles) {
@@ -119,11 +119,18 @@ describe('风语邮差手账', () => {
     for (const name of ['花音', '栗丸', '波波', '五郎']) expect(letters).toContain(name)
   })
 
+  it('鱼拓与巡礼位于诗笺和风闻之间，展出十景与二十四枚印位', () => {
+    const book = open(journey)
+    expect([...book.tabs.keys()]).toEqual(['bag', 'album', 'almanac', 'riddles', 'gyotaku', 'stamps', 'rumors', 'letters'])
+    expect(book.page('gyotaku').match(/景 · 待拓/g)).toHaveLength(10)
+    expect(book.page('stamps').match(/data-stamp=/g)).toHaveLength(24)
+  })
+
   it('共鸣贺卡仅在结局解锁，新增两页后仍能从合奏直接打开', () => {
     expect(open(journey, true).tabs.has('keepsake')).toBe(false)
     journey.fullResonance = true
     const book = open(journey, true)
-    expect(book.tabs.size).toBe(7)
+    expect(book.tabs.size).toBe(9)
     expect(book.read()).toContain('听澜祭 · 旅途纪念')
   })
 })

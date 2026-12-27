@@ -121,7 +121,13 @@ export const terraces = {
   shrine: [136, 110, 30, 6, 5], glass: [147, 90, 3, 4, 3],
 } as const
 
-const pads = Object.values(terraces)
+// Give the court a little more flat sand on the east. Moving the camera alone
+// cannot clear the shadow cast by the bank over the near service line.
+const pads = Object.values(terraces).map(pad => {
+  if (pad !== terraces.court) return pad
+  const [x, z, y, halfX, halfZ] = pad
+  return [x + 1.75, z, y, halfX + 1.75, halfZ] as const
+})
 export const teaField = { center: 65.25, north: 1, rows: 5, spacing: 2.25, drop: .63, halfWidth: 9 } as const
 
 function sample(x: number, z: number) {

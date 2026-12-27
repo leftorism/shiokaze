@@ -106,6 +106,10 @@ describe('四岛的落脚点', () => {
 
   it('藏宝诗里的浅岸、桥洞中线、南岬和东岸与地形同向', () => {
     const [tidal, creek, cape, maple] = treasureRiddles
+    expect(tidal).toMatchObject({ x: -6, z: 70.5 })
+    for (const crate of [{ x: -7.18, z: 69.7 }, { x: -5.44, z: 68.7 }]) {
+      expect(distance(tidal, crate)).toBeGreaterThan(1.4)
+    }
     expect(tidal.x).toBeGreaterThan(arch.x)
     expect(tidal.x).toBeLessThan(seaGate.x)
     expect(tidal.y).toBeLessThan(2)

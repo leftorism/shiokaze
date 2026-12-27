@@ -82,6 +82,21 @@ function audioFixture() {
 afterEach(() => vi.unstubAllGlobals())
 
 describe('原声引擎接入', () => {
+  it('音效只接入受静音控制的主总线，远海花火按声程延迟并回落', () => {
+    const { sound, player, gains, oscillators, journey, audio } = audioFixture()
+    expect(new Soundscape().sfxBus).toBeUndefined()
+    expect(sound.sfxBus).toBe(sound.sfxBus)
+    expect(gains[3].outputs).toEqual([gains[0]])
+    sound.firework(player, { x: player.x, z: player.z, y: player.y + 171.5 })
+    expect(oscillators[0].start).toHaveBeenCalledWith(1.5)
+    expect(oscillators.at(-1)!.start.mock.calls[0][0]).toBeGreaterThan(2)
+    sound.cue('stamp')
+    journey.muted = true
+    sound.adjust(journey)
+    expect(gains[0].gain.setTargetAtTime).toHaveBeenLastCalledWith(0, 1, .045)
+    audio.advance(6)
+    expect(sound.scheduled).toBe(0)
+  })
   it('解锁前不排程；解锁后只按音频时钟排原声，音符不按泛音或音效重复计数', () => {
     const { sound, player, notes, oscillators, gains, journey } = audioFixture()
     const locked = new Soundscape()

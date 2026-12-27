@@ -9,7 +9,9 @@ import { buildProps, buildSkiff } from './propBuilders'
 import { batch, group, seeded } from './model'
 import { buildings, sunbeams, winds } from './islandLayout'
 import { placeGLBSceneUpgrade } from './glbSceneUpgrade'
-import { placeExpansion } from './expansionScene'
+import { daylight } from './daylightMoods'
+import { nightLights } from './nightLights'
+import { camp, placeExpansion } from './expansionScene'
 import { distance, islands, smooth, terrainHeight } from './islandTerrain'
 import type { Point, Position } from './islandTerrain'
 import { finds } from '../game/expedition'
@@ -98,14 +100,14 @@ function windEffects(scene: THREE.Scene, props: ReturnType<typeof placeGLBSceneU
 
 function lightShaft(scene: THREE.Scene, site: Position) {
   const shaft = new THREE.Mesh(new THREE.CylinderGeometry(2.32, 3.45, 26, 24, 1, true), new THREE.ShaderMaterial({
-    transparent: true, depthWrite: false, side: THREE.DoubleSide, uniforms: { time },
+    transparent: true, depthWrite: false, side: THREE.DoubleSide, uniforms: { time, beamColor: daylight.uniforms.beamColor },
     vertexShader: `varying vec2 coord; varying vec3 normalV,eye;
       void main(){ coord=uv;normalV=normalMatrix*normal;
         vec4 view=modelViewMatrix*vec4(position,1.);eye=-view.xyz;gl_Position=projectionMatrix*view; }`,
-    fragmentShader: `varying vec2 coord; varying vec3 normalV,eye;uniform float time;
+    fragmentShader: `varying vec2 coord; varying vec3 normalV,eye;uniform float time;uniform vec3 beamColor;
       void main(){float fade=abs(dot(normalize(normalV),normalize(eye)));
         float ray=.82+.18*sin(75.*coord.x+time*.46);
-        gl_FragColor=vec4(1.,.83,.29,.34*ray*fade*(1.-smoothstep(.48,1.,coord.y))*smoothstep(0.,.09,coord.y));}`,
+        gl_FragColor=vec4(beamColor,.34*ray*fade*(1.-smoothstep(.48,1.,coord.y))*smoothstep(0.,.09,coord.y));}`,
   }))
   shaft.position.set(site.x + 2.8, site.y + 11.8, site.z)
   shaft.rotation.z = -.226
@@ -172,11 +174,14 @@ export function buildWorld() {
   const skiff = buildSkiff(scene)
   const upgrade = placeGLBSceneUpgrade(scene, model, { finds, cones, shards })
   const expansion = placeExpansion(scene)
+  const lights = nightLights(scene, camp)
   const wind = windEffects(scene, upgrade.props)
   const drifting = particles(scene)
   sunbeams.forEach(site => lightShaft(scene, site))
   function update(player: PlayerPhysics, seconds: number, camera: THREE.Camera, focus: Point, journey: Expedition, racing = false) {
     time.value = seconds
+    lights(seconds)
+    glint.position.copy(daylight.state.sunDirection)
     const air = seaBreeze(seconds)
     breeze.value.set(air.x, air.z)
     chimeWind(seconds)

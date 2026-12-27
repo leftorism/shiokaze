@@ -23,7 +23,10 @@ import { journal } from './ui/journal'
 import { islanders, residentSites, residentNames, type Resident } from './entities/npcs'
 import { souvenirs } from './entities/trinkets'
 import { summerGames } from './entities/summer'
-import { festival } from './entities/festival'
+import { daylight, MOODS, MOOD_NAMES, type DaylightMood } from './world/daylightMoods'
+import { createAnglingSystem, findCastTarget, gyotakuCount } from './game/anglingAndGyotaku'
+import { createFestivalExtras, STAMP_RALLY_24, type StampId } from './game/festivalExtras'
+import { festival as createCelebration } from './entities/festival'
 import type { Performance } from './entities/festival'
 
 declare global {
@@ -43,8 +46,9 @@ const renderer = new PixelRenderer(canvas)
 const world = buildWorld(), avatar = squirrelAvatar(world.scene), rig = new CameraRig()
 let player = new PlayerPhysics()
 const journey = new Expedition(player)
+daylight.reset(journey.mood, journey.autoDaylight)
 const sound = new Soundscape(), residents = islanders(world.scene), treasures = souvenirs(world.scene, world.props)
-const summer = summerGames(world.scene, avatar.root, world.factory), celebration = festival(world.scene)
+const summer = summerGames(world.scene, avatar.root, world.factory), celebration = createCelebration(world.scene)
 const book = element<HTMLDialogElement>('journal'), conversation = element<HTMLDialogElement>('conversation')
 const volume = element<HTMLInputElement>('volume'), mute = element<HTMLButtonElement>('mute')
 let game: Minigame | undefined, show: Performance | undefined, speaking: Resident | undefined
@@ -82,6 +86,58 @@ function toast(text: string) {
   clearTimeout(toastTimer)
   toastTimer = window.setTimeout(() => note.classList.remove('show'), Math.max(2200, text.length * 94))
 }
+const pendingStamps: { id: StampId; count: number }[] = []
+const fishing = createAnglingSystem(world.scene, {
+  records: journey.gyotaku,
+  get effectsBus() { return sound.sfxBus },
+  onEvent(event) {
+    if (event.type === 'catch') {
+      const { species, cm, reward } = event.catch
+      if (reward) journey.pinecones += reward.pinecones
+      const saved = journey.save()
+      const prize = reward ? ` · ${reward.title} ＋${reward.pinecones} 松果` : ''
+      toast(`和纸鱼拓 · ${species.name} (${cm.toFixed(1)} cm) · 已放流${prize}${saved ? '' : '（仅本次）'}`)
+    } else if (event.message && event.type !== 'release') toast(event.message)
+  },
+})
+// The controller validates and copies its input. Share the validated album, including across resets.
+journey.gyotaku = fishing.controller.records
+const { torso, armL, armR, head, cape, flute, legs } = avatar.rig
+const festival = createFestivalExtras({
+  journey, scene: world.scene, camera: rig.camera, renderer: renderer.renderer, bindKeys: false,
+  renderFrame: () => renderer.draw(world.scene, rig.camera, rig.focus),
+  rig: { body: torso, leftWing: armL, rightWing: armR, head, cape, flute, legs },
+  canOpen: () => opening >= 6 && !game && !show && !speaking && !rig.view && !book.open && !menu.open && !fishing.controller.castState,
+  onActive() { clearKeys(); element('toast').classList.remove('show') },
+  onBurst: burst => sound.firework(player, burst),
+  onStamp(id) {
+    // A single observation can unlock several stamps in insertion order.
+    const count = [...festival.progress.stamps].indexOf(id) + 1
+    pendingStamps.push({ id, count })
+    sound.cue('stamp')
+  },
+})
+function syncMood() {
+  journey.mood = daylight.mood
+  journey.autoDaylight = daylight.auto
+  element('moods').querySelectorAll('button').forEach(button =>
+    button.setAttribute('aria-pressed', String(button.dataset.mood === (daylight.auto ? 'auto' : daylight.mood))))
+}
+function selectMood(mood: DaylightMood | 'auto') {
+  if (mood === 'auto') daylight.setAuto(true)
+  else daylight.setMood(mood)
+  syncMood()
+  journey.save()
+  if (!menu.open) toast('天光流转 · ' + MOOD_NAMES[daylight.mood])
+}
+for (const mood of [...MOODS, 'auto'] as const) {
+  const button = document.createElement('button')
+  button.dataset.mood = mood
+  button.textContent = mood === 'auto' ? '自然流转' : MOOD_NAMES[mood]
+  button.onclick = () => selectMood(mood)
+  element('moods').append(button)
+}
+syncMood()
 function setStyle(index: number) {
   renderer.resize(index)
   dirty = true
@@ -208,7 +264,7 @@ function converse(name: Resident, choice?: Choice, greeting?: AlmanacConversatio
 function openBook(card = false) {
   clearKeys()
   sound.cue('paper')
-  journal(book, journey, card)
+  journal(book, journey, card, { gyotaku: fishing.renderGallery, stamps: festival.journal })
   bookState.opened()
 }
 function whistle() {
@@ -272,7 +328,13 @@ element('newJourney').onclick = () => confirmReset(true)
 element('keepSave').onclick = () => confirmReset(false)
 element('resetSave').onclick = () => {
   if (!menu.open || element('resetConfirm').hidden) return
+  fishing.controller.cancel()
+  festival.reset()
+  pendingStamps.length = 0
   player = journey.newJourney()
+  daylight.reset()
+  syncMood()
+  element('toast').classList.remove('show')
   sound.end(true)
   clearKeys()
   rig.yaw = .67
@@ -284,6 +346,7 @@ element('resetSave').onclick = () => {
   menuState.close()
 }
 element('return').onclick = () => {
+  fishing.controller.cancel()
   player = journey.returnToPort()
   rig.yaw = .67
   rig.pitch = .064
@@ -292,6 +355,7 @@ element('return').onclick = () => {
   toggleMenu()
 }
 const groundActions: Candidate[] = [
+  ...festival.candidates,
   ...docks.map(dock => ({ site: dock.bell, radius: 2.45, label: '敲铃呼船', start: () => {
     if (player.boat.call(dock)) { sound.callBell(player, dock.bell); toast('邮便小木船已靠泊') }
   } })),
@@ -327,10 +391,34 @@ function previewKey(code: string) {
     else if (direction) rig.preview('guide', sign.views[(sign.views.indexOf(rig.index) + direction + sign.views.length) % sign.views.length])
   }
 }
-element('action').onclick = () => pressed.add('KeyE')
+element('action').onclick = () => {
+  if (!fishing.handleKey('KeyE', player, daylight.mood)) pressed.add('KeyE')
+}
 window.addEventListener('keydown', event => {
   listen()
   const code = event.code
+  if (festival.ema.isOpen) return
+  if (festival.photo.active || code === 'KeyP' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+    if (festival.photo.handleKey(code, event.repeat)) event.preventDefault()
+    return
+  }
+  const exploring = opening >= 6 && !menu.open && !book.open && !speaking && !game && !show && !rig.view
+  if (exploring && !seat && fishing.handleKey(code, player, daylight.mood, event.repeat)) {
+    event.preventDefault()
+    if (!event.repeat) {
+      clearKeys()
+      if (fishing.controller.castState) player.vx = player.vz = 0
+    }
+    return
+  }
+  if (exploring && code === 'KeyT') {
+    if (!event.repeat) selectMood(MOODS[(MOODS.indexOf(daylight.mood) + 1) % MOODS.length])
+    return
+  }
+  if (fishing.controller.castState && exploring && !code.startsWith('Arrow') && code !== 'F1') {
+    if (code === 'Escape') { event.preventDefault(); fishing.controller.cancel() }
+    return
+  }
   if (code === 'F1' || code === 'Escape' || (!menu.open && !speaking && (code === 'Tab' || !book.open && code === 'Space'))) event.preventDefault()
   if (event.repeat) return
   const moving = ['KeyW', 'KeyA', 'KeyS', 'KeyD'].includes(code)
@@ -401,6 +489,9 @@ canvas.onwheel = event => { rig.zoom = clamp(rig.zoom + event.deltaY * .001, .68
 function simulate() {
   if (menu.open || book.open) return
   seconds += STEP
+  daylight.step(STEP)
+  if (daylight.auto && daylight.mood !== journey.mood) { syncMood(); journey.save() }
+  if (festival.photo.active || festival.ema.isOpen) return
   if (opening < 6) {
     opening += STEP
     if (opening >= 6 - 1e-9) finishOpening()
@@ -419,6 +510,11 @@ function simulate() {
   const input = idle()
   const pan = axis('ArrowRight', 'ArrowLeft'), tilt = axis('ArrowDown', 'ArrowUp')
   if (pan || tilt) rig.rotate(pan * STEP * 2.25, tilt * STEP * 1.42)
+  if (fishing.controller.castState) {
+    pressed.clear()
+    rig.update(player, STEP)
+    return
+  }
   if (seat) {
     player.song = Math.max(0, player.song - STEP)
     if (pressed.has('KeyR')) {
@@ -504,8 +600,11 @@ function simulate() {
 }
 
 const keys = (list: string[][]) => list.map(([key, hint]) => `<span><kbd>${key}</kbd>${hint}</span>`).join('')
-const landHelp = keys([['WASD', '移动'], ['Shift', '奔跑 / 攀爬'], ['空格', '跳跃 · 长按滑翔'], ['J', '空中旋尾'], ['R', '苇笛'], ['F1', '画风']])
-const boatHelp = keys([['W / S', '前进 / 倒船'], ['A / D', '转舵'], ['E / 空格', '跳船'], ['拖动', '环视']])
+const landHelp = keys([['WASD', '移动'], ['Shift', '奔跑 / 攀爬'], ['空格', '跳跃 · 长按滑翔'], ['J', '空中旋尾'], ['R', '苇笛'], ['T', '天光'], ['P', '摄影'], ['F1', '画风']])
+const releaseHelp = keys([['方向键', '环视'], ['Esc', '放流']])
+const fishHelp = keys([['F / 空格 / E', '见「！」提竿'], ['方向键', '环视'], ['Esc', '收竿']])
+const castHelp = keys([['F', '闲钓']])
+const boatHelp = keys([['W / S', '前进 / 倒船'], ['A / D', '转舵'], ['E / 空格', '跳船'], ['F', '停船闲钓'], ['拖动', '环视']])
 const airHelp = keys([['W', '俯冲'], ['S', '拉升'], ['A / D', '转向'], ['J', '旋尾跃'], ['松开空格', '收拢披风']])
 const rallyHelp = keys([['WASD', '追亮圈'], ['空格 / E / R', '挥拍'], ['Esc', '收拍']])
 const flightHelp = keys([['A / D', '转向'], ['W / S', '加速 / 减速'], ['R', '重飞'], ['Esc', '退出']])
@@ -513,6 +612,7 @@ const sailHelp = keys([['W / S', '前进 / 倒船'], ['A / D', '转舵'], ['R', 
 const skyHelp = keys([['A / D', '压翼'], ['W / S', '俯冲 / 拉升'], ['R', '重飞'], ['E / Esc', '退赛']])
 const feather = (filled: number, wet: boolean) => `<svg viewBox="0 0 36 36" fill-opacity="${wet ? 1 : (.13 + .87 * filled).toFixed(2)}" fill="${wet ? '#71c6ed' : '#ffda59'}"  stroke="#fff9de" stroke-width="1.7" stroke-linejoin="round"><path d="M6 29C1 15 14 4 31 3l-3 11-6 3 4 .4C21 27 15 30 6 29Z"/><path d="M3 34Q11 20 24 10M12 22l1-8m4 4 6-1" fill="none"/></svg>`
 let lastMeter = '', lastLabel = '', lastHelp = ''
+let previousDraw = 0
 function draw() {
   const paused = menu.open || book.open
   const place = region(player)
@@ -520,11 +620,20 @@ function draw() {
   if (paused && !dirty) return
   dirty = false
   frameCount++
+  const dt = seconds - previousDraw
+  previousDraw = seconds
   const intro = opening < 6
+  const overlay = festival.photo.active || festival.ema.isOpen
+  fishing.step(dt, player)
   journey.updateScore(place.area)
   avatar.setOutfits(journey.almanac.worn)
   avatar.root.visible = !speaking || distance(player, residentSites[speaking]) > 1.05
   avatar.update(player, seconds, !!seat)
+  festival.update(dt, daylight.mood, {
+    sailing: player.riding, bathingWithCapybara: distance(player, buildings.bath) < 1.65,
+    poemCount: journey.almanac.solved.size, fishCount: gyotakuCount(journey.gyotaku),
+    almanacCount: journey.almanac.observed.size,
+  })
   residents(player, seconds, rig.camera, rig.focus, intro, game?.kind === 'battledore' ? game : undefined)
   summer(game, seconds, player)
   trialMarkers?.update(seconds)
@@ -533,13 +642,20 @@ function draw() {
   treasures(journey, seconds)
   windCalls = 0
   renderer.draw(world.scene, rig.camera, rig.focus)
+  const note = element('toast')
+  note.hidden = overlay || intro || !!show || !!rig.view || !!speaking
+  if (!note.hidden && !paused && !note.classList.contains('show') && pendingStamps.length) {
+    const { id, count } = pendingStamps.shift()!
+    const seal = STAMP_RALLY_24.find(stamp => stamp.id === id)!
+    toast(`御朱印新盖 · 「${seal.title}」 (${count} / 24)${festival.progress.saved ? '' : '（仅本次）'}`)
+  }
   element('prologue').hidden = !intro
   element('hud').classList.toggle('resting', !!seat)
-  element('bubbles').hidden = intro || !!seat || !!rig.view || !!show || !!speaking || (!!game && game.kind !== 'battledore')
+  element('bubbles').hidden = overlay || intro || !!seat || !!rig.view || !!show || !!speaking || (!!game && game.kind !== 'battledore')
   element('frame').hidden = !rig.view && !show
-  element('hud').hidden = intro || !!rig.view || !!show || !!speaking
+  element('hud').hidden = overlay || intro || !!rig.view || !!show || !!speaking
   if (seat) { element('action').hidden = true; lastLabel = '' }
-  if (intro || seat) return
+  if (intro || seat || overlay) return
   if (show) {
     element('caption').textContent = show.full ? '四岛共鸣 · 夏云寄声大合奏' : '天风神乐台 · 云顶初奏'
     element('direction').textContent = show.full ? show.time < 1.45 ? '把刻纹古铜音簧，轻轻嵌回原处。' : '风越过四座岛屿，捎来大家的回音。' : '最高处还空着一枚古铜音簧。也许，东南的海风知道它在哪里。'
@@ -579,13 +695,15 @@ function draw() {
   element('height').textContent = `海拔 ${Math.round(player.y)} m`
   element('needle').style.transform = `rotate(${-rig.yaw}rad)`
   element('north').style.transform = `translate(-50%, -50%) rotate(${-rig.yaw}rad) translateY(-33px) rotate(${rig.yaw}rad)`
-  const label = game ? '' : interaction().label
+  const angling = fishing.controller.phase !== 'idle'
+  const label = angling ? fishing.controller.phase === 'biting' ? '提竿！' : '' : game ? '' : interaction().label
   if (lastLabel !== label) {
     element('action').hidden = !label
     element('action').innerHTML = `<kbd>E</kbd>${label}`
     lastLabel = label
   }
-  const help = game ? game.kind === 'flightTrial' ? flightHelp : game.kind === 'regatta' ? sailHelp : game.kind === 'skyglide' ? skyHelp : rallyHelp : player.riding ? boatHelp : player.mode === 'glide' ? airHelp : landHelp
+  const help = fishing.controller.phase === 'catch' ? releaseHelp : angling ? fishHelp : game ? game.kind === 'flightTrial' ? flightHelp : game.kind === 'regatta' ? sailHelp : game.kind === 'skyglide' ? skyHelp : rallyHelp : player.riding ? boatHelp : player.mode === 'glide' ? airHelp :
+    findCastTarget(player, daylight.mood) ? castHelp + landHelp : landHelp
   if (lastHelp !== help) { element('controls').innerHTML = help; lastHelp = help }
   const meter = Array.from({ length: player.capacity }, (_, index) => feather(clamp(player.fluff - index, 0, 1), index >= player.available)).join('') +
     (player.dew > 0 ? `<span>凝露 ${Math.round(player.dew / player.capacity * 100)}%</span>` : '')
@@ -605,6 +723,12 @@ window.render_game_to_text = () => JSON.stringify({
   player: { x: player.x, y: player.y, z: player.z, yaw: player.yaw, mode: player.mode, vy: player.vy, spin: player.spin },
   riding: player.riding, boat: { x: player.boat.x, z: player.boat.z, yaw: player.boat.yaw, speed: player.boat.speed },
   fluff: player.fluff, capacity: player.capacity, dew: player.dew, silver: player.silver, awake: [...player.awake],
+  daylight: { mood: daylight.mood, auto: daylight.auto, lanternGlow: daylight.state.lanternGlow },
+  fishing: { phase: fishing.controller.phase, count: gyotakuCount(journey.gyotaku), target: fishing.controller.castState?.target,
+    catch: fishing.controller.castState?.caught?.species.name },
+  festival: { stamps: festival.progress.stamps.size, read: festival.progress.read.size, wish: festival.progress.wish ?? null,
+    emaOpen: festival.ema.isOpen, fireworks: festival.fireworks.active, bursting: festival.fireworks.bursting,
+    particles: festival.fireworks.particles.count, photo: { ...festival.photo.state }, saved: festival.progress.saved },
   style: styles[renderer.style], journal: { sketches: [...journey.postcards], rewards: [...journey.rewards] },
   pinecones: journey.pinecones, seaGlass: journey.seaGlass, mailDelivered: journey.mailDelivered.size, deliveredTo: [...journey.mailDelivered],
   hasCopperReed: journey.hasCopperReed, summitPlayed: journey.summitPlayed, fullResonance: journey.fullResonance,
@@ -621,8 +745,9 @@ window.render_game_to_text = () => JSON.stringify({
   performance: show ?? null, render: { ...renderer.metrics, windInstances: world.windRings?.count, windCalls },
   audio: { state: sound.state, theme: sound.musicTheme, arranged: sound.arrangedTheme, notes: sound.musicNotes, scheduled: sound.scheduled,
     ensembleVoices: sound.ensembleVoices, volume: journey.volume, muted: journey.muted },
-  camera: { eye: rig.camera.position, focus: rig.focus, view: opening < 6 ? 'opening' : seat ? 'rest' : show ? 'panorama' : speaking ? 'portrait' : game?.kind === 'battledore' ? 'court' : rig.view ?? 'follow', index: rig.index, yaw: rig.yaw },
-  paused: menu.open || book.open || !!speaking, action: opening < 6 || seat || game || show || speaking || rig.view || menu.open || book.open ? '' : interaction().label, seconds,
+  camera: { eye: rig.camera.position, focus: rig.focus, view: festival.photo.active ? 'photo' : opening < 6 ? 'opening' : seat ? 'rest' : show ? 'panorama' : speaking ? 'portrait' : game?.kind === 'battledore' ? 'court' : rig.view ?? 'follow', index: rig.index, yaw: rig.yaw },
+  paused: menu.open || book.open || !!speaking || festival.photo.active || festival.ema.isOpen,
+  action: festival.photo.active || festival.ema.isOpen || fishing.controller.castState || opening < 6 || seat || game || show || speaking || rig.view || menu.open || book.open ? '' : interaction().label, seconds,
 }, (_, value) => typeof value === 'number' ? Math.round(value * 1000) / 1000 : value)
 window.advanceTime = ms => { advance(ms); lastFrame = performance.now() }
 function loop(now: number) {

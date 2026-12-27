@@ -87,7 +87,7 @@ export const treasureRadius = 4.5
 export const treasureRiddles = [
   // The straight arch–torii chord is open sea. Sight both from the pebble
   // strand in the gap between the breakwater and the foot of the pier.
-  { id: 1, title: '两扇海门', source: '白石拱门 · 波波', ...site('main', -5, 70),
+  { id: 1, title: '两扇海门', source: '白石拱门 · 波波', ...site('main', -6, 70.5),
     poem: '沿栈桥回岸，往防波堤走。脚下浅礁还湿着，回头望海，白石的月洞和朱红的门，各牵住一边衣袖。',
     pinecones: 9, seaGlass: 2, keepsake: '浪花螺钿扣' },
   // ground() returns the deck within one metre of the centre line. Stand

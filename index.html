@@ -39,19 +39,20 @@
       </div>
       <button id="menuButton" aria-label="打开菜单"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h12"/></svg></button>
     </aside>
-    <div id="toast" role="status"></div>
     <div id="score" hidden></div>
     <div id="action" hidden></div>
     <footer id="controls"></footer>
   </main>
+  <div id="toast" role="status"></div>
   <section id="frame" hidden><span id="caption"></span><div id="direction"></div><div id="frameHelp"></div></section>
   <dialog id="conversation" aria-labelledby="speaker"><div id="speaker"></div><p id="line"></p><div id="choices"></div></dialog>
   <dialog id="journal" aria-label="风语邮差手账"></dialog>
   <dialog id="menu">
     <div class="seal">汐</div><small>汐风风铃群岛</small><h2>夏云寄声</h2>
     <div class="rule">画风选择 · F1</div><div id="styles"></div>
+    <div class="rule">天光心境 · T</div><div id="moods" role="group" aria-label="天光心境"></div>
     <div class="mixer"><label for="volume">总音量</label><input id="volume" type="range" min="0" max="100"><button id="mute">静音</button></div>
-    <p>鼠标拖动 / 方向键环视，滚轮调整远近。<br>空中按 J 或轻按空格旋尾，长按空格滑翔。<br>按 E 坐下，移动起身。靠近铜铃按 E 呼船。<br>按 R 吹苇笛，唤醒风道、观察生灵或寻宝。<br>按 Tab 翻手账，试穿夏祭装扮、查看赛场。</p>
+    <p>鼠标拖动 / 方向键环视，滚轮调整远近。<br>空中按 J 或轻按空格旋尾，长按空格滑翔。<br>按 E 坐下，移动起身。靠近铜铃按 E 呼船。<br>按 R 吹苇笛，唤醒风道、观察生灵或寻宝。<br>按 F 闲钓，见「！」再提竿。按 P 拍明信片。<br>按 Tab 翻手账，查看装扮、鱼拓与御朱印。</p>
     <button id="newJourney">开启新旅程</button>
     <section id="resetConfirm" hidden><p>这会清除本次旅程的收集与故事进度，保留音量和画风。确定重新出发吗？</p>
       <button id="keepSave">保留进度</button><button id="resetSave">确认开启新旅程</button></section>

@@ -153,9 +153,9 @@ export class CameraRig {
   court() {
     const { x, y, z } = buildings.court
     const wide = Math.max(1, 1.12 / this.camera.aspect)
-    this.focus.set(x + 1, y + 1, z)
-    // Stay above the eastern bank so the near sideline remains in view.
-    this.camera.position.set(x + 10.4 * wide, y + 12.6 * wide, z)
+    // Keep the lower-right ray over the beach, clear of the steep bank north of the court.
+    this.focus.set(x + 1.8, y + 1, z + .375)
+    this.camera.position.set(x + 9.5 * wide, y + 10.25 * wide, z + .375)
     this.camera.lookAt(this.focus)
   }
   panorama(time: number, duration: number) {

@@ -359,6 +359,32 @@ describe('随身摄影暗房', () => {
     expect(state).toEqual(last)
   })
 
+  it.each(PHOTO_FRAMES)('%s 复用完整后处理帧，既不改缓冲区也不另画场景', frame => {
+    const { options, source, output, render, resize, ctx } = studio()
+    Object.assign(source, { width: 1920, height: 1080 })
+    const renderFrame = vi.fn()
+    const mode = createPhotoMode({ ...options, renderFrame })
+    mode.open()
+    mode.state.frame = frame
+    expect(mode.shoot()).toBe(png)
+    expect(renderFrame).toHaveBeenCalledOnce()
+    expect(renderFrame.mock.invocationCallOrder[0]).toBeLessThan(ctx.drawImage.mock.invocationCallOrder[0])
+    expect(ctx.drawImage).toHaveBeenCalledWith(source, 0, 0)
+    expect([output.width, output.height]).toEqual([1920, 1080])
+    expect(render).not.toHaveBeenCalled()
+    expect(resize).not.toHaveBeenCalled()
+    mode.dispose()
+  })
+
+  it('后处理抛错时禁止回退到未描边的原生画面', () => {
+    const { options, render, resize, output } = studio()
+    const renderFrame = () => { throw Error('lost') }
+    expect(capturePostcard({ ...options, renderFrame, frame: PHOTO_FRAMES[0] })).toBeNull()
+    expect(render).not.toHaveBeenCalled()
+    expect(resize).not.toHaveBeenCalled()
+    expect(output.toDataURL).not.toHaveBeenCalled()
+  })
+
   it.each(PHOTO_FRAMES)('%s 先重绘再印章，按原比例导出高清图并恢复缓冲区', frame => {
     const { options, output, ctx, source, render, resize } = studio()
     expect(capturePostcard({ ...options, frame })).toBe(png)

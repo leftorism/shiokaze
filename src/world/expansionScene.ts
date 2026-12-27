@@ -6,8 +6,10 @@ import { seaBreeze } from './breeze'
 import { anchor, arch, sunbeams, trialSigns } from './islandLayout'
 import { distance, terrainHeight } from './islandTerrain'
 import type { Point } from './islandTerrain'
+import { daylight } from './daylightMoods'
 
-const camp = anchor(-3, -116.4)
+// The western arch foot is centred at (-3.25, -119) and extends 2.5 m seaward.
+export const camp = anchor(-4.48, -121.45)
 const clearings = [
   // Keep the view into the cove clear from the narrow western strand.
   { site: { x: -8.2, z: -119.6 }, radius: 7.6 },
@@ -164,9 +166,27 @@ export function placeExpansion(scene: THREE.Scene) {
   const start = model('props', 'ChimeStand', scene)
   start.position.copy(trialSigns.skyglide)
   start.rotation.y = -.21
+  const halo = new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+    uniforms: { glow: daylight.uniforms.cloudButterflyGlow, tint: daylight.uniforms.fireflyTint },
+    vertexShader: `varying vec2 offset;
+      void main(){
+        offset=uv*2.-1.;
+        vec4 center=modelViewMatrix*vec4(0.,0.,0.,1.);
+        center.xy+=position.xy;
+        gl_Position=projectionMatrix*center;
+      }`,
+    fragmentShader: `varying vec2 offset; uniform vec3 tint; uniform float glow;
+      void main(){
+        float strength=max(0.,1.-dot(offset,offset));
+        gl_FragColor=vec4(tint,.6*glow*strength*strength*strength);
+      }`,
+  })
+  const wingLight = new THREE.PlaneGeometry(1.65, 1.65)
   const butterflies = [anchor(-7, 0), ...sunbeams].map(site => {
     const root = model('expansion', 'CloudButterfly', scene)
     root.position.copy(site)
+    root.add(new THREE.Mesh(wingLight, halo))
     return { root, site, left: joint(root, 'ButterflyWingL'), right: joint(root, 'ButterflyWingR') }
   })
   const crabs = [[41.35, 59.9], [42.55, 60.7], [43.4, 61.75]].map(([x, z]) => {
@@ -191,6 +211,7 @@ export function placeExpansion(scene: THREE.Scene) {
     start.visible = !racing && distance(start.position, focus) < 85
     buoy.rotation.set(.035 * Math.sin(seconds), -.36, .052 * Math.cos(seconds * 1.6))
     buoy.position.y = .064 * Math.sin(seconds * 1.37)
+    halo.visible = daylight.state.cloudButterflyGlow > 0
     butterflies.forEach(({ root, site, left, right }, i) => {
       const phase = seconds * (.86 + i * .04) + i * 1.82
       const x = site.x + 1.08 * Math.sin(phase), z = site.z + .65 * Math.sin(2 * phase)
@@ -211,7 +232,8 @@ export function placeExpansion(scene: THREE.Scene) {
     lights.visible = distance(arch, focus) < 60
     lights.position.y = .28 + .054 * Math.sin(seconds * 1.46)
     lights.scale.set(2.46 + .23 * pulse, 1.58 + .24 * pulse, 2.3)
-    emission.setRGB(.16, .62, .92).multiplyScalar(.22 + pulse * .79)
+    emission.setRGB(.16, .62, .92).lerp(daylight.state.fireflyTint, daylight.state.fireflyGlow)
+      .multiplyScalar((.22 + pulse * .79) * (1 + daylight.state.fireflyGlow * 2.2))
   }
   return { liveSightings: trackAnimals(scene), update }
 }

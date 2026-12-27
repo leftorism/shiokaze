@@ -397,7 +397,7 @@ export function placeGLBWildlifeAndHarbor(scene: THREE.Object3D, wildlifeRoot: K
   })
   const cats = [
     place(scene, spawn('CalicoCat'), { x: post.x - 2.4, y: post.y + .377, z: post.z + 3.36 }, .49),
-    place(scene, spawn('CalicoCat'), { x: tea.x - .6, y: tea.y + .635, z: tea.z + 1.59 }, -.77),
+    place(scene, spawn('CalicoCat'), { x: tea.x - .6, y: tea.y + .685, z: tea.z + 1.59 }, -.77),
   ].map(root => ({ root, tail: joint(root, 'CatTail') }))
   const capybara = place(scene, spawn('OnsenCapybara'), { x: bath.x + .4, y: bath.y + .247, z: bath.z + .3 }, -.46)
   const perches = [

@@ -12,12 +12,14 @@ import { summerGames } from '../src/entities/summer'
 let focused: Control
 class Control extends EventTarget {
   style = {}
+  dataset: Record<string, string> = {}
+  getContext() { return null }
   open = false
   hidden = false
   innerHTML = ''
   children: Control[] = []
   attributes = new Map<string, string>()
-  classList = { add() {}, remove() {}, toggle() {} }
+  classList = { add() {}, remove() {}, toggle() {}, contains: () => false }
   onclick?: () => void
   click() { this.onclick?.() }
   focus() { focused = this }
@@ -33,7 +35,7 @@ class Control extends EventTarget {
     return selector === 'button' ? this.children[0] : control(selector)
   }
 }
-const tabs = Array.from({length:4}, () => new Control())
+const tabs = Array.from({length:8}, () => new Control())
 const nodes = new Map<string, Control>()
 function control(id: string) {
   if (!nodes.has(id)) nodes.set(id, new Control())
@@ -190,6 +192,45 @@ describe('实际按键和原生窗口事件', () => {
     tap('Space')
     expect([state().opening, state().player.mode]).toEqual([6,'walk'])
   })
+  it('长椅允许 T 切换天光，Esc 设置与自然流转在新旅程归零', () => {
+    Object.assign(journey.player, benches[0])
+    tap('KeyE')
+    tap('KeyT', 2500)
+    const halfway = state().daylight.lanternGlow
+    expect(halfway).toBeGreaterThan(0)
+    advance(2500)
+    expect(state().rest).toBe(benches[0].name)
+    expect(state().daylight.lanternGlow).toBeGreaterThan(halfway)
+    tap('KeyT', 5000)
+    expect(state().daylight).toEqual({ mood: 'night', auto: false, lanternGlow: 1 })
+    expect(state().festival.fireworks).toBe(true)
+    tap('KeyE')
+    tap('Escape')
+    control('moods').children[3].click()
+    expect(journey.autoDaylight).toBe(true)
+    control('newJourney').click()
+    control('resetSave').click()
+    tap('Space')
+    expect(state().daylight).toEqual({ mood: 'day', auto: false, lanternGlow: 0 })
+    expect(state().festival).toMatchObject({ stamps: 0, read: 0, fireworks: false })
+  })
+
+  it.each(['KeyF', 'Space', 'KeyE'])('停船闲钓用 %s 提竿，操作结束仍留在甲板', key => {
+    tap('KeyE')
+    expect(state().riding).toBe(true)
+    tap('KeyW', 1950)
+    advance(2300)
+    tap('KeyF')
+    expect(state().fishing.phase).toBe('casting')
+    for (let i = 0; i < 40 && state().fishing.phase !== 'biting'; i++) advance(100)
+    expect(state().fishing.phase).toBe('biting')
+    tap(key)
+    expect(state().fishing.phase).toBe('catch')
+    expect(state().fishing.count).toBeGreaterThan(0)
+    advance(2000)
+    expect(state()).toMatchObject({ riding: true, fishing: { phase: 'idle' }, player: { mode: 'boat' } })
+  })
+
   it.each(benches)('在 $name 坐下，环视不离座，移动起身', bench => {
     Object.assign(journey.player,bench)
     tap('KeyE')

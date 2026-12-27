@@ -3,12 +3,14 @@ import type { Expedition } from '../game/expedition'
 import { neighborsBook, replies } from '../game/dialogue'
 import { trialAwards } from '../game/seaAndSkyTrials'
 import { bindOutfits, renderAlmanac, renderAlmanacRumors, renderOutfits, renderRiddles } from '../game/almanacAndRiddles'
+import { renderGyotakuGalleryHTML } from '../game/anglingAndGyotaku'
+import { renderStampRally } from '../game/festivalExtras'
 import { easels } from '../world/islandLayout'
 import { painting, postcard } from './postcards'
 
 const titles = {
   bag: '邮便袋', album: '写生画册', almanac: '博物手帖', riddles: '藏宝诗笺',
-  rumors: '邻里风闻', letters: '邻里回信', keepsake: '纪念贺卡',
+  gyotaku: '和纸鱼拓', stamps: '御朱印帖', rumors: '邻里风闻', letters: '邻里回信', keepsake: '纪念贺卡',
 }
 type Page = keyof typeof titles
 
@@ -40,12 +42,16 @@ function bag(journey: Expedition) {
     ${journey.saved ? '' : '<strong>浏览器无法保存，进度仅在本次旅行中保留。</strong>'}`
 }
 
-function pageContent(page: Page, journey: Expedition) {
+interface JournalExtras { gyotaku: () => string; stamps: () => string }
+
+function pageContent(page: Page, journey: Expedition, extras?: JournalExtras) {
   switch (page) {
     case 'bag': return bag(journey)
     case 'album': return `<div class="album">${easels.map((site, index) => postcard(index, journey.postcards.has(site.name))).join('')}</div>`
     case 'almanac': return renderAlmanac(journey.almanac)
     case 'riddles': return renderRiddles(journey.almanac)
+    case 'gyotaku': return extras?.gyotaku() ?? renderGyotakuGalleryHTML(journey.gyotaku)
+    case 'stamps': return extras?.stamps() ?? renderStampRally(new Set())
     case 'rumors': {
       const notes = names.filter(name => journey.met.has(name)).map(name => {
         const person = neighborsBook[name]
@@ -62,7 +68,7 @@ function pageContent(page: Page, journey: Expedition) {
   }
 }
 
-export function journal(book: HTMLDialogElement, journey: Expedition, showCard = false) {
+export function journal(book: HTMLDialogElement, journey: Expedition, showCard = false, extras?: JournalExtras) {
   const pages = (Object.keys(titles) as Page[]).filter(key => key !== 'keepsake' || journey.fullResonance)
   book.innerHTML = `<div class="book-top"><div class="seal">風</div><h2>风语邮差手账</h2><button class="close" aria-label="合上手账">×</button></div>
     <nav aria-label="手账目录">${pages.map(key => `<button data-page="${key}">${titles[key]}</button>`).join('')}</nav>
@@ -75,7 +81,7 @@ export function journal(book: HTMLDialogElement, journey: Expedition, showCard =
     buttons[pages.indexOf(page)].focus()
     article.setAttribute('data-page', page)
     article.setAttribute('aria-label', titles[page])
-    article.innerHTML = pageContent(page, journey)
+    article.innerHTML = pageContent(page, journey, extras)
     article.scrollTop = 0
     if (page === 'bag') bindOutfits(article, journey.almanac, journey)
     const outfits = [...article.querySelectorAll<HTMLButtonElement>('button[data-outfit]')]

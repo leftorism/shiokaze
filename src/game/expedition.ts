@@ -4,6 +4,8 @@ import type { Position } from '../world/islandTerrain'
 import { near, PlayerPhysics } from '../player/playerPhysics'
 import { piles, trinkets } from './trails'
 import { AlmanacAndRiddles, type Sighting, type AlmanacEvent } from './almanacAndRiddles'
+import { GYOTAKU_MILESTONES, GYOTAKU_SPECIES, gyotakuCount, restoreGyotakuRecords, type GyotakuRecords } from './anglingAndGyotaku'
+import { MOODS, type DaylightMood } from '../world/daylightMoods'
 import { trialAwards, type TrialResult } from './seaAndSkyTrials'
 
 export const neighbors = {
@@ -60,6 +62,9 @@ export class Expedition {
   volume = .65
   muted = false
   style = 0
+  mood: DaylightMood = 'day'
+  autoDaylight = false
+  gyotaku: GyotakuRecords = {}
   introSeen = false
   saved = true
   private popTime = new Map<string, number>()
@@ -81,6 +86,11 @@ export class Expedition {
       this.handbook = new AlmanacAndRiddles(data)
       this.introSeen = !!raw && data.introSeen !== false
       if ([0, 1, 2].includes(data.style)) this.style = data.style
+      if (MOODS.includes(data.mood)) this.mood = data.mood
+      this.autoDaylight = data.autoDaylight === true
+      this.gyotaku = restoreGyotakuRecords(data.gyotaku)
+      const kinds = gyotakuCount(this.gyotaku)
+      for (const milestone of GYOTAKU_MILESTONES) if (kinds >= milestone.kinds) this.pinecones += milestone.pinecones
       const has = (list: unknown, key: string) => Array.isArray(list) && list.includes(key)
       for (const site of windSites) if (has(data.awake, site.id)) player.awake.add(site.id)
       for (const site of easels) if (has(data.postcards, site.name)) this.postcards.add(site.name)
@@ -216,6 +226,10 @@ export class Expedition {
   newJourney() {
     this.handbook = new AlmanacAndRiddles()
     this.bestRegatta = this.bestSkyglide = this.improvements = 0
+    this.mood = 'day'
+    this.autoDaylight = false
+    // The mounted angling controller keeps this same object for the whole session.
+    for (const { id } of GYOTAKU_SPECIES) delete this.gyotaku[id]
     this.medals.clear()
     this.postcards.clear()
     this.rewards.clear()
@@ -279,6 +293,7 @@ export class Expedition {
     this.almanac.syncHat(this)
     try {
       localStorage.setItem(saveKey, JSON.stringify({
+        mood: this.mood, autoDaylight: this.autoDaylight, gyotaku: this.gyotaku,
         almanac: this.almanac.toJSON(), medals: [...this.medals], improvements: this.improvements,
         bestRegatta: this.bestRegatta, bestSkyglide: this.bestSkyglide,
         awake: [...this.player.awake], postcards: [...this.postcards], rewards: [...this.rewards],

@@ -49,7 +49,8 @@ export function squirrelAvatar(scene: THREE.Scene) {
   shadow.rotation.x = -Math.PI / 2
   scene.add(shadow)
   const specks = Array.from({ length: 12 }, () => oval(scene, 0xfff2cf, 0, 0, 0, .052, .052, .052))
-  return { root, hat, setOutfits, update(player: PlayerPhysics, seconds: number, seated = false) {
+  const joints = { torso, armL: limbs[0].arm, armR: limbs[1].arm, head, cape, flute, legs: limbs.map(limb => limb.leg) }
+  return { root, hat, rig: joints, setOutfits, update(player: PlayerPhysics, seconds: number, seated = false) {
     const wind = seaBreeze(seconds)
     const speed = Math.hypot(player.vx, player.vz), glide = player.mode === 'glide', climb = player.mode === 'climb'
     motion = (motion + speed * clamp(seconds - previousTime, 0, .1)) % (2 * Math.PI)

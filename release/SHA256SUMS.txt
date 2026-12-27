@@ -1,0 +1,2 @@
+39516eb55331ea4970454d54c1b98c3f406ff9b57b4a5ad9b5d66dc9a5f38c8d  shiokaze-m3-source.zip
+4eb40d14d8bcb025ac804c3a5530eb34dbe6a43d1d85d294af01c3485b172514  shiokaze-m3-web.zip

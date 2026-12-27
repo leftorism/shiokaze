@@ -1,0 +1,775 @@
+export type MusicTheme = 'harbor' | 'terrace' | 'spring' | 'autumn' | 'summit' | 'minigame'
+
+/** A full snapshot. Both region() labels and the short island IDs are accepted. */
+export interface MusicContextState {
+  island?: string | null
+  area?: string
+  mode?: string
+  speed?: number
+  gliding?: boolean
+  glideSpeed?: number
+  minigame?: boolean | string | null
+  resting?: boolean
+  paused?: boolean
+}
+
+export function themeFor(state: MusicContextState): MusicTheme {
+  const { island, area = '', minigame } = state
+  if (minigame && minigame !== 'none') return 'minigame'
+  if (island === 'spring' || island?.includes('樱见')) return 'spring'
+  if (island === 'autumn' || island?.includes('红叶')) return 'autumn'
+  if (island === 'reef') return 'harbor'
+  if (/山樱|樱见/.test(area)) return 'spring'
+  if (/枯山水|红叶/.test(area)) return 'autumn'
+  if (/神乐|云顶|杉并木|雾林/.test(area)) return 'summit'
+  if (/茶畑|紫阳花|风铃|竹溪|竹林|水车|幽泉/.test(area)) return 'terrace'
+  return 'harbor'
+}
+
+export const midiToHz = (midi: number) => 440 * 2 ** ((midi - 69) / 12)
+
+// Bass first, followed by the actual inner voices. Keep the ninth above the third.
+const voicings = {
+  Cmaj9: 'C3 G3 B3 D4 E4', 'G/B': 'B2 G3 B3 D4', Am7: 'A2 E3 G3 C4',
+  Em7: 'E3 G3 B3 D4', Fmaj7: 'F2 C3 A3 C4 E4', 'C/E': 'E3 G3 C4 E4',
+  Dm7: 'D3 A3 C4 F4', G13: 'G2 F3 B3 D4 E4', Cmaj7: 'C3 G3 B3 E4',
+  Dm9: 'D3 F3 A3 C4 E4', Em9: 'E3 G3 B3 D4 F#4', Am9: 'A2 E3 G3 B3 C4',
+  E7sus4: 'E2 B2 D3 A3 B3', E7: 'E2 B2 D3 G#3 B3', 'Am/C': 'C3 E3 A3 C4',
+  Fmaj9: 'F2 C3 A3 E4 G4', Gsus4: 'G2 D3 G3 C4', 'F/G': 'G2 F3 A3 C4',
+  C69: 'C3 G3 A3 D4 E4', 'C/G': 'G2 E3 G3 C4', 'Fm/Ab': 'Ab2 F3 Ab3 C4',
+  Gmaj9: 'G2 D3 A3 B3 F#4', 'D/F#': 'F#2 D3 A3 D4', Bm7: 'B2 F#3 A3 D4',
+  'G/D': 'D3 G3 B3 D4', D7sus4: 'D3 G3 A3 C4', D7: 'D3 F#3 A3 C4',
+  G6: 'G2 D3 G3 B3 E4', 'Gadd9/B': 'B2 D3 G3 A3', B7: 'B2 F#3 A3 D#4',
+  A7sus4: 'A2 E3 G3 D4', A7: 'A2 E3 G3 C#4', Dadd9: 'D3 A3 D4 E4 F#4',
+  Dsus2: 'D3 A3 D4 E4', 'G6/D': 'D3 B3 D4 E4 G4', Asus4: 'A2 E3 A3 D4',
+  'Em/A': 'A2 E3 G3 B3', 'G/A': 'A2 G3 B3 D4', 'D5/B': 'B2 D3 A3 D4',
+  'Em7/B': 'B2 E3 G3 D4', Gadd9: 'G2 D3 G3 A3 B3', Dsus4: 'D3 G3 A3 D4',
+  'D6sus2': 'D3 A3 B3 D4 E4', Dmaj9: 'D3 A3 C#4 E4 F#4', 'A/C#': 'C#3 A3 C#4 E4',
+  Bm9: 'B2 F#3 A3 C#4 D4', 'F#m7': 'F#2 C#3 A3 E4', 'D/A': 'A2 F#3 A3 D4',
+  'Gmaj7/B': 'B2 G3 D4 F#4', Aadd9: 'A2 E3 B3 C#4', 'Em/G': 'G2 E3 G3 B3',
+  'F/A': 'A2 F3 A3 C4', Bbmaj7: 'Bb2 F3 A3 D4', Gm7: 'G2 D3 F3 Bb3',
+  C13: 'C3 G3 Bb3 D4 A4', 'Bb/C': 'C3 F3 Bb3 D4', 'F/C': 'C3 F3 A3 C4',
+  'C7/E': 'E3 G3 Bb3 C4', A7b9: 'A2 G3 Bb3 C#4', Bb6: 'Bb2 F3 G3 D4',
+  F69: 'F2 C3 A3 D4 G4', C7: 'C3 G3 Bb3 E4', G7: 'G2 D3 F3 B3',
+}
+
+export interface ScoreEvent {
+  /** Offset and duration in eighth notes (0.5 is a sixteenth). Null is a written rest. */
+  readonly at: number
+  readonly length: number
+  readonly midi: number | null
+}
+export interface ScoreBar {
+  readonly chord: keyof typeof voicings
+  readonly voicing: readonly number[]
+  readonly melody: readonly ScoreEvent[]
+  readonly answer: readonly ScoreEvent[]
+}
+export interface IslandScore {
+  readonly title: string
+  /** Quarter notes per minute, including in compound time. */
+  readonly bpm: number
+  readonly meter: '4/4' | '6/8'
+  readonly bars: readonly ScoreBar[]
+}
+
+function pitch(name: string) {
+  const match = /^([A-G])([b#]?)([0-8])$/.exec(name)
+  if (!match) throw new Error('Invalid score pitch ' + name)
+  const offset = 'C D EF G A B'.indexOf(match[1])
+  return 12 * (1 + Number(match[3])) + offset + (match[2] === '#' ? 1 : match[2] === 'b' ? -1 : 0)
+}
+
+// A bare pitch lasts an eighth. A suffix extends it, e.g. A4:3 is a dotted quarter.
+function line(text: string): ScoreEvent[] {
+  let at = 0
+  return text.split(' ').map(token => {
+    const [name, count = '1'] = token.split(':')
+    const event = { at, length: Number(count), midi: name === '-' ? null : pitch(name) }
+    at += event.length
+    return event
+  })
+}
+
+function score(title: string, bpm: number, meter: IslandScore['meter'],
+  bars: [ScoreBar['chord'], string, string?][]): IslandScore {
+  return {
+    title, bpm, meter,
+    bars: bars.map(([chord, melody, answer]) => ({
+      chord, voicing: voicings[chord].split(' ').map(pitch),
+      melody: line(melody), answer: answer ? line(answer) : [],
+    })),
+  }
+}
+
+/** Original scores. Each group of eight bars is one phrase (A, B, A′). */
+export const islandScores: Readonly<Record<MusicTheme, IslandScore>> = {
+  harbor: score('晴海与白帆', 88, '4/4', [
+    ['Cmaj9', '- E4 G4:2 D5:3 C5'],
+    ['G/B', 'B4:3 G4 A4:2 D4 -'],
+    ['Am7', '- E4 A4:2 E5:2 D5 C5'],
+    ['Em7', 'B4:4 - G4 B4 D5'],
+    ['Fmaj7', 'C5:3 A4 G4 A4:2 -'],
+    ['C/E', 'G4:2 E4 C4 D4:2 E4 G4'],
+    ['Dm7', 'F4:3 A4 C5:2 E5 D5'],
+    ['G13', 'B4:2 A4 G4 -:2 D4 G4', '-:4 E5:2 D5:2'],
+
+    ['Am9', 'C5:2 B4 C5 E5:3 G5'],
+    ['Em7', 'F#5 E5:3 B4:2 -:2'],
+    ['Fmaj9', 'A4 C5 E5:2 G5:3 E5'],
+    ['C/G', 'D5:2 C5:3 - G4 C5'],
+    ['Dm9', 'F5:3 E5 D5:2 C5 A4'],
+    ['Am/C', 'E5:3 C5 A4:2 G4 -'],
+    ['F/G', '- A4 C5 D5 F5:2 E5 D5'],
+    ['G13', 'E5:2 D5:3 -:3', '-:4 B4 A4 G4 D4'],
+
+    ['Cmaj9', '- E4 G4:2 D5:2 E5 C5'],
+    ['G/B', 'B4:3 D5 G5:2 - G4'],
+    ['Am9', 'A4:2 C5 E5 B4:2 C5:2'],
+    ['C/E', 'G4:4 - E4 G4 C5'],
+    ['Fmaj7', 'A4:3 G4 E4 F4 A4 C5'],
+    ['Fm/Ab', 'D5:2 C5 Ab4 G4:2 F4 -'],
+    ['C/G', 'E4 G4 C5:3 G4 D5:2'],
+    ['C69', 'C5:5 -:3', '-:3 E4 G4 D4 C4:2'],
+  ]),
+
+  terrace: score('茶垄与紫阳花坡', 99, '6/8', [
+    ['Gmaj9', 'B4:2 A4 D5:2 B4'],
+    ['D/F#', 'A4:3 - D4 F#4'],
+    ['Em7', 'G4 B4:2 E5 D5 B4'],
+    ['Bm7', 'A4:2 F#4 -:3'],
+    ['Cmaj9', 'E4 G4 A4 B4:2 G4'],
+    ['G/B', 'D5:2 B4 G4:2 -'],
+    ['Am7', 'A4:2 E4 G4 A4 C5'],
+    ['D7sus4', 'D5:3 -:3', '-:3 A4 G4 D4'],
+
+    ['Em9', 'B4 E5:2 F#5 E5 D5'],
+    ['B7', 'D#5:3 B4:2 -'],
+    ['Cmaj7', 'E5:2 D5 G5:2 E5'],
+    ['G/D', 'D5:3 B4 G4 -'],
+    ['Am9', 'C5 B4 A4 E5:2 C5'],
+    ['Em/G', 'B4:2 G4 E4:2 -'],
+    ['A7', 'A4 B4 C#5 E5:2 G5'],
+    ['D7', 'F#5 E5 D5 -:3', '-:3 F#4 A4 C5'],
+
+    ['Gmaj9', 'B4:2 A4 D5:2 G5'],
+    ['D/F#', 'F#5 E5 D5 A4:2 -'],
+    ['Em7', 'B4 G4 B4 E5:2 D5'],
+    ['Gadd9/B', 'A4:3 - B4 A4'],
+    ['Cmaj9', 'G4 E4:2 A4:2 B4'],
+    ['Am7', 'C5:2 E5 D5 C5 A4'],
+    ['D7', 'F#4 A4:2 G4 F#4 D4'],
+    ['G6', 'G4:4 -:2', '-:3 D5 B4 G4'],
+  ]),
+
+  spring: score('落樱汤烟', 68, '4/4', [
+    ['Dsus2', '-:2 A4 B4 E5:3 D5'],
+    ['G6/D', 'B4:4 A4:2 -:2', '-:5 E5 G5 D5'],
+    ['Em7', 'G4:3 A4 B4:3 D5'],
+    ['Asus4', 'A4:5 -:3', '-:4 E4 A4 B4 E5'],
+    ['D5/B', '- D5 E5:2 A5:2 G5 E5'],
+    ['Gadd9', 'D5:3 B4 A4:2 G4 -'],
+    ['Em/A', 'E4:2 G4 A4 B4:3 G4'],
+    ['Dsus2', 'A4:4 -:4', '-:3 E5 D5 A4 E4:2'],
+
+    ['Em7/B', 'B4 D5 G5:4 E5 D5'],
+    ['G6', 'E5:3 - G5:2 A5:2'],
+    ['D6sus2', 'B5:3 A5 E5:2 D5 E5'],
+    ['G/A', 'G5:4 -:4', '-:3 D5 B4 G4 A4 B4'],
+    ['Em7', '- B4 D5 E5 B5:2 A5 G5'],
+    ['D5/B', 'A5:3 E5 D5:2 B4 -'],
+    ['Gadd9', 'G4 A4 B4 D5 E5:3 D5'],
+    ['A7sus4', 'A4:5 -:3', '-:5 G5 E5 A4'],
+
+    ['Dsus2', '-:2 A4 B4 E5:2 D5 A4'],
+    ['G6/D', 'B4:3 D5 G5:2 -:2'],
+    ['Em7/B', 'E5:2 D5 B4 G4:3 A4'],
+    ['Asus4', 'E4:4 - A4 D5 E5'],
+    ['G6', 'G5:3 E5 D5:2 B4 G4'],
+    ['Dsus4', 'A4:2 G4 E4 D4:3 -'],
+    ['Em/A', '- E4 G4 A4 B4:2 A4 E4'],
+    ['D6sus2', 'D4:5 -:3', '-:2 A4 D5 E5 A5:2 -'],
+  ]),
+
+  autumn: score('岚山晚钟', 64, '4/4', [
+    ['Am9', 'E5:3 B4 C5:2 A4 -', '-:4 E4:2 C4 B3'],
+    ['Fmaj7', 'G4 A4:3 -:2 C5 E5', 'A3:3 C4 E4:2 -:2'],
+    ['G6', 'D5:2 B4 G4 E4:3 G4'],
+    ['Cmaj7', 'B4:4 -:4', '-:2 E4 G4:2 E4 D4 B3'],
+    ['Dm9', '- F4 A4 C5 E5:3 C5'],
+    ['E7sus4', 'D5:3 A4 B4:2 -:2', '-:4 D4 E4 B3:2'],
+    ['E7', 'B4 G#4:2 E4 D5:2 C5 B4'],
+    ['Am7', 'A4:5 -:3', '-:4 E5:2 C5 B4'],
+
+    ['Fmaj9', 'A4:2 C5 G5 E5:3 C5'],
+    ['G6', 'B4:2 D5 E5 B5:2 A5 G5'],
+    ['Em7', 'D5:3 E5 G5:2 -:2', '-:5 B3 D4 G4'],
+    ['Am9', 'E5:4 C5 B4 A4 -'],
+    ['Dm9', 'F4:2 E4 F4 A4:2 C5 E5'],
+    ['Am/C', 'C5:3 A4 E4:2 -:2', '-:4 B4:2 C5 E5'],
+    ['B7', 'D#5:2 B4 A4 F#4:3 B4'],
+    ['E7', 'G#4:4 -:4', '-:3 E5 B4 G#4 E4 D4'],
+
+    ['Am9', 'E5:3 B4 C5:2 E5 A5'],
+    ['Fmaj7', 'G5 E5:3 C5:2 -:2', '-:4 A3 C4 E4 G4'],
+    ['G6', 'D5:2 B4 G4 E4 G4 B4 D5'],
+    ['Cmaj7', 'B4:4 - G4 E4 D4'],
+    ['Dm7', 'F4:3 A4 C5:2 A4 F4'],
+    ['E7sus4', 'E4:2 A4 B4 D5:2 C5 A4'],
+    ['E7', 'G#4:3 E4 B4:2 - E4'],
+    ['Am9', 'A4:5 -:3', '-:2 E4 C4 B3:2 A3:2'],
+  ]),
+
+  summit: score('云海之上的风铃', 58, '4/4', [
+    ['Dmaj9', 'A5:2 -:2 E6:3 -'],
+    ['A/C#', '-:3 C#6:2 B5 -:2'],
+    ['Bm9', 'F#5:4 -:4', '-:5 D6:2 A5'],
+    ['Gmaj9', '-:6 B4 D5'],
+    ['D/A', 'A5:3 -:2 F#5:2 E5'],
+    ['Em9', 'B5:3 -:5'],
+    ['G/A', '-:2 G5:2 D5:3 -'],
+    ['Asus4', '-:8', '-:2 E6:2 - A5:2 -'],
+
+    ['Gmaj7/B', 'D6:3 B5 -:2 F#5:2'],
+    ['F#m7', '- A5 C#6:3 -:3'],
+    ['Em9', 'B5:2 - E6 G6:3 -'],
+    ['Aadd9', '-:3 E6:2 C#6:2 -'],
+    ['Bm9', 'F#6:4 -:4', '-:3 A5:2 D5:2 -'],
+    ['Gmaj9', 'E6:2 D6 B5 -:2 G5:2'],
+    ['Em7', '-:2 E5 B5 D6:3 -'],
+    ['A7sus4', 'A5:3 -:5', '-:4 G5:2 E5:2'],
+
+    ['Dmaj9', 'A5:2 -:2 E6:2 F#6 -'],
+    ['A/C#', '-:2 E6 C#6 B5:3 -'],
+    ['Bm7', 'F#5:3 -:5', '-:4 A5:2 D6:2'],
+    ['G6', '-:5 E5 G5 B5'],
+    ['D/A', 'A5:3 F#5 -:2 D5:2'],
+    ['G/A', '-:2 B4 D5 G5:2 -:2'],
+    ['Aadd9', 'E5:2 - B4 C#5:2 -:2'],
+    ['Dadd9', 'D5:4 -:4', '-:3 A5:2 E6 -:2'],
+  ]),
+
+  minigame: score('夏滨追风曲', 132, '4/4', [
+    ['F69', 'A4 C5 - D5:2 C5 A4 F4', '-:2 F5:2 - A5 G5 -'],
+    ['C7/E', 'G4:1.5 E4:0.5 G4 C5:2 Bb4 G4 -', 'E5:2 -:2 E5 G5:2 -'],
+    ['Dm7', 'A4 D5 - E5:2 F5 E5 C5', '- A5 F5 -:2 A5:2 -'],
+    ['F/A', 'A4:2 - F4 A4 C5:2 -', 'C5 - F5:2 E5 - A5 G5'],
+    ['Bbmaj7', 'D5:1.5 C5:0.5 D5 F5:2 A5 G5 F5', '-:2 A4 Bb4 - D5:2 -'],
+    ['Gm7', 'Bb4 D5 - G5:2 F5 D5 Bb4', 'D5:2 -:2 Bb5 - G5 -'],
+    ['Bb/C', 'C5:2 D5 F5 - D5:2 C5', '- Bb4 -:2 F5:2 - D5'],
+    ['C13', 'A4 G4:2 -:2 E4 G4 Bb4', 'E5 G5 - C6:2 Bb5 G5 -'],
+
+    ['Dm9', 'A4:2 - D5 F5:1.5 E5:0.5 D5 A4', '- E5 F5 A5 -:2 C6:2'],
+    ['A7b9', 'C#5 E5 - A5:2 G5 E5 C#5', 'Bb4:2 - E5 -:2 G5 -'],
+    ['Bb6', 'D5:2 F5 G5 Bb5:2 A5 G5', '- D5 -:2 F5 D5 Bb4 -'],
+    ['F/C', 'A5:1.5 G5:0.5 F5 C5:2 A4 C5 -', 'F5 - A4:2 - F5 A5 C6'],
+    ['Gm7', 'D5 G5 - Bb5:2 A5 G5 D5', '-:2 Bb4:2 D5 - F5 -'],
+    ['G7', 'B4 D5 G5:2 - F5 D5 B4', 'F5 -:2 B5 D6:2 - G5'],
+    ['C7', 'C5:1.5 E5:0.5 G5 Bb5:2 A5 G5 E5', '-:2 E5 - G5 - C6 -'],
+    ['Bb/C', 'F5 D5:2 -:2 Bb4 C5 D5', 'Bb5:2 - F5 D5 C5:2 -'],
+
+    ['F69', 'A4 C5 - D5:2 F5 C5 A4', '-:2 F5:2 - A5 C6 -'],
+    ['C7/E', 'G4 E4 G4 C5:2 E5 G5 -', 'C5:2 - G5 -:2 Bb5 G5'],
+    ['Dm7', 'A5:1.5 G5:0.5 F5 D5:2 C5 A4 -', '- F5:2 - A4 D5 F5 -'],
+    ['F/A', 'C5 A4 - F4 A4:2 C5 F5', 'E5 - F5:2 - C6:2 -'],
+    ['Bbmaj7', 'D5 F5 - G5:2 A5 F5 D5', '- A4 Bb4 - D5:2 - F5'],
+    ['Gm7', 'Bb4 D5:2 G5 F5 D5 Bb4 -', 'G5 - Bb5:2 - A5 G5 -'],
+    ['C13', 'G4:1.5 A4:0.5 Bb4 C5:2 G5 E5 C5', '- E5 G5 - A5:2 - G5'],
+    ['F69', 'F5:3 -:3 C5 A4', 'A5:2 - G5 F5 C5 -:2'],
+  ]),
+}
+
+// Reuse the samples after stopAll, never a convolver with an old tail in it.
+const rooms = new WeakMap<AudioContext, AudioBuffer>()
+function noiseGenerator(seed: number) {
+  return () => {
+    seed = (Math.imul(1664525, seed) + 1013904223) >>> 0
+    return seed / 2147483648 - 1
+  }
+}
+
+export function createIslandReverb(ctx: AudioContext): ConvolverNode {
+  const convolver = ctx.createConvolver()
+  let ir = rooms.get(ctx)
+  if (!ir) {
+    const rate = ctx.sampleRate, delay = Math.round(.018 * rate)
+    ir = ctx.createBuffer(2, Math.round(1.88 * rate), rate)
+    for (let ear = 0; ear < 2; ear++) {
+      const samples = ir.getChannelData(ear)
+      const random = noiseGenerator(371 + ear * 1031)
+      // A diffuse late field loses treble faster than bass. Low-pass the
+      // impulse itself so no extra filter needs to outlive the convolver.
+      let low = 0
+      for (let i = delay; i < samples.length; i++) {
+        const t = (i - delay) / rate
+        const cutoff = 1250 + 5100 * Math.exp(-2.6 * t)
+        low += (random() - low) * (1 - Math.exp(-2 * Math.PI * cutoff / rate))
+        samples[i] = low * Math.min(1, t * 85) * Math.exp(-3.85 * t)
+      }
+      // Stagger the first reflections by a few milliseconds between ears.
+      for (const [ms, level] of [[4 + ear, 2.8], [17 - ear * 2, -1.9], [31 + ear * 3, 1.2]]) {
+        const i = delay + Math.round(ms * rate / 1000)
+        samples[i] += level * .5
+        samples[i + 1] += level
+        samples[i + 2] += level * .5
+      }
+    }
+    rooms.set(ctx, ir)
+  }
+  convolver.normalize = true
+  convolver.buffer = ir
+  return convolver
+}
+
+function makeMixer(ctx: AudioContext, output: GainNode) {
+  const lead = ctx.createGain(), backing = ctx.createGain(), flight = ctx.createGain()
+  const dry = ctx.createGain(), room = createIslandReverb(ctx), wet = ctx.createGain()
+  const warmth = ctx.createBiquadFilter(), master = ctx.createGain()
+  dry.gain.value = .86
+  wet.gain.value = .46
+  flight.gain.value = 0
+  warmth.type = 'lowpass'
+  warmth.frequency.value = Math.min(6500, ctx.sampleRate * .44)
+  warmth.Q.value = -.8
+  for (const part of [lead, backing, flight]) {
+    part.connect(dry)
+    part.connect(room)
+  }
+  dry.connect(warmth)
+  room.connect(wet).connect(warmth)
+  warmth.connect(master).connect(output)
+  const noise = ctx.createBuffer(1, Math.ceil(ctx.sampleRate * .83), ctx.sampleRate)
+  const samples = noise.getChannelData(0), random = noiseGenerator(413)
+  for (let i = 0; i < samples.length; i++) samples[i] = random()
+  return {
+    lead, backing, flight, wet, master, noise,
+    disconnect() {
+      for (const node of [lead, backing, flight, dry, room, wet, warmth, master]) node.disconnect()
+    },
+  }
+}
+
+type Instrument = 'feltPiano' | 'acousticGuitar' | 'sakuraKoto' | 'shinobueFlute' | 'celestaBell'
+
+/** One musical note owns all of its partials, modulation, filters and transients. */
+class Voice {
+  private readonly ctx: AudioContext
+  private readonly noise: AudioBuffer
+  private readonly start: number
+  private readonly hz: number
+  private readonly held: number
+  private readonly done: (voice: Voice) => void
+  private readonly sources = new Set<AudioScheduledSourceNode>()
+  private readonly nodes: AudioNode[] = []
+  private readonly level: GainNode
+  private input: AudioNode
+
+  constructor(ctx: AudioContext, noise: AudioBuffer, start: number, hz: number, held: number,
+    volume: number, pan: number, output: GainNode, done: (voice: Voice) => void) {
+    this.ctx = ctx
+    this.noise = noise
+    this.start = start
+    this.hz = hz
+    this.held = held
+    this.done = done
+    this.level = this.own(ctx.createGain())
+    this.level.gain.value = volume
+    const stereo = this.own(ctx.createStereoPanner())
+    stereo.pan.value = pan
+    this.level.connect(stereo).connect(output)
+    this.input = this.level
+  }
+
+  private own<T extends AudioNode>(node: T): T {
+    this.nodes.push(node)
+    return node
+  }
+
+  private run(source: AudioScheduledSourceNode, duration: number) {
+    this.sources.add(source)
+    source.onended = () => {
+      source.onended = null
+      source.disconnect()
+      this.sources.delete(source)
+      if (!this.sources.size) this.dispose()
+    }
+    source.start(this.start)
+    source.stop(this.start + duration + .008)
+  }
+
+  enter(amount: number) {
+    const level = this.level.gain.value
+    this.level.gain.value = level * amount
+    this.level.gain.setTargetAtTime(level, this.start, .18)
+  }
+
+  fade(at: number) {
+    // This gain has no note envelope on it. Tails already in the room can ring out.
+    this.level.gain.setTargetAtTime(0, at, .23)
+  }
+
+  stop() {
+    this.sources.forEach(source => {
+      source.onended = null
+      source.stop()
+      source.disconnect()
+    })
+    this.sources.clear()
+    this.dispose()
+  }
+
+  private dispose() {
+    for (const node of this.nodes) node.disconnect()
+    this.done(this)
+  }
+
+  private soundboard(bright: number, dark: number, seconds: number) {
+    const filter = this.own(this.ctx.createBiquadFilter())
+    filter.type = 'lowpass'
+    filter.Q.value = -.7
+    const limit = this.ctx.sampleRate * .44
+    filter.frequency.setValueAtTime(Math.min(limit, bright), this.start)
+    filter.frequency.exponentialRampToValueAtTime(Math.min(limit, dark), this.start + seconds)
+    filter.connect(this.level)
+    this.input = filter
+  }
+
+  private oscillator(hz: number, detune = 0) {
+    const osc = this.ctx.createOscillator()
+    osc.type = 'sine'
+    osc.frequency.setValueAtTime(hz, this.start)
+    osc.detune.setValueAtTime(detune, this.start)
+    return osc
+  }
+
+  // Two-stage decay: the strike subsides quickly, leaving a much quieter string.
+  private string(ratio: number, amplitude: number, attack: number, life: number, cents = 0) {
+    if (this.hz * ratio >= this.ctx.sampleRate * .46) return
+    const osc = this.oscillator(this.hz * ratio, cents)
+    const envelope = this.own(this.ctx.createGain())
+    const a = envelope.gain, t = this.start
+    a.setValueAtTime(0, t)
+    a.linearRampToValueAtTime(amplitude, t + attack)
+    a.exponentialRampToValueAtTime(amplitude * .36, t + life * .24)
+    a.exponentialRampToValueAtTime(amplitude * .006, t + life * .93)
+    a.linearRampToValueAtTime(0, t + life)
+    osc.connect(envelope).connect(this.input)
+    this.run(osc, life)
+    return osc
+  }
+
+  private air(center: number, level: number, duration: number, attack: number) {
+    const source = this.ctx.createBufferSource()
+    source.buffer = this.noise
+    source.loop = true
+    const band = this.own(this.ctx.createBiquadFilter())
+    band.type = 'bandpass'
+    band.frequency.value = Math.min(this.ctx.sampleRate * .42, center)
+    band.Q.value = .85
+    const envelope = this.own(this.ctx.createGain())
+    const a = envelope.gain, t = this.start
+    a.setValueAtTime(0, t)
+    a.linearRampToValueAtTime(level, t + attack)
+    a.exponentialRampToValueAtTime(level * .23, t + duration * .5)
+    a.linearRampToValueAtTime(0, t + duration)
+    source.connect(band).connect(envelope).connect(this.input)
+    this.run(source, duration)
+  }
+
+  feltPiano() {
+    const life = Math.min(4.2, .88 + this.held * 1.12)
+    this.soundboard(2900 + 3 * this.hz, 490 + this.hz * 1.28, life * .64)
+    this.string(1, .54, .012, life, -2.5)
+    this.string(1, .45, .016, life * .94, 2.5)
+    this.string(2, .21, .008, life * .61)
+    this.string(3, .084, .006, life * .32, 3)
+    this.air(1150, .18, .044, .003)
+  }
+
+  acousticGuitar() {
+    const life = Math.min(2.6, .56 + this.held)
+    this.soundboard(4100, 680 + this.hz, life * .45)
+    this.string(1, .86, .006, life, 5)?.detune.linearRampToValueAtTime(0, this.start + .055)
+    this.string(2, .32, .004, life * .64)
+    this.string(3.005, .17, .003, life * .39)
+    this.string(4.012, .067, .002, life * .22)
+    this.air(2050, .11, .036, .002)
+    // A short, broad body resonance excited by the pick, independent of fret.
+    this.air(158, .52, .19, .007)
+  }
+
+  sakuraKoto() {
+    const life = Math.min(3.3, .96 + this.held)
+    for (const [ratio, level, decay] of [[1, .9, 1], [2.002, .34, .64], [3.01, .19, .4], [5.02, .08, .19]]) {
+      const string = this.string(ratio, level, .004, life * decay, 10)
+      if (!string) continue
+      const bend = string.detune, t = this.start
+      bend.linearRampToValueAtTime(0, t + .048)
+      if (decay > .5) {
+        bend.linearRampToValueAtTime(0, t + .19)
+        bend.linearRampToValueAtTime(13, t + .29)
+        bend.linearRampToValueAtTime(-3, t + .41)
+        bend.linearRampToValueAtTime(0, t + .54)
+      }
+    }
+    this.air(3200, .09, .028, .002)
+  }
+
+  shinobueFlute() {
+    const t = this.start, life = this.held + .13
+    const attack = Math.min(.092, this.held * .33)
+    this.air(1500 + this.hz, .078, life, attack * .55)
+    let vibrato: GainNode | undefined
+    if (this.held > .25) {
+      const lfo = this.oscillator(5.06)
+      vibrato = this.own(this.ctx.createGain())
+      vibrato.gain.value = 0
+      vibrato.gain.setValueAtTime(0, t + .2)
+      vibrato.gain.linearRampToValueAtTime(11, t + Math.min(.62, this.held))
+      lfo.connect(vibrato)
+      this.run(lfo, life)
+    }
+    for (const [ratio, level] of [[1, .76], [2, .116], [3, .042]]) {
+      if (this.hz * ratio >= this.ctx.sampleRate * .46) continue
+      const osc = this.oscillator(this.hz * ratio, -16)
+      osc.detune.linearRampToValueAtTime(0, t + attack)
+      vibrato?.connect(osc.detune)
+      const volume = this.own(this.ctx.createGain())
+      const a = volume.gain
+      a.setValueAtTime(0, t)
+      a.linearRampToValueAtTime(level, t + attack)
+      a.linearRampToValueAtTime(level * .85, t + this.held * .65)
+      a.linearRampToValueAtTime(level * .64, t + this.held)
+      a.linearRampToValueAtTime(0, t + life)
+      osc.connect(volume).connect(this.input)
+      this.run(osc, life)
+    }
+  }
+
+  celestaBell() {
+    const life = this.held < .2 ? .56 : Math.min(3.8, 1.14 + this.held)
+    this.string(1, .84, .009, life)
+    this.string(2.018, .19, .006, life * .48)
+    this.string(2.73, .18, .003, life * .23)
+    this.string(5.41, .067, .002, life * .115)
+  }
+}
+
+// Each stroke is [eighth, ...voicing indices]. Multiple strings roll together.
+type Pattern = readonly [number, number, ...number[]][]
+const picking: Record<MusicTheme, [Pattern, Pattern]> = {
+  harbor: [
+    [[0, 0], [1, 1], [2, 2, 3], [3, 1], [4, 0], [5, 2], [6, 4, 1], [7, 2]],
+    [[0, 0, 1], [1, 2], [2.5, 4], [3, 2], [4, 1], [5, 2, 3], [7, 1]],
+  ],
+  terrace: [
+    [[0, 0], [1, 1], [2, 3], [3, 1, 2], [5, 2]],
+    [[0, 0, 1], [2, 2], [3, 3], [4, 2], [5, 1]],
+  ],
+  spring: [
+    [[0, 0], [1, 1], [1.5, 2], [2, 3], [4, 1], [5.5, 4], [6, 2]],
+    [[0, 0, 2], [2, 1], [3, 2], [4, 4], [6, 3], [6.5, 2], [7, 1]],
+  ],
+  autumn: [
+    [[0, 0], [2, 1, 2], [4, 3], [6, 1]],
+    [[0, 0, 1], [3, 4], [4, 2], [5, 1]],
+  ],
+  summit: [[[0, 1], [4, 4]], [[2, 2]]],
+  minigame: [
+    [[0, 0], [1.5, 2, 3], [3, 1, 2], [4, 0], [5, 2, 3], [6.5, 1, 2]],
+    [[0, 0, 1], [1, 2], [2.5, 3, 2], [4, 1], [5.5, 2, 3], [7, 1]],
+  ],
+}
+
+const accompaniment: Record<MusicTheme, Instrument> = {
+  harbor: 'acousticGuitar', terrace: 'acousticGuitar', spring: 'sakuraKoto',
+  autumn: 'feltPiano', summit: 'feltPiano', minigame: 'acousticGuitar',
+}
+
+function soloist(theme: MusicTheme, bar: number): Instrument {
+  if (theme === 'spring') return 'shinobueFlute'
+  if (theme === 'terrace') return bar % 4 < 2 ? 'shinobueFlute' : 'acousticGuitar'
+  if (theme === 'autumn' && (bar < 8 || bar >= 16)) return 'celestaBell'
+  if (theme === 'summit' && bar % 4 === 1) return 'celestaBell'
+  return 'feltPiano'
+}
+
+const phraseShape = [.9, .86, .98, .83, .95, .87, 1, .76]
+const windFigure = [1, 2, 3, 4, 3, 2, 4, 2]
+
+/**
+ * Feed setContextState a snapshot and tick with AudioContext.currentTime each
+ * frame. Skip ticks and call stopAll() for exclusive cutscenes or teardown.
+ * The next unpaused tick can start a fresh performance on the same output.
+ */
+export class GhibliComposer {
+  private readonly ctx: AudioContext
+  private readonly output: GainNode
+  private readonly voices = new Set<Voice>()
+  private mix?: ReturnType<typeof makeMixer>
+  private selected: MusicTheme = 'harbor'
+  private playing?: MusicTheme
+  private nextAt?: number
+  private enteredAt = -Infinity
+  private step = 0
+  private tempo = 1
+  private resting = false
+  private paused = false
+  private lift = 0
+  private takeoff = false
+  private launchAt = -Infinity
+  private lastChord?: readonly number[]
+
+  constructor(ctx: AudioContext, output: GainNode) {
+    this.ctx = ctx
+    this.output = output
+  }
+
+  /** Logical destination. The audible handoff occurs on the next musical beat. */
+  getActiveTheme() { return this.selected }
+  get arrangedTheme() { return this.playing ?? null }
+  get scheduled() { return this.voices.size }
+
+  setContextState(state: MusicContextState) {
+    this.selected = themeFor(state)
+    const resting = !!state.resting, paused = !!state.paused
+    const gliding = state.gliding ?? state.mode === 'glide'
+    const speed = state.glideSpeed ?? state.speed ?? 0
+    const dive = Number.isFinite(speed) ? Math.min(1, Math.max(0, (speed - 8) / 16)) : 0
+    // Quantize control updates, not note pitches. Avoid scheduling ramps every frame.
+    const lift = gliding && !resting && !paused ? .35 + .65 * Math.round(dive * 32) / 32 : 0
+    if (resting === this.resting && paused === this.paused && lift === this.lift) return
+    if (paused && !this.paused) {
+      this.nextAt = undefined
+      this.voices.forEach(voice => voice.fade(this.ctx.currentTime))
+    }
+    if (!lift || !this.lift) this.takeoff = !!lift
+    this.resting = resting
+    this.paused = paused
+    this.lift = lift
+    this.balance()
+  }
+
+  private balance() {
+    if (!this.mix) return
+    const now = this.ctx.currentTime
+    const { master, lead, backing, flight, wet } = this.mix
+    master.gain.setTargetAtTime(this.paused ? 0 : .94, now, .075)
+    lead.gain.setTargetAtTime(this.resting ? .83 : 1, now, .21)
+    backing.gain.setTargetAtTime(this.resting ? .32 : .88, now, .28)
+    flight.gain.setTargetAtTime(this.lift, now, this.lift ? .12 : .28)
+    wet.gain.setTargetAtTime(.46 + .39 * this.lift, now, .29)
+  }
+
+  tick(nowSeconds = this.ctx.currentTime) {
+    if (this.paused || this.ctx.state !== 'running' || !Number.isFinite(nowSeconds)) return
+    if (!this.mix) {
+      this.mix = makeMixer(this.ctx, this.output)
+      this.balance()
+    }
+    const now = Math.max(this.ctx.currentTime, nowSeconds)
+    // Opening the cape is a gesture, not a metrical event. Answer immediately
+    // even between slow summit pulses, then rejoin the existing subdivision.
+    if (this.takeoff) {
+      const chord = this.lastChord ?? islandScores[this.selected].bars[0].voicing
+      this.play('celestaBell', chord[1] + 24, now + .016, .64, .043, .08, this.mix.flight)
+      this.launchAt = now
+      this.takeoff = false
+    }
+    // Recover from a background tab or a slow frame without replaying missed notes.
+    if (this.nextAt === undefined || this.nextAt < now - .08) this.nextAt = now + .012
+    while (this.nextAt < now + .15) {
+      const at = Math.max(now + .004, this.nextAt)
+      const beat = this.playing === 'terrace' ? 6 : 4
+      if (this.playing !== this.selected && this.step % beat === 0) {
+        this.voices.forEach(voice => voice.fade(at))
+        this.enteredAt = this.playing ? at : -Infinity
+        this.playing = this.selected
+        this.step = 0
+      }
+      const theme = this.playing ?? this.selected, score = islandScores[theme]
+      const stepsPerBar = score.meter === '6/8' ? 12 : 16
+      const bar = Math.floor(this.step / stepsPerBar)
+      const eighth = (this.step % stepsPerBar) / 2
+      this.tempo += ((this.resting ? .78 : 1) - this.tempo) * .2
+      const unit = 30 / (score.bpm * this.tempo)
+      this.arrange(theme, bar, eighth, at, unit)
+      this.step = (this.step + 1) % (score.bars.length * stepsPerBar)
+      this.nextAt += unit / 2
+    }
+  }
+
+  private arrange(theme: MusicTheme, bar: number, eighth: number, at: number, unit: number) {
+    const mix = this.mix!, measure = islandScores[theme].bars[bar]
+    const chord = measure.voicing
+    this.lastChord = chord
+    const dynamic = phraseShape[bar % 8] * (bar >= 8 && bar < 16 ? 1.08 : 1)
+    const lead = soloist(theme, bar)
+    const solo = this.resting && lead !== 'shinobueFlute' ? 'feltPiano' : lead
+    for (const note of measure.melody) {
+      if (note.at !== eighth || note.midi === null) continue
+      const accent = eighth === 0 || note.length >= 2 ? 1 : .87
+      this.play(solo, note.midi, at, note.length * unit * (theme === 'minigame' ? .66 : .92),
+        .091 * dynamic * accent, .09, mix.lead)
+    }
+    if (!this.resting) {
+      const answer = theme === 'spring' ? 'sakuraKoto' : theme === 'terrace' ? 'acousticGuitar'
+        : lead === 'celestaBell' ? 'feltPiano' : 'celestaBell'
+      for (const note of measure.answer) {
+        if (note.at !== eighth || note.midi === null) continue
+        this.play(answer, note.midi, at + .011, note.length * unit * .8, .052 * dynamic, .32, mix.backing)
+      }
+    }
+
+    const pattern = picking[theme][bar % 2]
+    for (const stroke of pattern) {
+      if (stroke[0] !== eighth || (this.resting && eighth !== 0 && eighth !== 3 && eighth !== 4)) continue
+      // At phrase ends, leave the last beat open for the soloist's pickup.
+      if (bar % 8 === 7 && eighth >= (theme === 'terrace' ? 4 : 6)) continue
+      const spacing = .015 + ((bar * 7 + eighth * 2) % 11) * .001
+      for (let i = 1; i < stroke.length; i++) {
+        if (this.resting && i > 1) break
+        const index = Math.min(chord.length - 1, stroke[i])
+        const volume = (index === 0 ? .057 : .037) * dynamic / Math.sqrt(stroke.length - 1)
+        const held = theme === 'minigame' ? .15 : unit * (index === 0 ? 3.4 : 1.74)
+        this.play(accompaniment[theme], chord[index], at + (i - 1) * spacing, held,
+          volume, -.27 + .043 * index, mix.backing)
+      }
+    }
+
+    if (this.lift && at - this.launchAt >= .1) {
+      const pulse = Math.floor(eighth)
+      const subdivision = this.lift > .72 && pulse % 2 === 1
+      if (Number.isInteger(eighth) || subdivision) {
+        const turn = (pulse + (bar % 2) * 3 + (Number.isInteger(eighth) ? 0 : 2)) % windFigure.length
+        const index = Math.min(chord.length - 1, windFigure[turn])
+        const bell = turn % 4 === 0
+        this.play(bell ? 'celestaBell' : 'sakuraKoto', chord[index] + 24, at + .009,
+          unit * 1.28, bell ? .043 : .029, Math.sin(turn * 1.7) * .63, mix.flight)
+      }
+    }
+  }
+
+  private play(instrument: Instrument, midi: number, at: number, held: number,
+    volume: number, pan: number, bus: GainNode) {
+    const voice = new Voice(this.ctx, this.mix!.noise, at, midiToHz(midi), held,
+      volume, pan, bus, finished => this.voices.delete(finished))
+    this.voices.add(voice)
+    const elapsed = at - this.enteredAt
+    if (elapsed < .64) voice.enter(.36 + elapsed)
+    voice[instrument]()
+  }
+
+  stopAll() {
+    this.voices.forEach(voice => voice.stop())
+    this.mix?.disconnect()
+    this.mix = undefined
+    this.playing = undefined
+    this.enteredAt = this.launchAt = -Infinity
+    this.lastChord = undefined
+    this.nextAt = undefined
+    this.step = 0
+    this.tempo = 1
+    this.takeoff = !!this.lift
+  }
+}

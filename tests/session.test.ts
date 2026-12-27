@@ -1,0 +1,208 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import * as THREE from 'three'
+import { Expedition, neighbors } from '../src/game/expedition'
+import { buildings, benches, easels } from '../src/world/islandLayout'
+import { idle } from '../src/player/playerPhysics'
+import { Flight, Rally, rings } from '../src/game/activities'
+import { summerGames } from '../src/entities/summer'
+
+// Run the real main.ts bindings and fixed-step loop without a GPU or browser.
+// Only the rendering backends, frame scheduling and DOM surface are stand-ins.
+let focused: Control
+class Control extends EventTarget {
+  style = {}
+  open = false
+  hidden = false
+  innerHTML = ''
+  children: Control[] = []
+  attributes = new Map<string, string>()
+  classList = { add() {}, remove() {}, toggle() {} }
+  onclick?: () => void
+  click() { this.onclick?.() }
+  focus() { focused = this }
+  setAttribute(k: string, v: string) { this.attributes.set(k, v) }
+  getAttribute(k: string) { return this.attributes.get(k) }
+  showModal() { this.open = true }
+  close() { this.open = false; this.dispatchEvent(new Event('close')) }
+  append(child: Control) { this.children.push(child) }
+  replaceChildren() { this.children = [] }
+  querySelectorAll(selector: string) { return selector === 'nav button' ? tabs : this.children }
+  querySelector(selector: string) {
+    if (selector === '#wear') return null
+    return selector === 'button' ? this.children[0] : control(selector)
+  }
+}
+const tabs = Array.from({length:4}, () => new Control())
+const nodes = new Map<string, Control>()
+function control(id: string) {
+  if (!nodes.has(id)) nodes.set(id, new Control())
+  return nodes.get(id)!
+}
+const browser = new EventTarget()
+const drawWorld = vi.fn()
+let journey: Expedition
+const state = () => JSON.parse(window.render_game_to_text())
+const advance = (ms = 25) => window.advanceTime(ms)
+function send(code: string, type = 'keydown') {
+  browser.dispatchEvent(Object.assign(new Event(type, {cancelable:true}), {code}))
+}
+function tap(code: string, ms = 25) {
+  send(code)
+  advance(ms)
+  send(code, 'keyup')
+}
+
+beforeAll(async () => {
+  vi.stubGlobal('window', Object.assign(browser, { setTimeout: () => 0 }))
+  vi.stubGlobal('innerWidth', 1280)
+  vi.stubGlobal('innerHeight', 720)
+  vi.stubGlobal('requestAnimationFrame', () => 0)
+  vi.stubGlobal('localStorage', {getItem: () => null, setItem() {}})
+  vi.stubGlobal('document', Object.assign(new EventTarget(), {
+    getElementById: control, createElement: () => new Control(),
+  }))
+  const score = vi.spyOn(Expedition.prototype, 'updateScore')
+  const models = await import('../src/render/models')
+  vi.spyOn(models, 'loadModels').mockResolvedValue() // GLBs loaded by models.setup.mjs
+  const pixel = await import('../src/render/pixelRenderer')
+  vi.doMock('../src/render/pixelRenderer', () => ({ ...pixel, PixelRenderer: class {
+    style = 0
+    resize(index = this.style) { this.style = index }
+    draw() {}
+  }}))
+  vi.doMock('../src/world/worldBuilder', () => ({ buildWorld: () => ({ scene:new THREE.Scene(), update:drawWorld }) }))
+  vi.doMock('../src/entities/npcs', () => ({ islanders: () => vi.fn() }))
+  vi.doMock('../src/entities/trinkets', () => ({ souvenirs: () => vi.fn() }))
+  vi.doMock('../src/entities/summer', () => ({ summerGames: () => vi.fn() }))
+  vi.doMock('../src/entities/festival', () => ({ festival: () => vi.fn() }))
+  await import('../src/main')
+  journey = score.mock.instances[0] as Expedition
+  expect(state().opening).toBe(0)
+  advance(6000)
+  expect(state().camera.view).toBe('follow')
+})
+afterAll(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
+beforeEach(() => {
+  tap('Escape')
+  control('return').click()
+  advance(160)
+})
+
+describe('实际按键和原生窗口事件', () => {
+  it.each(['Escape','Tab','blur','conversation','sketch'])('P1-02 空中短按被 %s 打断时不旋尾', route => {
+    const player = journey.player
+    const site = route === 'conversation' ? neighbors.松伯 : route === 'sketch' ? easels[2] : player
+    Object.assign(player, {x:site.x, z:site.z, y:site.y+2.8, mode:'air', grounded:0, coyote:0, fluff:3, capacity:3})
+    send('Space')
+    advance(75)
+    expect(player.pendingSpin).toBe(true)
+    if (route === 'blur') browser.dispatchEvent(new Event('blur'))
+    else tap(route === 'conversation' || route === 'sketch' ? 'KeyE' : route)
+    expect(player.pendingSpin).toBe(false)
+    send('Space','keyup')
+    if (route === 'sketch') {
+      expect(state().camera.view).toBe('sketch')
+      tap('Escape')
+    } else if (route !== 'blur') {
+      const modal = control(route === 'Tab' ? 'journal' : route === 'Escape' ? 'menu' : route)
+      expect(modal.open).toBe(true)
+      modal.close()
+    }
+    advance(75)
+    expect([state().dialogue, state().paused, state().camera.view, player.spin, player.fluff]).toEqual([null,false,'follow',0,3])
+  })
+  it.each(['Escape','Tab'])('P2 %s 静止时不上传动态矩阵，尺寸变化只重绘一次', code => {
+    tap(code)
+    const count = drawWorld.mock.calls.length
+    advance(500)
+    if (code === 'Tab') {
+      expect(focused).toBe(tabs[0])
+      expect(control('article').innerHTML).toContain('已集灯果 0 / 10')
+      tap('ArrowRight')
+      expect(focused).toBe(tabs[1])
+      expect(focused.getAttribute('aria-pressed')).toBe('true')
+    }
+    expect(drawWorld).toHaveBeenCalledTimes(count)
+    browser.dispatchEvent(new Event('resize'))
+    advance()
+    advance(500)
+    expect(drawWorld).toHaveBeenCalledTimes(count + 1)
+    control(code === 'Tab' ? 'journal' : 'menu').dispatchEvent(new Event('cancel'))
+    expect(state().paused).toBe(false)
+  })
+  it('P2 开场两秒内取消不记登顶，之后结束可记初奏', () => {
+    Object.assign(journey.player, buildings.tower)
+    advance(150)
+    tap('KeyE', 1800)
+    expect(state().performance.time).toBeGreaterThan(1)
+    tap('Escape')
+    expect(journey.summitPlayed).toBe(false)
+    tap('KeyR', 2100)
+    tap('Escape')
+    expect(journey.summitPlayed).toBe(true)
+  })
+  it('菜单重置需确认，取消保留进度，确认后可跳过开场', () => {
+    journey.grant('fruit-2')
+    tap('Escape')
+    control('newJourney').click()
+    control('keepSave').click()
+    control('resetSave').click()
+    expect(journey.player.capacity).toBe(2)
+    control('newJourney').click()
+    control('resetSave').click()
+    expect([state().capacity, state().opening]).toEqual([1,0])
+    tap('Space')
+    expect([state().opening, state().player.mode]).toEqual([6,'walk'])
+  })
+  it.each(benches)('在 $name 坐下，环视不离座，移动起身', bench => {
+    Object.assign(journey.player,bench)
+    tap('KeyE')
+    expect(state().rest).toBe(bench.name)
+    const yaw = state().camera.yaw
+    tap('ArrowLeft',300)
+    expect(state().camera.yaw).not.toBe(yaw)
+    expect(state().rest).toBe(bench.name)
+    tap('KeyW')
+    expect(state().rest).toBeNull()
+  })
+})
+
+it('P2 羽子板绿圈与挥拍判定一致，时间到了但站得远时仍为黄圈', () => {
+  const scene = new THREE.Scene(), player = journey.player
+  const game = new Rally(player)
+  const gradient = {addColorStop() {}}
+  const canvas = vi.spyOn(document, 'createElement').mockReturnValue({
+    getContext: () => ({createRadialGradient: () => gradient, fillRect() {}}),
+  } as unknown as HTMLCanvasElement)
+  const avatar = new THREE.Group(), draw = summerGames(scene, avatar)
+  canvas.mockRestore()
+  const marker = scene.children[0].children.find(o => o instanceof THREE.Mesh && o.geometry instanceof THREE.RingGeometry) as THREE.Mesh<THREE.RingGeometry, THREE.MeshBasicMaterial>
+  const check = (expected: boolean) => {
+    draw(game, 1, player)
+    expect(game.canHit(player)).toBe(expected)
+    expect(marker.material.color.getHex() === 0x36ffc1).toBe(expected)
+  }
+  check(false)
+  game.step(1.9, idle(), journey, () => {})
+  check(true)
+  player.x += 3
+  check(false)
+  expect(avatar.getObjectByName('HagoitaPaddle')?.visible).toBe(true)
+  expect(scene.getObjectByName('Shuttlecock')?.position).toMatchObject(game.ball)
+  const flight = new Flight(player)
+  draw(flight, 2, player)
+  expect(avatar.getObjectByName('HagoitaPaddle')?.visible).toBe(false)
+  const course = scene.getObjectsByProperty('name', 'BreezeRing')
+  expect(course).toHaveLength(6)
+  course.forEach((root, index) => {
+    const { x, y, z, radius, yaw } = rings[index]
+    expect(root.position.toArray()).toEqual([x, y, z])
+    expect(root.rotation.y).toBe(-yaw)
+    expect(root.scale.x).toBe(radius)
+  })
+  flight.passed = 3
+  draw(flight, 3, player)
+  expect(course.map(root => root.visible)).toEqual([false, false, false, true, true, true])
+  draw(undefined, 4, player)
+  expect(course.every(root => !root.visible)).toBe(true)
+})

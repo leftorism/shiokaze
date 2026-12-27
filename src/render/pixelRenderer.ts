@@ -1,0 +1,216 @@
+import * as THREE from 'three'
+
+export const styles = [
+  { name: '吉卜力水粉原画', scale: 1 }, { name: '绘本微像素', scale: 2 }, { name: '复古脆像素', scale: 3.5 },
+]
+export const time = { value: 0 }
+export const breeze = { value: new THREE.Vector2() }
+export const mist = { value: 0 }
+const sun = new THREE.Vector3(.55, .83, .36).normalize()
+const shadowMap = { value: null as THREE.DepthTexture | null }
+const lightSpace = { value: new THREE.Matrix4() }
+const subject = { value: new THREE.Vector3() }
+export const noiseGLSL = `
+  float hash21(vec2 point){
+    vec3 cell=fract(vec3(point.xyx)*vec3(.1031,.1030,.0973));
+    cell+=dot(cell,cell.yzx+33.33);
+    return fract((cell.x+cell.y)*cell.z);
+  }
+  float wash(vec2 point){
+    vec2 base=floor(point), offset=fract(point);
+    offset=offset*offset*(3.-2.*offset);
+    return mix(mix(hash21(base),hash21(base+vec2(1,0)),offset.x),
+      mix(hash21(base+vec2(0,1)),hash21(base+1.),offset.x),offset.y);
+  }`
+
+const materials = new Map<string, THREE.ShaderMaterial>()
+export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud' | 'painted' = 'solid', occluder = kind === 'leaves') {
+  const key = `${tint}-${kind}-${occluder}`
+  const cached = materials.get(key)
+  if (cached) return cached
+  const material = new THREE.ShaderMaterial({
+    vertexColors: kind === 'land' || kind === 'painted',
+    side: kind === 'painted' ? THREE.DoubleSide : THREE.FrontSide,
+    defines: occluder ? { CAMERA_OCCLUDER: 1 } : {},
+    uniforms: { time, mist, breeze, shadowMap, lightSpace, subject, sun: { value: sun }, tint: { value: new THREE.Color(tint) },
+      sway: { value: kind === 'leaves' ? 1 : 0 }, cloud: { value: kind === 'cloud' ? 1 : 0 } },
+    vertexShader: `
+      uniform float time, sway;
+      uniform vec2 breeze;
+      uniform vec3 tint;
+      varying vec3 world, pigment, norm;
+      void main(){
+        vec4 local=vec4(position,1.);
+        vec3 normalObject=normal;
+        pigment=tint;
+        #ifdef USE_INSTANCING
+          local=instanceMatrix*local;
+          normalObject=mat3(instanceMatrix)*(normal/vec3(dot(instanceMatrix[0].xyz,instanceMatrix[0].xyz),dot(instanceMatrix[1].xyz,instanceMatrix[1].xyz),dot(instanceMatrix[2].xyz,instanceMatrix[2].xyz)));
+        #endif
+        #ifdef USE_INSTANCING_COLOR
+          pigment*=instanceColor;
+        #endif
+        #if defined(USE_COLOR) || defined(USE_COLOR_ALPHA)
+          pigment*=color.rgb;
+        #endif
+        world=(modelMatrix*local).xyz;
+        world.xz+=sway*.24*breeze*sin(world.y*.58+time*1.7+world.x*.28+world.z*.21);
+        norm=normalize(vec3(vec4(normalMatrix*normalObject,0.)*viewMatrix));
+        gl_Position=projectionMatrix*viewMatrix*vec4(world,1.);
+      }`,
+    fragmentShader: `
+      uniform mat4 lightSpace;
+      uniform sampler2D shadowMap;
+      uniform vec3 sun, subject;
+      uniform float mist, cloud;
+      varying vec3 world, pigment, norm;
+      ${noiseGLSL}
+      float sunlight(vec3 normal){
+        vec3 coord=(lightSpace*vec4(world+normal*.085,1.)).xyz*.5+.5;
+        float border=max(abs(coord.x-.5),abs(coord.y-.5));
+        if(border>.5 || coord.z>1. || coord.z<0.)return 1.;
+        float visibility=0.;
+        for(int row=-1;row<=1;row++)for(int col=-1;col<=1;col++){
+          visibility+=step(coord.z-.00036,textureLod(shadowMap,coord.xy+vec2(float(row),float(col))/2048.,0.).r);
+        }
+        return mix(visibility/9.,1.,smoothstep(.43,.5,border));
+      }
+      void main(){
+        vec3 normal=normalize(norm);
+        vec3 view=normalize(cameraPosition-world);
+        float dist=length(cameraPosition-world);
+        float lambert=dot(normal,sun);
+        if(cloud>.5){
+          vec3 milk=mix(vec3(.53,.78,.98),vec3(.995,.996,.96),smoothstep(-.64,.22,lambert+normal.y*.5));
+          gl_FragColor=vec4(milk,1.);return;
+        }
+        #ifdef CAMERA_OCCLUDER
+          vec3 ray=subject-cameraPosition;
+          float along=dot(world-cameraPosition,normalize(ray));
+          if(along<length(ray)-.32 && along>0.){
+            float gap=length(world-cameraPosition-normalize(ray)*along);
+            float radius=.56+min(1.28,along*.14);
+            float coverage=1.-smoothstep(radius*.48,radius,gap);
+            if(hash21(floor(gl_FragCoord.xy))<coverage*.97) discard;
+          }
+        #endif
+        vec2 brush=world.xz+world.y*vec2(.48,.63);
+        float paint=wash(brush*1.4)*.055+wash(brush*.33)*.09-.065;
+        float light=lambert+paint;
+        float bands=(.22*smoothstep(-.32,-.17,light)+.52*smoothstep(.02,.14,light)+.26*smoothstep(.51,.68,light))*sunlight(normal);
+        vec3 cool=pigment*vec3(.36,.60,.79)+vec3(.025,.073,.132)*(.72+normal.y*.23);
+        vec3 warm=pigment*vec3(1.11,1.035,.895)+vec3(.035,.024,.009);
+        vec3 color=mix(cool,warm,bands)*(1.+paint);
+        color+=pow(1.-clamp(dot(normal,view),0.,1.),3.)*max(0.,lambert)*vec3(.32,.29,.16);
+        float haze=1.-exp(-max(0.,dist-14.)*(.00265+mist*.013));
+        haze*=1.-.65*smoothstep(68.,240.,cameraPosition.y);
+        color=mix(color,mix(vec3(.49,.81,.92),vec3(.85,.93,.95),mist),haze);
+        gl_FragColor=vec4(color,1.);
+      }`,
+  })
+  materials.set(key, material)
+  return material
+}
+
+export class PixelRenderer {
+  readonly renderer: THREE.WebGLRenderer
+  private target = new THREE.WebGLRenderTarget(1, 1, { depthTexture: new THREE.DepthTexture(1, 1), minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter })
+  private shadows = new THREE.WebGLRenderTarget(2048, 2048, { depthTexture: new THREE.DepthTexture(2048, 2048) })
+  private depth = new THREE.MeshDepthMaterial({ side: THREE.DoubleSide })
+  private light = new THREE.OrthographicCamera(-57, 57, 57, -57, 1, 350)
+  private center = new THREE.Vector3(0, -999, 0)
+  private lastShadow = -Infinity
+  private screen = new THREE.Scene()
+  private lens = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1)
+  private uniforms = {
+    image: { value: this.target.texture }, zBuffer: { value: this.target.depthTexture },
+    texel: { value: new THREE.Vector2() }, planes: { value: new THREE.Vector2() }, scale: { value: 1 },
+  }
+  style = 0
+  private shadowCalls = 0
+  private shadowTriangles = 0
+
+  get metrics() {
+    const { calls, triangles } = this.renderer.info.render
+    return { calls, triangles, shadowCalls: this.shadowCalls, shadowTriangles: this.shadowTriangles,
+      width: this.target.width, height: this.target.height }
+  }
+
+  constructor(canvas: HTMLCanvasElement) {
+    this.renderer = new THREE.WebGLRenderer({ canvas, powerPreference: 'high-performance' })
+    this.renderer.info.autoReset = false
+    this.light.layers.set(1)
+    shadowMap.value = this.shadows.depthTexture
+    this.screen.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({
+      uniforms: this.uniforms, depthTest: false, depthWrite: false,
+      vertexShader: `varying vec2 screenUV; void main(){screenUV=uv;gl_Position=vec4(position.xy,0.,1.);}`,
+      fragmentShader: `
+        varying vec2 screenUV;
+        uniform sampler2D image,zBuffer;
+        uniform vec2 texel, planes;
+        uniform float scale;
+        ${noiseGLSL}
+        float linearDepth(vec2 coord){
+          float depth=texture2D(zBuffer,coord).r;
+          return planes.x*planes.y/(planes.y-depth*(planes.y-planes.x));
+        }
+        float ink(vec2 coord,vec2 axis,float depth){
+          float left=linearDepth(coord-axis)-depth, right=linearDepth(coord+axis)-depth;
+          return smoothstep(.013,.048,(left+right)/max(depth,2.)) * step(0.,max(left,right));
+        }
+        void main(){
+          vec2 coord=(floor(screenUV/texel)+.5)*texel;
+          float depth=linearDepth(coord);
+          float edge=max(ink(coord,vec2(texel.x,0.),depth),ink(coord,vec2(0.,texel.y),depth));
+          vec3 color=texture2D(image,coord).rgb;
+          if(scale<1.5){
+            vec3 neighbors=texture2D(image,coord+vec2(texel.x,0.)).rgb+texture2D(image,coord-vec2(texel.x,0.)).rgb
+              +texture2D(image,coord+vec2(0.,texel.y)).rgb+texture2D(image,coord-vec2(0.,texel.y)).rgb;
+            color=mix(color,neighbors*.25,.19);
+          }
+          color=mix(color,color*vec3(.18,.32,.44)+vec3(.011,.025,.038),edge*(.31+.025*scale)*(1.-smoothstep(50.,170.,depth)));
+          color*=1.+(hash21(coord/texel)-.5)*.036;
+          color+=vec3(.012,.008,.002)*smoothstep(.38,.94,color.g);
+          gl_FragColor=vec4(color,1.);
+          #include <colorspace_fragment>
+        }`,
+    })))
+    this.resize()
+  }
+
+  resize(style = this.style) {
+    this.style = style
+    const pixelScale = styles[style].scale
+    const width = Math.round(innerWidth * devicePixelRatio), height = Math.round(innerHeight * devicePixelRatio)
+    this.renderer.setSize(width, height, false)
+    this.target.setSize(Math.max(1, Math.round(width / pixelScale)), Math.max(1, Math.round(height / pixelScale)))
+    this.uniforms.texel.value.set(1 / this.target.width, 1 / this.target.height)
+    this.uniforms.scale.value = pixelScale
+  }
+
+  draw(scene: THREE.Scene, camera: THREE.PerspectiveCamera, focus: THREE.Vector3) {
+    this.renderer.info.reset()
+    this.shadowCalls = this.shadowTriangles = 0
+    subject.value.copy(focus)
+    subject.value.y -= 1.13
+    if (this.center.distanceTo(focus) > .48 || time.value - this.lastShadow >= .16) {
+      this.lastShadow = time.value
+      this.center.copy(focus)
+      this.light.position.copy(focus).addScaledVector(sun, 185)
+      this.light.lookAt(focus)
+      this.light.updateMatrixWorld()
+      lightSpace.value.multiplyMatrices(this.light.projectionMatrix, this.light.matrixWorldInverse)
+      scene.overrideMaterial = this.depth
+      this.renderer.setRenderTarget(this.shadows)
+      this.renderer.render(scene, this.light)
+      this.shadowCalls = this.renderer.info.render.calls
+      this.shadowTriangles = this.renderer.info.render.triangles
+      scene.overrideMaterial = null
+    }
+    this.uniforms.planes.value.set(camera.near, camera.far)
+    this.renderer.setRenderTarget(this.target)
+    this.renderer.render(scene, camera)
+    this.renderer.setRenderTarget(null)
+    this.renderer.render(this.screen, this.lens)
+  }
+}

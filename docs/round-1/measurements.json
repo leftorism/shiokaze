@@ -1,0 +1,2410 @@
+{
+  "date": "2026-12-27",
+  "source": "Vite preview / Slipwing run --mode background",
+  "bundle": "index-DbTkHG9o.js",
+  "browser": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.0.0 Safari/537.36",
+  "gpu": "ANGLE (AMD, AMD Radeon 780M Graphics (0x00001900) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+  "gl": "WebGL 2.0 (OpenGL ES 3.0 Chromium)",
+  "size": [
+    1280,
+    720,
+    1
+  ],
+  "assets": [
+    {
+      "file": "hefeng.glb",
+      "status": 200,
+      "bytes": 640808,
+      "sha256": "cc714c9d2e321487a452646922071f483718bdb4e21211e9bf799a1520e4aef0"
+    },
+    {
+      "file": "post_skiff.glb",
+      "status": 200,
+      "bytes": 366700,
+      "sha256": "0c31eec0a7a9f15e0a624bea1f2203a9af001dd4fb6514eb1d11a8109835f95d"
+    },
+    {
+      "file": "landmarks.glb",
+      "status": 200,
+      "bytes": 1077864,
+      "sha256": "f9c9a5860b17f92f58b8f229da01f1f110c9081ecb49c4d93763978187411e7c"
+    },
+    {
+      "file": "neighbors.glb",
+      "status": 200,
+      "bytes": 2248704,
+      "sha256": "d63712d31b84423777aa4c064f5293f878220f875e09966e214819a77de479a0"
+    },
+    {
+      "file": "architecture.glb",
+      "status": 200,
+      "bytes": 3420332,
+      "sha256": "61d543e590c0502da79a54c867cde7d9351f87f176ebeb20f965807ee0635010"
+    },
+    {
+      "file": "flora.glb",
+      "status": 200,
+      "bytes": 313136,
+      "sha256": "b3c4d73b51dd01c1e8ac32d858ac830b7443ca3d967b85e461742b07eec30f7b"
+    },
+    {
+      "file": "props.glb",
+      "status": 200,
+      "bytes": 2428360,
+      "sha256": "9bf59eb75e2aaedb27efa9bacd07f6e1add503388333ff7e63e6586ae869eab2"
+    },
+    {
+      "file": "wildlife.glb",
+      "status": 200,
+      "bytes": 966048,
+      "sha256": "7a634a344460569f529a61232507e10d29b31d699b8acaf3f11a00fee4d4be4c"
+    }
+  ],
+  "totalBytes": 11461952,
+  "frames": 2622,
+  "statistics": [
+    "min",
+    "mean",
+    "median (sorted[floor(N/2)])",
+    "p95 (nearest rank)",
+    "max"
+  ],
+  "visibilityColumns": [
+    "visibilityState",
+    "audio",
+    "awaitingEnded",
+    "connected",
+    "unstopped"
+  ],
+  "duckColumns": [
+    "gainTarget",
+    "audioTimeSeconds",
+    "timeConstantSeconds"
+  ],
+  "diagnostics": {
+    "checkpoints": [
+      "start",
+      "harbor",
+      "terrace",
+      "cliff",
+      "spring",
+      "autumn",
+      "peak",
+      "summit",
+      "rally",
+      "flight",
+      "ensemble",
+      "talk",
+      "finish",
+      "climb",
+      "resume",
+      "showresume",
+      "postcard"
+    ],
+    "errors": [],
+    "messages": []
+  },
+  "views": {
+    "harbor": {
+      "calls": [
+        228,
+        249.103,
+        231,
+        410,
+        417
+      ],
+      "clock": 12.061333333333334,
+      "counts": {
+        "connected": 18,
+        "created": 269,
+        "duck": [
+          [
+            0.1296,
+            0,
+            0.06
+          ],
+          [
+            0.72,
+            5.757333333333333,
+            0.42
+          ]
+        ],
+        "ended": 251,
+        "live": 18,
+        "max": 39,
+        "unstopped": 18,
+        "visibility": []
+      },
+      "fps": 60.002400096003825,
+      "frames": 300,
+      "glitches": [],
+      "ms": 4999.800000000001,
+      "notes": [
+        5,
+        7.423,
+        7,
+        11,
+        11
+      ],
+      "pose": {
+        "action": "登上邮便小木船",
+        "area": "汐见渔港",
+        "audio": {
+          "arranged": "harbor",
+          "ensembleVoices": 0,
+          "muted": false,
+          "notes": 7,
+          "scheduled": 9,
+          "state": "running",
+          "theme": "harbor",
+          "volume": 0.65
+        },
+        "camera": {
+          "eye": {
+            "x": -5.392,
+            "y": 4.056,
+            "z": 93.405
+          },
+          "focus": {
+            "x": 0,
+            "y": 3.5,
+            "z": 86.6
+          },
+          "index": 0,
+          "view": "follow",
+          "yaw": 0.67
+        },
+        "frames": 735,
+        "gl": 0,
+        "opening": 6,
+        "player": {
+          "mode": "walk",
+          "spin": 0,
+          "vy": 0,
+          "x": 0,
+          "y": 1.32,
+          "yaw": 0,
+          "z": 86.6
+        },
+        "render": {
+          "calls": 237,
+          "height": 720,
+          "shadowCalls": 0,
+          "shadowTriangles": 0,
+          "triangles": 1551177,
+          "width": 1280
+        },
+        "seconds": 12.308,
+        "style": {
+          "name": "吉卜力水粉原画",
+          "scale": 1
+        }
+      },
+      "shadowCalls": [
+        0,
+        17.977,
+        0,
+        180,
+        183
+      ],
+      "shadowFrames": 30,
+      "shadowTriangles": [
+        0,
+        147066.72,
+        0,
+        1470920,
+        1474056
+      ],
+      "timing": [
+        11.8,
+        16.666,
+        16.7,
+        16.8,
+        21.5
+      ],
+      "triangles": [
+        1541769,
+        1693154.653,
+        1545169,
+        3016089,
+        3022097
+      ]
+    },
+    "terrace": {
+      "calls": [
+        107,
+        115.2,
+        107,
+        189,
+        189
+      ],
+      "clock": 15.6,
+      "counts": {
+        "connected": 24,
+        "created": 709,
+        "duck": [],
+        "ended": 685,
+        "live": 24,
+        "max": 163,
+        "unstopped": 24,
+        "visibility": []
+      },
+      "fps": 60.00360021601298,
+      "frames": 300,
+      "glitches": [],
+      "ms": 4999.699999999999,
+      "notes": [
+        4,
+        6.347,
+        6,
+        8,
+        10
+      ],
+      "pose": {
+        "action": "",
+        "area": "石垣茶畑",
+        "audio": {
+          "arranged": "terrace",
+          "ensembleVoices": 0,
+          "muted": false,
+          "notes": 5,
+          "scheduled": 5,
+          "state": "running",
+          "theme": "terrace",
+          "volume": 0.65
+        },
+        "camera": {
+          "eye": {
+            "x": 64.327,
+            "y": 29.366,
+            "z": 14.247
+          },
+          "focus": {
+            "x": 65.313,
+            "y": 25.827,
+            "z": 6.361
+          },
+          "index": 0,
+          "view": "follow",
+          "yaw": 6.407
+        },
+        "frames": 1043,
+        "gl": 0,
+        "opening": 6,
+        "player": {
+          "mode": "walk",
+          "spin": 0,
+          "vy": 0,
+          "x": 65.313,
+          "y": 23.647,
+          "yaw": -0.161,
+          "z": 6.361
+        },
+        "render": {
+          "calls": 107,
+          "height": 720,
+          "shadowCalls": 0,
+          "shadowTriangles": 0,
+          "triangles": 869263,
+          "width": 1280
+        },
+        "seconds": 77.883,
+        "style": {
+          "name": "吉卜力水粉原画",
+          "scale": 1
+        }
+      },
+      "shadowCalls": [
+        0,
+        8.2,
+        0,
+        82,
+        82
+      ],
+      "shadowFrames": 30,
+      "shadowTriangles": [
+        0,
+        146846.4,
+        0,
+        1468464,
+        1468464
+      ],
+      "timing": [
+        12.1,
+        16.666,
+        16.7,
+        16.8,
+        21.3
+      ],
+      "triangles": [
+        869263,
+        1016109.4,
+        869263,
+        2337727,
+        2337727
+      ]
+    },
+    "cliff": {
+      "calls": [
+        98,
+        107.2,
+        98,
+        190,
+        190
+      ],
+      "clock": 22.48,
+      "counts": {
+        "connected": 21,
+        "created": 886,
+        "duck": [],
+        "ended": 865,
+        "live": 21,
+        "max": 163,
+        "unstopped": 21,
+        "visibility": []
+      },
+      "fps": 60.003600216013,
+      "frames": 300,
+      "glitches": [],
+      "ms": 4999.699999999997,
+      "notes": [
+        4,
+        6.227,
+        6,
+        8,
+        10
+      ],
+      "pose": {
+        "action": "",
+        "area": "紫阳花崖",
+        "audio": {
+          "arranged": "terrace",
+          "ensembleVoices": 0,
+          "muted": false,
+          "notes": 5,
+          "scheduled": 5,
+          "state": "running",
+          "theme": "terrace",
+          "volume": 0.65
+        },
+        "camera": {
+          "eye": {
+            "x": 67.869,
+            "y": 47.212,
+            "z": -16.001
+          },
+          "focus": {
+            "x": 64.157,
+            "y": 44.053,
+            "z": -23.207
+          },
+          "index": 0,
+          "view": "follow",
+          "yaw": 5.807
+        },
+        "frames": 1490,
+        "gl": 0,
+        "opening": 6,
+        "player": {
+          "mode": "walk",
+          "spin": 0,
+          "vy": 0,
+          "x": 64.157,
+          "y": 41.873,
+          "yaw": -0.292,
+          "z": -23.207
+        },
+        "render": {
+          "calls": 98,
+          "height": 720,
+          "shadowCalls": 0,
+          "shadowTriangles": 0,
+          "triangles": 1020958,
+          "width": 1280
+        },
+        "seconds": 108.642,
+        "style": {
+          "name": "吉卜力水粉原画",
+          "scale": 1
+        }
+      },
+      "shadowCalls": [
+        0,
+        9.2,
+        0,
+        92,
+        92
+      ],
+      "shadowFrames": 30,
+      "shadowTriangles": [
+        0,
+        128451.8,
+        0,
+        1284518,
+        1284518
+      ],
+      "timing": [
+        11.7,
+        16.666,
+        16.7,
+        16.8,
+        21.5
+      ],
+      "triangles": [
+        1020958,
+        1149409.8,
+        1020958,
+        2305476,
+        2305476
+      ]
+    },
+    "spring": {
+      "calls": [
+        142,
+        146.8,
+        142,
+        190,
+        190
+      ],
+      "clock": 76.34133333333334,
+      "counts": {
+        "connected": 10,
+        "created": 1974,
+        "duck": [],
+        "ended": 1964,
+        "live": 10,
+        "max": 163,
+        "unstopped": 10,
+        "visibility": []
+      },
+      "fps": 60.00480038403083,
+      "frames": 300,
+      "glitches": [],
+      "ms": 4999.599999999991,
+      "notes": [
+        4,
+        6.233,
+        6,
+        8,
+        9
+      ],
+      "pose": {
+        "action": "",
+        "area": "山樱露天汤",
+        "audio": {
+          "arranged": "spring",
+          "ensembleVoices": 0,
+          "muted": false,
+          "notes": 6,
+          "scheduled": 6,
+          "state": "running",
+          "theme": "spring",
+          "volume": 0.65
+        },
+        "camera": {
+          "eye": {
+            "x": -153.08,
+            "y": 23.731,
+            "z": 105.527
+          },
+          "focus": {
+            "x": -151.798,
+            "y": 21.26,
+            "z": 100.306
+          },
+          "index": 0,
+          "view": "follow",
+          "yaw": -6.042
+        },
+        "frames": 4767,
+        "gl": 0,
+        "opening": 6,
+        "player": {
+          "mode": "walk",
+          "spin": 0,
+          "vy": 0,
+          "x": -151.798,
+          "y": 19.08,
+          "yaw": 1.811,
+          "z": 100.306
+        },
+        "render": {
+          "calls": 190,
+          "height": 720,
+          "shadowCalls": 48,
+          "shadowTriangles": 464184,
+          "triangles": 1709768,
+          "width": 1280
+        },
+        "seconds": 220.817,
+        "style": {
+          "name": "吉卜力水粉原画",
+          "scale": 1
+        }
+      },
+      "shadowCalls": [
+        0,
+        4.8,
+        0,
+        48,
+        48
+      ],
+      "shadowFrames": 30,
+      "shadowTriangles": [
+        0,
+        46418.4,
+        0,
+        464184,
+        464184
+      ],
+      "timing": [
+        13.2,
+        16.665,
+        16.7,
+        16.8,
+        20.1
+      ],
+      "triangles": [
+        1245584,
+        1292002.4,
+        1245584,
+        1709768,
+        1709768
+      ]
+    },
+    "autumn": {
+      "calls": [
+        235,
+        242.22,
+        235,
+        304,
+        305
+      ],
+      "clock": 86.74133333333333,
+      "counts": {
+        "connected": 13,
+        "created": 2117,
+        "duck": [],
+        "ended": 2104,
+        "live": 13,
+        "max": 163,
+        "unstopped": 13,
+        "visibility": []
+      },
+      "fps": 60.00240009600381,
+      "frames": 300,
+      "glitches": [],
+      "ms": 4999.800000000003,
+      "notes": [
+        5,
+        6.74,
+        7,
+        9,
+        10
+      ],
+      "pose": {
+        "action": "",
+        "area": "枯山水古祠",
+        "audio": {
+          "arranged": "autumn",
+          "ensembleVoices": 0,
+          "muted": false,
+          "notes": 5,
+          "scheduled": 5,
+          "state": "running",
+          "theme": "autumn",
+          "volume": 0.65
+        },
+        "camera": {
+          "eye": {
+            "x": 138.414,
+            "y": 35.813,
+            "z": 122.124
+          },
+          "focus": {
+            "x": 136.626,
+            "y": 32.18,
+            "z": 114.424
+          },
+          "index": 0,
+          "view": "follow",
+          "yaw": -6.511
+        },
+        "frames": 5413,
+        "gl": 0,
+        "opening": 6,
+        "player": {
+          "mode": "walk",
+          "spin": 0,
+          "vy": 0,
+          "x": 136.626,
+          "y": 30,
+          "yaw": 1.943,
+          "z": 114.424
+        },
+        "render": {
+          "calls": 235,
+          "height": 720,
+          "shadowCalls": 0,
+          "shadowTriangles": 0,
+          "triangles": 1735663,
+          "width": 1280
+        },
+        "seconds": 278.242,
+        "style": {
+          "name": "吉卜力水粉原画",
+          "scale": 1
+        }
+      },
+      "shadowCalls": [
+        0,
+        6.9,
+        0,
+        69,
+        69
+      ],
+      "shadowFrames": 30,
+      "shadowTriangles": [
+        0,
+        86128.8,
+        0,
+        861288,
+        861288
+      ],
+      "timing": [
+        14,
+        16.666,
+        16.7,
+        16.8,
+        19.3
+      ],
+      "triangles": [
+        1735663,
+        1821822.52,
+        1735663,
+        2596951,
+        2597047
+      ]
+    },
+    "peak": {
+      "calls": [
+        92,
+        101.4,
+        92,
+        186,
+        186
+      ],
+      "clock": 100.83466666666666,
+      "counts": {
+        "connected": 8,
+        "created": 2293,
+        "duck": [],
+        "ended": 2285,
+        "live": 8,
+        "max": 163,
+        "unstopped": 8,
+        "visibility": [
+          [
+            "hidden",
+            {
+              "arranged": null,
+              "ensembleVoices": 0,
+              "muted": false,
+              "notes": 0,
+              "scheduled": 0,
+              "state": "suspended",
+              "theme": "autumn",
+              "volume": 0.65
+            },
+            7,
+            0,
+            0
+          ],
+          [
+            "visible",
+            {
+              "arranged": null,
+              "ensembleVoices": 0,
+              "muted": false,
+              "notes": 0,
+              "scheduled": 0,
+              "state": "suspended",
+              "theme": "autumn",
+              "volume": 0.65
+            },
+            0,
+            0,
+            0
+          ]
+        ]
+      },
+      "fps": 60.003600216013,
+      "frames": 300,
+      "glitches": [],
+      "ms": 4999.699999999997,
+      "notes": [
+        0,
+        1.69,
+        2,
+        3,
+        3
+      ],
+      "pose": {
+        "action": "奏响四岛共鸣",
+        "area": "天风神乐台",
+        "audio": {
+          "arranged": "summit",
+          "ensembleVoices": 0,
+          "muted": false,
+          "notes": 2,
+          "scheduled": 2,
+          "state": "running",
+          "theme": "summit",
+          "volume": 0.65
+        },
+        "camera": {
+          "eye": {
+            "x": 7.759,
+            "y": 115.407,
+            "z": -23.892
+          },
+          "focus": {
+            "x": 2.528,
+            "y": 114.18,
+            "z": -30.735
+          },
+          "index": 0,
+          "view": "follow",
+          "yaw": -6.936
+        },
+        "frames": 6380,
+        "gl": 0,
+        "opening": 6,
+        "player": {
+          "mode": "walk",
+          "spin": 0,
+          "vy": 0,
+          "x": 2.528,
+          "y": 112,
+          "yaw": 2.156,
+          "z": -30.735
+        },
+        "render": {
+          "calls": 92,
+          "height": 720,
+          "shadowCalls": 0,
+          "shadowTriangles": 0,
+          "triangles": 788996,
+          "width": 1280
+        },
+        "seconds": 353.008,
+        "style": {
+          "name": "吉卜力水粉原画",
+          "scale": 1
+        }
+      },
+      "shadowCalls": [
+        0,
+        9.4,
+        0,
+        94,
+        94
+      ],
+      "shadowFrames": 30,
+      "shadowTriangles": [
+        0,
+        124466.7,
+        0,
+        1244667,
+        1244667
+      ],
+      "timing": [
+        14.5,
+        16.666,
+        16.7,
+        16.8,
+        18.9
+      ],
+      "triangles": [
+        788996,
+        913462.7,
+        788996,
+        2033663,
+        2033663
+      ]
+    },
+    "summit": {
+      "calls": [
+        512,
+        524.96,
+        512,
+        644,
+        644
+      ],
+      "clock": 108.872,
+      "counts": {
+        "connected": 0,
+        "created": 2294,
+        "duck": [],
+        "ended": 2294,
+        "live": 0,
+        "max": 163,
+        "unstopped": 0,
+        "visibility": [
+          [
+            "hidden",
+            {
+              "arranged": null,
+              "ensembleVoices": 0,
+              "muted": false,
+              "notes": 0,
+              "scheduled": 0,
+              "state": "suspended",
+              "theme": "autumn",
+              "volume": 0.65
+            },
+            7,
+            0,
+            0
+          ],
+          [
+            "visible",
+            {
+              "arranged": null,
+              "ensembleVoices": 0,
+              "muted": false,
+              "notes": 0,
+              "scheduled": 0,
+              "state": "suspended",
+              "theme": "autumn",
+              "volume": 0.65
+            },
+            0,
+            0,
+            0
+          ]
+        ]
+      },
+      "fps": 60.00240009600381,
+      "frames": 300,
+      "glitches": [],
+      "ms": 4999.800000000003,
+      "notes": [
+        0,
+        0.237,
+        0,
+        1,
+        2
+      ],
+      "pose": {
+        "action": "",
+        "area": "天风神乐台",
+        "audio": {
+          "arranged": "summit",
+          "ensembleVoices": 0,
+          "muted": false,
+          "notes": 0,
+          "scheduled": 0,
+          "state": "running",
+          "theme": "summit",
+          "volume": 0.65
+        },
+        "camera": {
+          "eye": {
+            "x": 0,
+            "y": 390,
+            "z": 135
+          },
+          "focus": {
+            "x": 0,
+            "y": 74,
+            "z": 25
+          },
+          "index": 5,
+          "view": "sketch",
+          "yaw": -5.342
+        },
+        "frames": 6865,
+        "gl": 0,
+        "opening": 6,
+        "player": {
+          "mode": "walk",
+          "spin": 0,
+          "vy": 0,
+          "x": 4.512,
+          "y": 112,
+          "yaw": 2.512,
+          "z": -28.013
+        },
+        "render": {
+          "calls": 512,
+          "height": 720,
+          "shadowCalls": 0,
+          "shadowTriangles": 0,
+          "triangles": 2657749,
+          "width": 1280
+        },
+        "seconds": 363.142,
+        "style": {
+          "name": "吉卜力水粉原画",
+          "scale": 1
+        }
+      },
+      "shadowCalls": [
+        0,
+        12.96,
+        0,
+        132,
+        132
+      ],
+      "shadowFrames": 30,
+      "shadowTriangles": [
+        0,
+        156126.687,
+        0,
+        1563789,
+        1563789
+      ],
+      "timing": [
+        12.4,
+        16.666,
+        16.7,
+        16.8,
+        21
+      ],
+      "triangles": [
+        2657749,
+        2813875.687,
+        2657749,
+        4221538,
+        4221538
+      ]
+    },
+    "rest": {
+      "calls": [
+        210,
+        227.307,
+        210,
+        372,
+        374
+      ],
+      "clock": 19.890666666666668,
+      "counts": {
+        "connected": 16,
+        "created": 421,
+        "duck": [
+          [
+            0.1296,
+            0,
+            0.06
+          ],
+          [
+            0.72,
+            5.757333333333333,
+            0.42
+          ]
+        ],
+        "ended": 405,
+        "live": 16,
+        "max": 42,
+        "unstopped": 16,
+        "visibility": []
+      },
+      "fps": 59.971213817367556,
+      "frames": 75,
+      "glitches": [],
+      "ms": 1250.6000000000022,
+      "notes": [
+        3,
+        4.32,
+        4,
+        6,
+        6
+      ],
+      "pose": {
+        "action": "",
+        "area": "汐见渔港",
+        "audio": {
+          "arranged": "harbor",
+          "ensembleVoices": 0,
+          "muted": false,
+          "notes": 5,
+          "scheduled": 5,
+          "state": "running",
+          "theme": "harbor",
+          "volume": 0.65
+        },
+        "camera": {
+          "eye": {
+            "x": -18.789,
+            "y": 6.473,
+            "z": 58.871
+          },
+          "focus": {
+            "x": -11.2,
+            "y": 3.785,
+            "z": 68.45
+          },
+          "index": 0,
+          "view": "rest",
+          "yaw": 2.472
+        },
+        "frames": 1211,
+        "gl": 0,
+        "opening": 6,
+        "player": {
+          "mode": "walk",
+          "spin": 0,
+          "vy": 0,
+          "x": -11.2,
+          "y": 2.195,
+          "yaw": 3.142,
+          "z": 68.45
+        },
+        "render": {
+          "calls": 210,
+          "height": 720,
+          "shadowCalls": 0,
+          "shadowTriangles": 0,
+          "triangles": 1058709,
+          "width": 1280
+        },
+        "seconds": 27.417,
+        "style": {
+          "name": "吉卜力水粉原画",
+          "scale": 1
+        }
+      },
+      "shadowCalls": [
+        0,
+        17.307,
+        0,
+        162,
+        164
+      ],
+      "shadowFrames": 8,
+      "shadowTriangles": [
+        0,
+        141707.2,
+        0,
+        1328127,
+        1330351
+      ],
+      "timing": [
+        16.5,
+        16.675,
+        16.7,
+        16.8,
+        17.2
+      ],
+      "triangles": [
+        1058709,
+        1200416.2,
+        1058709,
+        2386836,
+        2389060
+      ]
+    },
+    "rally": {
+      "calls": [
+        57,
+        75.435,
+        57,
+        234,
+        234
+      ],
+      "clock": 26.28,
+      "counts": {
+        "connected": 30,
+        "created": 610,
+        "duck": [
+          [
+            0.1296,
+            0,
+            0.06
+          ],
+          [
+            0.72,
+            5.757333333333333,
+            0.42
+          ]
+        ],
+        "ended": 580,
+        "live": 30,
+        "max": 42,
+        "unstopped": 30,
+        "visibility": []
+      },
+      "fps": 60.0020870291141,
+      "frames": 115,
+      "glitches": [],
+      "ms": 1916.5999999999983,
+      "notes": [
+        6,
+        10.409,
+        11,
+        14,
+        15
+      ],
+      "pose": {
+        "action": "",
+        "area": "夏滨球场",
+        "audio": {
+          "arranged": "minigame",
+          "ensembleVoices": 0,
+          "muted": false,
+          "notes": 14,
+          "scheduled": 15,
+          "state": "running",
+          "theme": "minigame",
+          "volume": 0.65
+        },
+        "camera": {
+          "eye": {
+            "x": -25.2,
+            "y": 12.45,
+            "z": 53
+          },
+          "focus": {
+            "x": -37,
+            "y": 2.85,
+            "z": 53
+          },
+          "index": 0,
+          "view": "court",
+          "yaw": -1.571
+        },
+        "frames": 1576,
+        "gl": 0,
+        "opening": 6,
+        "player": {
+          "mode": "walk",
+          "spin": 0,
+          "vy": 0,
+          "x": -34.7,
+          "y": 1.85,
+          "yaw": -1.571,
+          "z": 53
+        },
+        "render": {
+          "calls": 57,
+          "height": 720,
+          "shadowCalls": 0,
+          "shadowTriangles": 0,
+          "triangles": 934308,
+          "width": 1280
+        },
+        "seconds": 50.742,
+        "style": {
+          "name": "吉卜力水粉原画",
+          "scale": 1
+        }
+      },
+      "shadowCalls": [
+        0,
+        18.435,
+        0,
+        177,
+        177
+      ],
+      "shadowFrames": 12,
+      "shadowTriangles": [
+        0,
+        140764.348,
+        0,
+        1349329,
+        1349329
+      ],
+      "timing": [
+        13.5,
+        16.666,
+        16.7,
+        16.8,
+        19.8
+      ],
+      "triangles": [
+        934308,
+        1075072.348,
+        934308,
+        2283637,
+        2283637
+      ]
+    },
+    "flight": {
+      "calls": [
+        192,
+        283.87,
+        275,
+        371,
+        381
+      ],
+      "clock": 3.541333333333333,
+      "counts": {
+        "connected": 62,
+        "created": 288,
+        "duck": [],
+        "ended": 226,
+        "live": 62,
+        "max": 74,
+        "unstopped": 62,
+        "visibility": []
+      },
+      "fps": 60.00130437618208,
+      "frames": 92,
+      "glitches": [],
+      "ms": 1533.3000000000002,
+      "notes": [
+        12,
+        17.326,
+        17,
+        21,
+        22
+      ],
+      "pose": {
+        "action": "",
+        "area": "竹溪水车",
+        "audio": {
+          "arranged": "minigame",
+          "ensembleVoices": 0,
+          "muted": false,
+          "notes": 20,
+          "scheduled": 38,
+          "state": "running",
+          "theme": "minigame",
+          "volume": 0.65
+        },
+        "camera": {
+          "eye": {
+            "x": -69.579,
+            "y": 42.698,
+            "z": -13.552
+          },
+          "focus": {
+            "x": -70.596,
+            "y": 37.803,
+            "z": -2.221
+          },
+          "index": 0,
+          "view": "follow",
+          "yaw": 3.231
+        },
+        "frames": 243,
+        "gl": 0,
+        "opening": 6,
+        "player": {
+          "mode": "glide",
+          "spin": 0,
+          "vy": -3.384,
+          "x": -70.596,
+          "y": 35.623,
+          "yaw": 3.19,
+          "z": -2.221
+        },
+        "render": {
+          "calls": 203,
+          "height": 720,
+          "shadowCalls": 0,
+          "shadowTriangles": 0,
+          "triangles": 1292565,
+          "width": 1280
+        },
+        "seconds": 32.042,
+        "style": {
+          "name": "吉卜力水粉原画",
+          "scale": 1
+        }
+      },
+      "shadowCalls": [
+        0,
+        37.141,
+        0,
+        95,
+        95
+      ],
+      "shadowFrames": 37,
+      "shadowTriangles": [
+        0,
+        500949.62,
+        0,
+        1334953,
+        1386600
+      ],
+      "timing": [
+        16.3,
+        16.666,
+        16.7,
+        16.8,
+        17
+      ],
+      "triangles": [
+        1270443,
+        2006763.978,
+        1763365,
+        3021061,
+        3042851
+      ]
+    },
+    "ensemble": {
+      "calls": [
+        96,
+        277.004,
+        218,
+        559,
+        600
+      ],
+      "clock": 167.25866666666667,
+      "counts": {
+        "connected": 173,
+        "created": 2779,
+        "duck": [
+          [
+            0.1296,
+            161.152,
+            0.06
+          ],
+          [
+            0.72,
+            161.30133333333333,
+            0.42
+          ],
+          [
+            0.1296,
+            162.232,
+            0.06
+          ]
+        ],
+        "ended": 2606,
+        "live": 173,
+        "max": 237,
+        "unstopped": 173,
+        "visibility": [
+          [
+            "hidden",
+            {
+              "arranged": null,
+              "ensembleVoices": 0,
+              "muted": false,
+              "notes": 0,
+              "scheduled": 0,
+              "state": "suspended",
+              "theme": "autumn",
+              "volume": 0.65
+            },
+            7,
+            0,
+            0
+          ],
+          [
+            "visible",
+            {
+              "arranged": null,
+              "ensembleVoices": 0,
+              "muted": false,
+              "notes": 0,
+              "scheduled": 0,
+              "state": "suspended",
+              "theme": "autumn",
+              "volume": 0.65
+            },
+            0,
+            0,
+            0
+          ],
+          [
+            "hidden",
+            {
+              "arranged": null,
+              "ensembleVoices": 0,
+              "muted": false,
+              "notes": 0,
+              "scheduled": 0,
+              "state": "suspended",
+              "theme": "summit",
+              "volume": 0.65
+            },
+            228,
+            0,
+            0
+          ],
+          [
+            "visible",
+            {
+              "arranged": null,
+              "ensembleVoices": 0,
+              "muted": false,
+              "notes": 0,
+              "scheduled": 0,
+              "state": "suspended",
+              "theme": "summit",
+              "volume": 0.65
+            },
+            228,
+            0,
+            0
+          ]
+        ]
+      },
+      "fps": 60.00450033752514,
+      "frames": 240,
+      "glitches": [],
+      "ms": 3999.700000000011,
+      "notes": [
+        0,
+        1.496,
+        2,
+        2,
+        3
+      ],
+      "pose": {
+        "action": "",
+        "area": "天风神乐台",
+        "audio": {
+          "arranged": "summit",
+          "ensembleVoices": 192,
+          "muted": false,
+          "notes": 2,
+          "scheduled": 194,
+          "state": "running",
+          "theme": "summit",
+          "volume": 0.65
+        },
+        "camera": {
+          "eye": {
+            "x": 74.591,
+            "y": 224.302,
+            "z": -47.387
+          },
+          "focus": {
+            "x": 0,
+            "y": 85.56,
+            "z": -11.55
+          },
+          "index": 0,
+          "view": "panorama",
+          "yaw": -2.248
+        },
+        "frames": 10376,
+        "gl": 0,
+        "opening": 6,
+        "player": {
+          "mode": "walk",
+          "spin": 0,
+          "vy": 0,
+          "x": 1.502,
+          "y": 112,
+          "yaw": -0.589,
+          "z": -31.754
+        },
+        "render": {
+          "calls": 495,
+          "height": 720,
+          "shadowCalls": 0,
+          "shadowTriangles": 0,
+          "triangles": 2564472,
+          "width": 1280
+        },
+        "seconds": 423.958,
+        "style": {
+          "name": "吉卜力水粉原画",
+          "scale": 1
+        }
+      },
+      "shadowCalls": [
+        0,
+        29.042,
+        0,
+        102,
+        106
+      ],
+      "shadowFrames": 71,
+      "shadowTriangles": [
+        0,
+        409289.029,
+        0,
+        1538425,
+        1564475
+      ],
+      "timing": [
+        13.7,
+        16.665,
+        16.7,
+        16.9,
+        19.5
+      ],
+      "triangles": [
+        779330,
+        1923597.95,
+        1769315,
+        3941887,
+        4124316
+      ]
+    }
+  },
+  "interactions": {
+    "opening": {
+      "action": "",
+      "area": "汐见渔港",
+      "audio": {
+        "arranged": "harbor",
+        "ensembleVoices": 0,
+        "muted": false,
+        "notes": 1,
+        "scheduled": 16,
+        "state": "running",
+        "theme": "harbor",
+        "volume": 0.65
+      },
+      "camera": {
+        "eye": {
+          "x": 3.159,
+          "y": 6.37,
+          "z": 62.11
+        },
+        "focus": {
+          "x": 3.65,
+          "y": 6.36,
+          "z": 60.76
+        },
+        "index": 0,
+        "view": "opening",
+        "yaw": 0.67
+      },
+      "frames": 17,
+      "gl": 0,
+      "opening": 0.35,
+      "player": {
+        "mode": "walk",
+        "spin": 0,
+        "vy": 0,
+        "x": 0,
+        "y": 1.32,
+        "yaw": 0,
+        "z": 86.6
+      },
+      "render": {
+        "calls": 136,
+        "height": 720,
+        "shadowCalls": 0,
+        "shadowTriangles": 0,
+        "triangles": 1504253,
+        "width": 1280
+      },
+      "seconds": 0.35,
+      "style": {
+        "name": "吉卜力水粉原画",
+        "scale": 1
+      }
+    },
+    "boat": [
+      true,
+      {
+        "action": "跳上栈桥",
+        "area": "汐见渔港",
+        "audio": {
+          "arranged": "harbor",
+          "ensembleVoices": 0,
+          "muted": false,
+          "notes": 7,
+          "scheduled": 9,
+          "state": "running",
+          "theme": "harbor",
+          "volume": 0.65
+        },
+        "camera": {
+          "eye": {
+            "x": 3.268,
+            "y": 7.037,
+            "z": 72.582
+          },
+          "focus": {
+            "x": 4.15,
+            "y": 4.64,
+            "z": 87
+          },
+          "index": 0,
+          "view": "follow",
+          "yaw": 3.08
+        },
+        "frames": 809,
+        "gl": 0,
+        "opening": 6,
+        "player": {
+          "mode": "boat",
+          "spin": 0,
+          "vy": 0,
+          "x": 4.15,
+          "y": 0.84,
+          "yaw": 3.142,
+          "z": 87
+        },
+        "render": {
+          "calls": 100,
+          "height": 720,
+          "shadowCalls": 0,
+          "shadowTriangles": 0,
+          "triangles": 685201,
+          "width": 1280
+        },
+        "seconds": 13.542,
+        "style": {
+          "name": "吉卜力水粉原画",
+          "scale": 1
+        }
+      }
+    ],
+    "jump": [
+      false,
+      {
+        "action": "登上邮便小木船",
+        "area": "汐见渔港",
+        "audio": {
+          "arranged": "harbor",
+          "ensembleVoices": 0,
+          "muted": false,
+          "notes": 8,
+          "scheduled": 8,
+          "state": "running",
+          "theme": "harbor",
+          "volume": 0.65
+        },
+        "camera": {
+          "eye": {
+            "x": 0.722,
+            "y": 4.977,
+            "z": 78.406
+          },
+          "focus": {
+            "x": 0.783,
+            "y": 3.5,
+            "z": 87
+          },
+          "index": 0,
+          "view": "follow",
+          "yaw": 3.134
+        },
+        "frames": 888,
+        "gl": 0,
+        "opening": 6,
+        "player": {
+          "mode": "walk",
+          "spin": 0,
+          "vy": 0,
+          "x": 0.783,
+          "y": 1.32,
+          "yaw": 3.142,
+          "z": 87
+        },
+        "render": {
+          "calls": 79,
+          "height": 720,
+          "shadowCalls": 0,
+          "shadowTriangles": 0,
+          "triangles": 650749,
+          "width": 1280
+        },
+        "seconds": 14.858,
+        "style": {
+          "name": "吉卜力水粉原画",
+          "scale": 1
+        }
+      }
+    ],
+    "seat": "防波堤",
+    "styles": [
+      [
+        {
+          "name": "绘本微像素",
+          "scale": 2
+        },
+        {
+          "calls": 206,
+          "height": 360,
+          "shadowCalls": 0,
+          "shadowTriangles": 0,
+          "triangles": 1047805,
+          "width": 640
+        },
+        0
+      ],
+      [
+        {
+          "name": "复古脆像素",
+          "scale": 3.5
+        },
+        {
+          "calls": 204,
+          "height": 206,
+          "shadowCalls": 0,
+          "shadowTriangles": 0,
+          "triangles": 1046491,
+          "width": 366
+        },
+        0
+      ],
+      [
+        {
+          "name": "吉卜力水粉原画",
+          "scale": 1
+        },
+        {
+          "calls": 203,
+          "height": 720,
+          "shadowCalls": 0,
+          "shadowTriangles": 0,
+          "triangles": 1046395,
+          "width": 1280
+        },
+        0
+      ]
+    ],
+    "journal": [
+      true,
+      true,
+      {
+        "arranged": "harbor",
+        "ensembleVoices": 0,
+        "muted": false,
+        "notes": 5,
+        "scheduled": 7,
+        "state": "running",
+        "theme": "harbor",
+        "volume": 0.65
+      }
+    ],
+    "talk": {
+      "choices": [
+        "好呀，再见！"
+      ],
+      "line": "哎哟，我这只脚先放暑假啦。邮包里两张明信片，一张给紫阳花崖的墨墨，一张给樱见汤岛的云婆婆。船钥匙、苇笛和写生帖都带好。绕点远路，替我去云顶听听大风铃橹吧！",
+      "name": "松伯"
+    },
+    "rally": {
+      "before": {
+        "ball": {
+          "x": -36.466,
+          "y": 4.291,
+          "z": 53
+        },
+        "best": 0,
+        "canSwing": true,
+        "incoming": true,
+        "kind": "battledore",
+        "rally": 0,
+        "target": {
+          "x": -34.7,
+          "y": 1.85,
+          "z": 53
+        }
+      },
+      "after": {
+        "ball": {
+          "x": -36.645,
+          "y": 4.627,
+          "z": 53.065
+        },
+        "best": 1,
+        "canSwing": false,
+        "incoming": false,
+        "kind": "battledore",
+        "rally": 1,
+        "target": {
+          "x": -42,
+          "y": 1.85,
+          "z": 54.639
+        }
+      },
+      "later": {
+        "ball": {
+          "x": -41.653,
+          "y": 3.531,
+          "z": 54.444
+        },
+        "best": 1,
+        "canSwing": false,
+        "incoming": true,
+        "kind": "battledore",
+        "rally": 0,
+        "target": {
+          "x": -35.162,
+          "y": 1.85,
+          "z": 50.969
+        }
+      }
+    },
+    "flight": {
+      "before": {
+        "arranged": "terrace",
+        "ensembleVoices": 0,
+        "muted": false,
+        "notes": 8,
+        "scheduled": 26,
+        "state": "running",
+        "theme": "terrace",
+        "volume": 0.65
+      },
+      "during": [
+        {
+          "best": 0,
+          "elapsed": 3.475,
+          "failed": false,
+          "finished": false,
+          "kind": "flightTrial",
+          "passed": 2,
+          "target": {
+            "radius": 4.15,
+            "x": -66,
+            "y": 32,
+            "yaw": 2.928,
+            "z": 17
+          },
+          "total": 6
+        },
+        {
+          "arranged": "minigame",
+          "ensembleVoices": 0,
+          "muted": false,
+          "notes": 17,
+          "scheduled": 29,
+          "state": "running",
+          "theme": "minigame",
+          "volume": 0.65
+        }
+      ],
+      "finish": [
+        [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6
+        ],
+        {
+          "best": 9.542,
+          "elapsed": 9.542,
+          "failed": false,
+          "finished": true,
+          "kind": "flightTrial",
+          "passed": 6,
+          "total": 6
+        },
+        {
+          "arranged": "minigame",
+          "ensembleVoices": 0,
+          "muted": false,
+          "notes": 23,
+          "scheduled": 119,
+          "state": "running",
+          "theme": "minigame",
+          "volume": 0.65
+        },
+        [
+          "fruit-2",
+          "fruit-3",
+          "fruit-4",
+          "fruit-6",
+          "fruit-7",
+          "silver-1",
+          "silver-2",
+          "reed",
+          "fruit-5"
+        ]
+      ]
+    },
+    "bridge": [
+      [
+        {
+          "mode": "walk",
+          "spin": 0,
+          "vy": 0,
+          "x": -72.005,
+          "y": 31.17,
+          "yaw": 0.797,
+          "z": -25.985
+        },
+        "吹笛唤醒横风带"
+      ],
+      [
+        {
+          "mode": "walk",
+          "spin": 0,
+          "vy": 0,
+          "x": -68.996,
+          "y": 30.827,
+          "yaw": 1.566,
+          "z": -26
+        },
+        ""
+      ],
+      [
+        {
+          "mode": "walk",
+          "spin": 0,
+          "vy": 0,
+          "x": -75.015,
+          "y": 30.825,
+          "yaw": -1.565,
+          "z": -26.032
+        },
+        "吹笛唤醒横风带"
+      ]
+    ],
+    "bath": [
+      [
+        {
+          "mode": "walk",
+          "spin": 0,
+          "vy": 0,
+          "x": -151.033,
+          "y": 19,
+          "yaw": -1.828,
+          "z": 102.439
+        },
+        ""
+      ],
+      [
+        {
+          "mode": "walk",
+          "spin": 0,
+          "vy": 0,
+          "x": -151.007,
+          "y": 19.08,
+          "yaw": 0.01,
+          "z": 99.737
+        },
+        ""
+      ],
+      [
+        {
+          "mode": "walk",
+          "spin": 0,
+          "vy": 0,
+          "x": -152.033,
+          "y": 19.08,
+          "yaw": -2.034,
+          "z": 100.249
+        },
+        ""
+      ]
+    ],
+    "climb": [
+      {
+        "mode": "air",
+        "spin": 0,
+        "vy": 19.808,
+        "x": -77.834,
+        "y": 34.374,
+        "yaw": 1.516,
+        "z": -26.541
+      },
+      {
+        "mode": "glide",
+        "spin": 0,
+        "vy": 0.101,
+        "x": -76.017,
+        "y": 122.357,
+        "yaw": 1.516,
+        "z": -26.642
+      },
+      {
+        "mode": "glide",
+        "spin": 0,
+        "vy": -1.601,
+        "x": -66.285,
+        "y": 125.4,
+        "yaw": 1.516,
+        "z": -27.179
+      },
+      {
+        "mode": "glide",
+        "spin": 0,
+        "vy": -1.75,
+        "x": -1.272,
+        "y": 116.483,
+        "yaw": 1.485,
+        "z": -31.928
+      }
+    ],
+    "landed": {
+      "action": "奏响四岛共鸣",
+      "area": "天风神乐台",
+      "audio": {
+        "arranged": "summit",
+        "ensembleVoices": 0,
+        "muted": false,
+        "notes": 7,
+        "scheduled": 12,
+        "state": "running",
+        "theme": "summit",
+        "volume": 0.65
+      },
+      "camera": {
+        "eye": {
+          "x": -7.52,
+          "y": 117.488,
+          "z": -31.39
+        },
+        "focus": {
+          "x": 0.497,
+          "y": 114.18,
+          "z": -32.08
+        },
+        "index": 0,
+        "view": "follow",
+        "yaw": -4.798
+      },
+      "frames": 5982,
+      "gl": 0,
+      "opening": 6,
+      "player": {
+        "mode": "walk",
+        "spin": 0,
+        "vy": 0,
+        "x": 0.497,
+        "y": 112,
+        "yaw": 1.485,
+        "z": -32.08
+      },
+      "render": {
+        "calls": 184,
+        "height": 720,
+        "shadowCalls": 0,
+        "shadowTriangles": 0,
+        "triangles": 1328350,
+        "width": 1280
+      },
+      "seconds": 344.567,
+      "style": {
+        "name": "吉卜力水粉原画",
+        "scale": 1
+      }
+    },
+    "autumnResume": [
+      "visible",
+      {
+        "arranged": "autumn",
+        "ensembleVoices": 0,
+        "muted": false,
+        "notes": 2,
+        "scheduled": 5,
+        "state": "running",
+        "theme": "autumn",
+        "volume": 0.65
+      },
+      {
+        "connected": 10,
+        "created": 2128,
+        "duck": [],
+        "ended": 2118,
+        "live": 10,
+        "max": 163,
+        "unstopped": 10,
+        "visibility": [
+          [
+            "hidden",
+            {
+              "arranged": null,
+              "ensembleVoices": 0,
+              "muted": false,
+              "notes": 0,
+              "scheduled": 0,
+              "state": "suspended",
+              "theme": "autumn",
+              "volume": 0.65
+            },
+            7,
+            0,
+            0
+          ],
+          [
+            "visible",
+            {
+              "arranged": null,
+              "ensembleVoices": 0,
+              "muted": false,
+              "notes": 0,
+              "scheduled": 0,
+              "state": "suspended",
+              "theme": "autumn",
+              "volume": 0.65
+            },
+            0,
+            0,
+            0
+          ]
+        ]
+      },
+      0
+    ],
+    "interruptedShow": [
+      [
+        [
+          {
+            "mode": "walk",
+            "spin": 0,
+            "vy": 0,
+            "x": 1.502,
+            "y": 112,
+            "yaw": -0.678,
+            "z": -31.754
+          },
+          "奏响四岛共鸣"
+        ],
+        "",
+        {
+          "duration": 15,
+          "full": true,
+          "time": 0.05
+        },
+        {
+          "arranged": "summit",
+          "ensembleVoices": 228,
+          "muted": false,
+          "notes": 0,
+          "scheduled": 230,
+          "state": "running",
+          "theme": "summit",
+          "volume": 0.65
+        }
+      ],
+      [
+        229,
+        [
+          [
+            0.1296,
+            161.152,
+            0.06
+          ]
+        ],
+        {
+          "duration": 15,
+          "full": true,
+          "time": 0.133
+        },
+        {
+          "arranged": "summit",
+          "ensembleVoices": 228,
+          "muted": false,
+          "notes": 0,
+          "scheduled": 230,
+          "state": "running",
+          "theme": "summit",
+          "volume": 0.65
+        }
+      ]
+    ],
+    "showResume": [
+      null,
+      false,
+      {
+        "arranged": "summit",
+        "ensembleVoices": 0,
+        "muted": false,
+        "notes": 2,
+        "scheduled": 2,
+        "state": "running",
+        "theme": "summit",
+        "volume": 0.65
+      },
+      {
+        "connected": 8,
+        "created": 2531,
+        "duck": [
+          [
+            0.1296,
+            161.152,
+            0.06
+          ],
+          [
+            0.72,
+            161.30133333333333,
+            0.42
+          ]
+        ],
+        "ended": 2523,
+        "live": 8,
+        "max": 229,
+        "unstopped": 8,
+        "visibility": [
+          [
+            "hidden",
+            {
+              "arranged": null,
+              "ensembleVoices": 0,
+              "muted": false,
+              "notes": 0,
+              "scheduled": 0,
+              "state": "suspended",
+              "theme": "autumn",
+              "volume": 0.65
+            },
+            7,
+            0,
+            0
+          ],
+          [
+            "visible",
+            {
+              "arranged": null,
+              "ensembleVoices": 0,
+              "muted": false,
+              "notes": 0,
+              "scheduled": 0,
+              "state": "suspended",
+              "theme": "autumn",
+              "volume": 0.65
+            },
+            0,
+            0,
+            0
+          ],
+          [
+            "hidden",
+            {
+              "arranged": null,
+              "ensembleVoices": 0,
+              "muted": false,
+              "notes": 0,
+              "scheduled": 0,
+              "state": "suspended",
+              "theme": "summit",
+              "volume": 0.65
+            },
+            228,
+            0,
+            0
+          ],
+          [
+            "visible",
+            {
+              "arranged": null,
+              "ensembleVoices": 0,
+              "muted": false,
+              "notes": 0,
+              "scheduled": 0,
+              "state": "suspended",
+              "theme": "summit",
+              "volume": 0.65
+            },
+            228,
+            0,
+            0
+          ]
+        ]
+      }
+    ],
+    "postcard": [
+      null,
+      true,
+      true,
+      true,
+      {
+        "arranged": "summit",
+        "ensembleVoices": 0,
+        "muted": false,
+        "notes": 0,
+        "scheduled": 0,
+        "state": "running",
+        "theme": "summit",
+        "volume": 0.65
+      },
+      {
+        "connected": 0,
+        "created": 2807,
+        "duck": [
+          [
+            0.1296,
+            161.152,
+            0.06
+          ],
+          [
+            0.72,
+            161.30133333333333,
+            0.42
+          ],
+          [
+            0.1296,
+            162.232,
+            0.06
+          ],
+          [
+            0.72,
+            177.232,
+            0.42
+          ]
+        ],
+        "ended": 2807,
+        "live": 0,
+        "max": 237,
+        "unstopped": 0,
+        "visibility": [
+          [
+            "hidden",
+            {
+              "arranged": null,
+              "ensembleVoices": 0,
+              "muted": false,
+              "notes": 0,
+              "scheduled": 0,
+              "state": "suspended",
+              "theme": "autumn",
+              "volume": 0.65
+            },
+            7,
+            0,
+            0
+          ],
+          [
+            "visible",
+            {
+              "arranged": null,
+              "ensembleVoices": 0,
+              "muted": false,
+              "notes": 0,
+              "scheduled": 0,
+              "state": "suspended",
+              "theme": "autumn",
+              "volume": 0.65
+            },
+            0,
+            0,
+            0
+          ],
+          [
+            "hidden",
+            {
+              "arranged": null,
+              "ensembleVoices": 0,
+              "muted": false,
+              "notes": 0,
+              "scheduled": 0,
+              "state": "suspended",
+              "theme": "summit",
+              "volume": 0.65
+            },
+            228,
+            0,
+            0
+          ],
+          [
+            "visible",
+            {
+              "arranged": null,
+              "ensembleVoices": 0,
+              "muted": false,
+              "notes": 0,
+              "scheduled": 0,
+              "state": "suspended",
+              "theme": "summit",
+              "volume": 0.65
+            },
+            228,
+            0,
+            0
+          ]
+        ]
+      }
+    ]
+  }
+}

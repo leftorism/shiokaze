@@ -158,17 +158,23 @@ class Plant:
         mesh.from_pydata(pts, [], self.faces)
         assert not mesh.validate(verbose=True), self.name
         mesh.materials.append(pigment)
-        study = mesh.attributes.new('Study', 'INT', 'FACE')
-        study.data.foreach_set('value', self.studies)
         for face in mesh.polygons:
             face.use_smooth = True
-        mesh.set_sharp_from_angle(angle=.78 if "Rock" in self.name else 1.22)
+        mesh.set_sharp_from_angle(angle=.47 if "Rock" in self.name else 1.22)
+        if "Rock" in self.name:
+            # Let the wash cross an arris, but stop the moss grain at the cut.
+            for f in mesh.polygons:
+                if self.studies[f.index]==5 and any(mesh.edges[mesh.loops[j].edge_index].use_edge_sharp
+                                                    for j in f.loop_indices):
+                    self.studies[f.index] = 2
+        study = mesh.attributes.new('Study', 'INT', 'FACE')
+        study.data.foreach_set('value', self.studies)
         if self.dome_normals or self.leaf_normals:
             self.light_canopy(mesh,sx,sy,sz)
         attr = mesh.color_attributes.new(name="Color", type='FLOAT_COLOR', domain='POINT')
         for v, col, (_,_,y) in zip(attr.data,self.colors,pts,strict=True):
             # Soft occlusion gradient in the damp collar and the earth below.
-            f = 0. if self.name in GROUNDCOVER or self.name=='MeadowGrass' else min(1,max(0,(.35-y)/.4))
+            f = 0. if self.name in GROUNDCOVER or self.name in ('MeadowGrass','MossRock','LayeredCliffRock') else min(1,max(0,(.35-y)/.4))
             ao = f*f*(3-2*f)*(.58+.22*min(1,max(0,-y/.55)))
             v.color = tuple(b*ao+a*(1-ao) for a,b in zip(col,linear('20352f')))
         mesh.color_attributes.active_color_index = 0
@@ -176,9 +182,145 @@ class Plant:
         bpy.context.scene.collection.objects.link(obj)
 
 
-def crown(plant, p, radii, colors, seed, n=12, rows=3, yaw=0, lift=0, tilt=0,
+def crown(plant, p, radii, colors, seed, n=20, rows=5, yaw=0, lift=0, tilt=0,
+          *, fan=0, bow=0, fringe=0, kind='spreading', reach=.34):
+    """Broad skirt, scalloped shoulder and offset summit. Return the rim anchors."""
+    rx,ry,rz = radii
+    along,back = radial(yaw),radial(yaw+pi/2)
+    center = V(p)
+    pts,cols,normals = [],[],[]
+    belts = {4: [(-.54,.69,.13),(-.15,1,.37),(.43,.89,.66),(.81,.52,.87)],
+             5: [(-.57,.62,.11),(-.29,.96,.29),(.13,1,.49),(.57,.82,.72),(.86,.48,.89)]}
+    needle = kind in ('wind','cedar')
+    for h,r,light in [(-.69,0,.025),*belts[rows],(1.04,0,.98)]:
+        for i in range(n if r else 1):
+            a = tau*i/n+seed+.12*h+(.59*pi/n if abs(h)<.3 else 0)
+            swell = sin(3*a+.77*seed+.46*h)
+            scallop = cos(5*a-seed+.35*h)
+            tip = sin(8*a+1.7*seed-.57*h)
+            wave = .094*swell+.106*scallop+.048*tip-.041*scallop**2
+            radius = r*(1+wave+.046*cos(2*a+seed))
+            u,v = radius*cos(a),radius*sin(a)
+            width = 1+fan*u
+            z = v*width
+            # High points along a billow are offset from its widest section.
+            y = h+r*(.135*swell+.163*cos(5*a-seed+.92)+.058*tip)+lift*u+tilt*z-bow*u*u
+            x = u+.136*h*cos(seed)
+            if kind=='fan':
+                x += .23*h
+                z *= 1+.31*h
+            pts.append(center+along*(rx*x)+back*(rz*z)+UP*(ry*y))
+            slope = h+.08 if r else h
+            du = u-fan*v*v/width-slope*(lift-2*bow*u)
+            normal = along*(du/rx)+back*((v/width-slope*tilt)/rz)+UP*(slope/ry)
+            normals.append(normal.normalized())
+            cols.append(shade(colors,light+.96*r*wave+.084*sin(seed+3*u+2*v)-.042*u))
+    faces = rings(n,rows,True)
+    plant.add(pts,faces,cols,dome=normals)
+    shell = None
+    if fringe and plant.name in ('GoldenGinkgo','AutumnMaple','SummerCamphorA','SummerCamphorB'):
+        from mathutils.bvhtree import BVHTree
+        shell = BVHTree.FromPolygons(pts,faces)
+    # Sample actual shoulder vertices. Every spray shares its host's lighting
+    # field, with a small curl towards the sky at the end of each leaf.
+    anchors = []
+    for k in range(fringe):
+        a = tau*k/fringe+seed*.57+.21*sin(seed+3*k)
+        if fringe==2 and center.x**2+center.z**2>.8:
+            a = atan2(center.z,center.x)+(k-.5)*1.97+.47*sin(seed+3*k)
+        d = radial(a)
+        ring = (2 if rows==5 else 1)+(k%3==0 and not needle)
+        belt = range(1+n*ring,1+n*(ring+1))
+        j = max(belt,key=lambda idx: (pts[idx]-center).dot(d))
+        outward = pts[j]-center
+        outward.y = 0
+        axis = (outward.normalized()*.68+d*.32).normalized()
+        anchors.append((pts[j],axis,normals[j]))
+        size = reach*(1.32+.27*sin(seed+3.7*k))
+        phase = seed+2.4*k
+        if shell is not None:
+            # Follow the actual rolled shoulder, including its wind and scallops.
+            i = j-belt.start
+            arc = pts[belt[(i+1)%n]]-pts[belt[i-1]]
+            surface = (pts[j+n]-pts[j-n]).cross(arc).normalized()
+            soft_sprig(plant,pts[j],surface,normals[j],cols[j],colors,size,phase,shell)
+        else:
+            sprig(plant,pts[j],axis,normals[j],colors,size,kind,phase)
+    return anchors
+
+
+def soft_sprig(plant,p,surface,normal,tint,ramp,size,phase,shell):
+    """Set a shallow, round-edged fan into the tangent plane of its host."""
+    golden = plant.name=='GoldenGinkgo'
+    size *= .60 if golden else .66
+    along = UP.cross(surface).normalized()
+    climb = surface.cross(along)
+    sweep = (.58 if golden else -1.21)+.29*sin(phase)
+    run = along*((1 if cos(phase)>0 else -1)*cos(sweep))+climb*sin(sweep)
+    side = surface.cross(run)
+    # A shallow central cleft separates the two ginkgo lobes. On maple and
+    # camphor, three overlapping arcs share a broad, gently vaulted belly.
+    outline = (
+        ((.04,-.18),(.32,-.39),(.58,-.61),(.78,-.66),(.95,-.58),
+         (1.04,-.39),(1.03,-.19),(.93,0),(1.02,.16),(1.04,.34),
+         (.96,.54),(.80,.64),(.59,.61),(.32,.40),(.04,.18),(0,0))
+        if golden else
+        ((.08,-.38),(.18,-.60),(.38,-.74),(.58,-.72),(.73,-.57),
+         (.74,-.34),(.90,-.21),(.96,.01),(.89,.22),(.74,.31),
+         (.75,.50),(.63,.69),(.41,.75),(.20,.65),(.07,.43),(0,.05)))
+    pts,cols,normals = [],[],[]
+    for u,v in ((.48,0),*outline):
+        # Lift about 19 degrees off the tangent, rolling the sides back in.
+        h = .35*(u-.42)+.05*u*(1-u)-(.045 if golden else .15)*v*v
+        pts.append(p+size*(run*(u-.42)+side*v+surface*h))
+        light = .58+.19*u+.04*sin(phase+v*3)
+        if golden:
+            cols.append(shade(GOLDEN,light))
+        else:
+            cols.append(tuple(.68*a+.32*b for a,b in zip(tint,shade(ramp,light))))
+        normals.append(normal+UP*(.14*u)+side*(.32*v))
+    # A plane tangent to a convex scallop can leave the entire fan in air.
+    # Embed the belly, compensating for how sharply the host rolls away
+    # under the rim without distorting the lobes or tilting the blade.
+    gaps = []
+    for q in pts:
+        hit = shell.ray_cast(q+surface*size,-surface,3*size)[0]
+        assert hit is not None or gaps, plant.name
+        if hit is not None:
+            gaps.append((q-hit).dot(surface))
+    inset = max(gaps[0]+.055*size,.63*sorted(gaps)[len(gaps)//2])
+    pts = [q-surface*inset for q in pts]
+    faces = [(0,i,i%len(outline)+1) for i in range(1,len(outline)+1)]
+    plant.add(pts,faces,cols,dome=normals)
+
+
+def sprig(plant,p,d,normal,ramp,size,kind,phase):
+    """Eight triangles per curved spray. The contour is measured along diverging rays."""
+    profile,pitch,width = {
+        'wind': ((.47,.93,.32,1.15,.51,.97,.39,.8,.3),-.07,.89),
+        'cedar': ((.51,.86,.35,1.09,.44,1,.33,.84,.37),-.36,.72),
+        'blossom': ((.52,.89,.86,.5,1.03,.92,.48,.86,.68),-.26,.76),
+    }.get(kind,((.54,.87,.85,.48,1.04,.96,.47,.88,.65),-.12,1.06))
+    pitch += .32*sin(phase)
+    w = d.cross(UP)
+    base = p-size*(d*.32+normal*.075)
+    pts,cols,normals = [base],[shade(ramp,.32)],[normal]
+    for j,length in enumerate(profile):
+        a = (j-4)*.29
+        u,v = length*cos(a),length*sin(a)*width
+        h = pitch*u+.12*sin(pi*length)-.13*v*v+.48*v*cos(phase)
+        pts.append(base+size*(d*u+w*v+UP*h))
+        cols.append(shade(ramp,.45+.44*length+.076*sin(phase+j)))
+        normals.append(normal+UP*(.32*length)+w*(.24*v))
+    faces = [(0,i+1,i) for i in range(1,9)]
+    if (UP-d*pitch).dot(normal)<0:
+        faces = [f[::-1] for f in faces]
+    plant.add(pts,faces,cols,dome=normals)
+
+
+def hydrangea_head(plant, p, radii, colors, seed, n=12, rows=3, yaw=0, lift=0, tilt=0,
           *, fan=0, bow=0, relief=1):
-    """Rounded overlapping lobes. A flared, arched cross-section makes a cedar bough."""
+    """Keep the approved flower heads and the low hydrangea cushion unchanged."""
     rx,ry,rz = radii
     along,back = radial(yaw), radial(yaw+pi/2)
     pts, cols, normals = [],[],[]
@@ -236,35 +378,39 @@ LEAF = ('175341','579638','badd4b')
 CREAM = ('f5a54a','fff2ba','fffdec')
 BLUSH = ('ec82a0','ff9eac','ffc0bf','ffe3de')
 SAKURA = ('f08eac','ffadbd','ffcad1','ffe8e5')
-CRIMSON = ('6c2935','b83425','ee5423','ffad38')
+CRIMSON = ('60223b','9f2430','dd4124','ff9a34')
 FIRE = ('8c2a2d','e34e1e','ff8929','ffd45e')
 OCHRE = ('924424','d97a13','ffbe13','fff189')
 GOLDEN = ('a45414','e89914','ffdb28','fff9a1')
-NEEDLE = ('102f3b','15504c','307559','7ab166')
+NEEDLE = ('163b43','205849','397c54','85ad64')
+CAMPHOR = ('1d514c','387851','71a051','c8d765')
+SHADE = ('1a4346','2d6450','59914f','a6bf5f')
 
 
-def trunk(plant, path, ramp, count=6):
-    """A single corrugated collar. The same bark continues into every rooted fold."""
+def trunk(plant, path, ramp):
+    """Unequal buttresses bend into the lean of the tree and fade up the trunk."""
     r = path[0][3]
-    n = 4*count
+    n = 24
     pts,cols = [],[]
     cap = V(path[1][:3])
-    # Levels share azimuth but their ridges bend and decay individually.
-    for j,(h,core,amplitude,turn) in enumerate([(-.75,.55,1.02,-.12),(-.29,.86,.77,-.113),
-                    (-.04,.94,.58,-.042),(.19,.89,.33,.03),(.345,.827,.16,.087)]):
+    lean = atan2(cap.z,cap.x)
+    roots = [(.13,.42,1.23,.26),(1.86,.49,.95,-.23),(3.69,.34,1.14,.19)]
+    if plant.name not in ('CoastalPine','SummerCamphorB','GoldenGinkgo'):
+        roots.append((5.08,.37,.78,-.32))
+    for j,(h,core,amplitude,turn) in enumerate([(-.75,.71,.73,-.1),(-.29,.85,1.07,-.09),
+                    (-.04,.86,1.43,-.06),(.19,.87,.59,.02),(.345,.827,.23,.073)]):
         for i in range(n):
             a = tau*i/n
-            crest = (1+cos(count*a))*.5
-            strength = (.84+.16*cos(3*a-.45)+.09*cos(5*a))
-            bulge = crest**2*strength
-            radius = min(1.07,r*(core+amplitude*bulge+.072*cos(3*a+.41*j)))
+            bulge = sum(power*exp((cos(a-lean-angle-twist*(j-2)*.54)-1)/(spread**2))
+                        for angle,spread,power,twist in roots)
+            radius = min(1.1,r*(core+amplitude*bulge+.063*cos(3*a+.41*j)))
             center = cap*(max(0,h)/cap.y)
             center.y = h
-            d = radial(a+turn+.088*sin(3*a+.3*j))
+            d = radial(a+turn+.056*sin(3*a+.3*j))
             p = center+radius*d
             p.y += (.048*sin(3*a+.33)+.034*cos(5*a+1))*min(1,max(0,(h+.75)*2))
             pts.append(p)
-            light = .28+.22*crest+.16*d.z-.115*d.x+.063*cos(4*a+j*.39)
+            light = .28+.22*bulge+.16*d.z-.115*d.x+.063*cos(4*a+j*.39)
             tint = shade(ramp,light)
             moss = .64*max(0,cos(2*a-1.5))*max(0,1-abs(h+.021)/.41)*(.34+.66*bulge)
             cols.append(tuple(a*(1-moss)+b*moss for a,b in zip(tint,linear('739142'))))
@@ -306,79 +452,55 @@ def broadleaf(name, line, forks, bark, palette, shape):
     plant = Plant(name)
     trunk(plant,line,bark)
     pink,wind,fan = shape=='blossom',shape=='wind',shape=='fan'
+    # A continuous central mass behind the five main forks closes the hollow
+    # heart of a broad crown. The pine leaves open sky between its shelves.
+    if not wind:
+        middle = V(line[-2][:3]).lerp(V(forks[-1][3]),.32)
+        size = (1.32,1.11,1.23) if fan else (2.16,1.23,1.85)
+        crown(plant,middle,size,palette[0],.71,20,5,.29,.09,-.16,kind=shape)
     for i,(j,elbow,knee,tip,span) in enumerate(forks):
         start = V(line[j][:3])
         elbow,knee,tip = map(V,(elbow,knee,tip))
         angle = atan2(tip.z-start.z,tip.x-start.x)
         ray,side = radial(angle),radial(angle+pi/2)
-        s = (-1)**i
-        height = span*{'palm':.53,'wind':.46,'blossom':.62,'fan':.8,'fork':.71,'spreading':.66}[shape]
-        fullness = {'palm':1.16,'wind':1.32,'blossom':1.108,'fork':1.055}.get(shape,1)
+        sign = (-1)**i
+        height = span*{'palm':.63,'wind':.41,'blossom':.77,'fan':.94,'fork':.81,'spreading':.74}[shape]
+        width = span*{'palm':1.23,'wind':1.44,'blossom':1.21,'fan':1.03,'fork':1.19,'spreading':1.24}[shape]
         ramp = palette[i%len(palette)]
         limb(plant,[start,elbow,knee,tip],min(line[j][3]*.92,.204),bark,6)
-        # Pine cushions stretch along the prevailing wind, across the grain of
-        # the crooked branches. Keep a step of open sky between the shelves.
-        yaw = .16*sin(i) if wind else angle
-        mass = tip + X*(span*.28 if wind else 0)
-        shell = crown(plant,mass,(span*fullness,height,span*(.85 if wind else .84*fullness)),
-                      ramp,1.73*i,14,3 if pink else 4,yaw,.16*s,.12)
-        if pink:
-            for j in range(3):
-                d = radial(1.63*j+i*.71)
-                pos = max(shell,key=lambda p:(p-tip).dot(d+UP*(.49+.27*cos(j))))
-                flower(plant,pos,(d+UP*.72).normalized(),.144+.049*sin(i+j),4,
-                       ('ed8393','ffebdf'),'efa46d',j*2.36)
-            for k in (-1,1):
-                c = tip+side*.46*k*span+UP*(.37*height)+ray*.18
-                crown(plant,c,(.61*span,.72*height,.53*span),SAKURA,i+k,11,3,angle)
+        yaw = .14*sin(i) if wind else angle
+        mass = tip+X*(.19*span) if wind else tip-ray*(.1*span)
+        depth = span*(.93 if wind else 1.09)
+        crown(plant,mass,(width,height,depth),ramp,1.73*i+.61,20 if pink else 22,
+              4 if pink else 5,yaw,.32 if fan else .12*sign,.09,
+              fan=.18 if fan else .07,bow=.17 if wind else .06,fringe=2,kind=shape,reach=span*.31)
+        # Two flanking sprays recede into the main skirt. Carry the arc of
+        # each branch inside its spray instead of perching it on a stick.
         for k in (-1,1):
-            a = angle+k*(1.03+.22*sin(3*i))
-            offset = side*k*(.79+.17*sin(i*4+k))+ray*(.32+.33*k*s)
-            branch = tip+span*offset+UP*height*(.37*k*s-.51)
-            origin = elbow.lerp(knee,.27 if k<0 else .84)
-            joint = origin.lerp(branch,.58)-UP*(.21+.11*cos(i))
-            limb(plant,[origin,joint,branch],.069 if pink else .094,bark,4)
-            shade1 = palette[(i+k)%len(palette)]
-            crown(plant,branch,(span*.67*fullness,height*.74,span*.51*fullness),shade1,
-                  2.64*i+k,12,3,yaw if wind else a,.19*k,-.13)
-            fringe = branch+radial(a)*span*.43
-            if pink:
-                curl = .63+.31*(1+sin(i*5+k*2))
-                def droop(f):
-                    return (fringe+radial(a)*(.48*f*(2-f)) + side*(.082*k*sin(pi*f))
-                            + UP*(.08-(curl+.08)*f**1.63))
-                strand = [branch]+[droop(t/3) for t in range(4)]
-                limb(plant,strand,.032,bark,3)
-                for t in range(4):
-                    f = t/3
-                    c = droop(f)+side*(.028*sin(4.3*t+i+k)) + UP*(.025*cos(3*t+i))
-                    size = (.382-.181*f)*(.85+.2*cos(i+t*4.1))
-                    face = (radial(a+sin(i+t)*1.13)+UP*(.36+.69*cos(4*t+i))).normalized()
-                    flower(plant,c,face,size,4,SAKURA,'eb8190',i+t*2.3)
-            else:
-                edge = branch+X*(span*.65) if wind else fringe
-                c = edge+UP*(.12*s-.09)
-                crown(plant,c,(span*.48*fullness,height*.57,span*.39*fullness),shade1,
-                      3.3*i+k,10,4,yaw if wind else a,.23*k,fan=.21 if fan else 0)
-                # Join each outer shelf to the shoulder with a smaller lobe.
-                bud = mass+span*(side*.64*k+ray*.51)+UP*(height*(.23+.17*s*k))
-                if wind:
-                    bud = mass+span*V((.91,.04*k,.4*k))
-                crown(plant,bud,(span*.44*fullness,height*.49,span*.38),
-                      ramp,4.35*i+k,9,3,yaw if wind else a,.19*k)
-                if fan:
-                    # A paired, notched ginkgo fan curling out of the yellow mass.
-                    d = radial(a)
-                    q = c+d*(.27*span)+UP*(.11*span)
-                    w = d.cross(UP)
-                    pts = [q]+[q+span*(d*(.27-.025*m*m)+w*.09*m+
-                           UP*(.35-.033*m*m-.09*(m==0))) for m in range(-3,4)]
-                    plant.add(pts,[(0,m+1,m) for m in range(1,7)],
-                              [shade(shade1,v) for v in (.36,.6,.83,.96,.74,.99,.8,.61)],
-                              dome=[UP*.8-d+w*(m*.13) for m in (0,*range(-3,4))])
-        if not pink:
-            tuft = mass+side*(.31*span)+UP*height*.62-ray*.19
-            crown(plant,tuft,(span*.58*fullness,height*.63,span*.48),ramp,2.34*i,11,3,yaw)
+            a = angle+k*(.95+.21*sin(3*i))
+            offset = side*k*(.76+.11*sin(i*4+k))+ray*(.31+.24*k*sign)
+            branch = mass+span*offset+UP*height*(.35*k*sign-.26)
+            if wind:
+                branch = mass+span*V((.71*k+.28,.14*k*sign-.1,.58*k*sign))
+            origin = elbow.lerp(knee,.26 if k<0 else .7)
+            joint = origin.lerp(branch,.61)-UP*(.18+.087*cos(i))
+            limb(plant,[origin,joint,branch],.076 if pink else .094,bark,4)
+            tint = palette[(i+(k>0))%len(palette)]
+            anchors = crown(plant,branch,(width*.78,height*.77,depth*.73),tint,
+                            2.64*i+k,18,4,yaw if wind else a,.36 if fan else .15*k,-.12,
+                            fan=.23 if fan else .1,bow=.19 if wind else .03,
+                            fringe=2,kind=shape,reach=span*(.38 if wind else .31))
+            if pink and (i+k)%3:
+                # Curl out from the actual rim, then droop under the weight of
+                # the blossom. Different lengths leave windows between sprays.
+                p,d,_ = max(anchors,key=lambda t: t[1].dot(radial(a)))
+                curl = .86+.37*sin(i*5+k*2)
+                strand = [p-d*.115]+[p+d*(.31*t*(2-t))+side*(.09*k*sin(pi*t))-
+                                     UP*(curl*t**1.53) for t in (.2,.49,.77,1)]
+                limb(plant,strand,.031,bark,3)
+                for m,c in enumerate(strand[1:]):
+                    face = (d+side*(.61*sin(m*4+i))+UP*(.37*cos(m*4+i))).normalized()
+                    flower(plant,c,face,.254-.037*m,3,SAKURA,'eb8190',i+m*2.3)
     return plant
 
 
@@ -392,7 +514,7 @@ def camphor(second=False):
              (4,(-.91,3.74,-.79),(-1.33,4.02,-1.26),(-1.37,4.53,-1.41),1.19),
              (2,(.49,2.17,-.47),(1.49,2.72,-.82),(2.02,3.18,-1.04),.94),
              (4,(-.81,4.12,-.22),(-.72,4.61,-.09),(-.34,5.32,.13),1.34)],
-            BARK,[GREEN,JADE,GREEN],'fork')
+            BARK,[CAMPHOR,SHADE,CAMPHOR],'fork')
     return broadleaf('SummerCamphorA',
         [(0,0,0,.51),(-.1,.69,.06,.37),(.11,1.49,.09,.34),(.07,2.1,.07,.3),
          (.44,2.88,.04,.205),(.3,3.67,-.23,.15),(.61,4.52,-.13,.09)],
@@ -401,7 +523,7 @@ def camphor(second=False):
          (4,(.96,3.24,-.81),(1.19,3.72,-1.55),(1.61,4.22,-1.69),1.34),
          (3,(-.53,3.26,-.51),(-1.51,3.7,-.83),(-1.69,4.53,-.91),1.33),
          (5,(.48,4.32,.05),(.14,4.75,.16),(.13,5.23,.43),1.64)],
-        BARK,[GREEN,JADE,GREEN,GREEN,LIME],'spreading')
+        BARK,[CAMPHOR,SHADE,CAMPHOR,SHADE,CAMPHOR],'spreading')
 
 
 def sakura():
@@ -449,42 +571,29 @@ def pine():
          (4,(1.93,2.49,-.52),(2.92,2.6,-1.13),(3.4,2.94,-1.26),.93),
          (4,(.99,3.11,.24),(.44,3.32,.55),(.17,3.61,.69),.98),
          (5,(2.38,3.43,-.21),(2.79,3.97,-.01),(3.12,4.21,-.07),1.32)],
-        REDWOOD,[NEEDLE,JADE,NEEDLE],'wind')
+        REDWOOD,[NEEDLE,SHADE,NEEDLE],'wind')
 
 
 def cedar():
     plant = Plant('SugiCedar')
     trunk(plant,[(0,0,0,.39),(-.03,1,.01,.31),(.04,2.62,0,.255),(.02,4.6,0,.19),
-                 (-.04,6.8,.05,.14),(.05,8.42,.03,.087),(.02,9.32,0,.016)],REDWOOD,5)
-    for j in range(19):
-        a = j*2.402+.22*sin(4*j)
-        length = (1.86-1.08*(j/18)**1.62)*(.92+.12*sin(j*4))
-        start = V((0,3.1+.305*j+.12*cos(4*j),0))
+                 (-.04,6.8,.05,.14),(.05,8.42,.03,.087),(.02,9.32,0,.016)],REDWOOD)
+    for j in range(18):
+        a = j*2.402+.21*sin(4*j)
+        length = (1.87-1.23*(j/17)**1.65)*(.98+.091*sin(j*4))
+        start = V((0,3.03+.32*j+.11*cos(4*j),0))
         d = radial(a)
-        joint = start+length*d*.53-UP*.21
-        end = joint+length*d*.39+UP*(.09+.063*cos(j))
+        joint = start+length*d*.45-UP*.19
+        end = joint+length*d*.47+UP*(.09+.063*cos(j))
         limb(plant,[start,joint,end],.086,REDWOOD,4)
-        colors = NEEDLE if j%3 else JADE
-        # A lifted ridge over the branch, trailing into two pendant fans.
-        h = .26+.118*length
-        crown(plant,joint+UP*.23,(length*.73,h,length*.47),colors,j,
-              12,3,a,-.35,fan=.26,bow=.26)
-        for k in (-1,1):
-            p = joint+d*length*.26+radial(a+k*pi/2)*length*.305+UP*(.053*cos(j+k))
-            crown(plant,p,(length*.49,h*.63,length*.25),colors,j+k,
-                  7,3,a+.46*k,-.47,.11*k,fan=.27,bow=.25)
-    # Three short whorls continue the pendant branch fans up the leader.
-    # The last ridge keeps the original 9.74 m pre-fit tip.
-    for j,(y,span,h) in enumerate(((8.71,.79,.38),(9.07,.60,.33),(9.46,.365,.28))):
-        a = 2.39*j+.48
-        d,w = radial(a),radial(a+pi/2)
-        hub = V((.03,y,0))
-        crown(plant,hub,(span,h,.81*span),JADE,1.27+j,10,3,a,-.19,
-              fan=.19,bow=.46,relief=.78)
-        for sign in (-1,1):
-            p = hub + span*(w*(sign*.57)-d*.42) - UP*(h*.46)
-            crown(plant,p,(span*.69,h*.72,span*.37),NEEDLE if j==0 else JADE,
-                  j+.43*sign,6,2,a+sign*2.15,-.48,.09*sign,fan=.27,bow=.31)
+        # Long backs sweep down to the eaves, the leading sprays turn up.
+        h = .37+.126*length
+        crown(plant,joint+UP*.21,(length*.86,h,length*.71),NEEDLE if j%3 else SHADE,
+              j+.6,18,4,a,-.54,.08*sin(j),fan=.22,bow=.29,
+              fringe=2 if j%2==0 else 1,kind='cedar',reach=.22*length)
+    for j,(y,span,h) in enumerate(((8.64,.83,.6),(9.12,.62,.51),(9.53,.36,.49))):
+        crown(plant,(.03,y,0),(span,h,.86*span),SHADE,1.27+j,18,4,2.39*j,-.21,
+              fan=.19,bow=.45,fringe=1,kind='cedar',reach=.18)
     return plant
 
 
@@ -566,20 +675,15 @@ def flower(plant, p, normal, r, count, color, eye, angle, *, globe=None):
 def shrub():
     plant = Plant("LushShrub")
     for i,(x,y,z,rx,ry,rz,ramp) in enumerate([
-            (-.46,.38,-.12,.56,.48,.61,JADE), (.37,.39,-.26,.6,.51,.57,LEAF),
-            (.56,.32,.27,.49,.37,.47,GREEN), (-.12,.34,.42,.67,.44,.52,GREEN),
-            (-.11,.63,-.08,.67,.51,.64,LIME)]):
+            (-.47,.34,-.12,.65,.48,.64,JADE), (.37,.39,-.28,.73,.53,.68,LEAF),
+            (.56,.32,.31,.56,.37,.56,GREEN), (-.16,.34,.43,.77,.44,.58,GREEN),
+            (-.11,.61,-.08,.81,.53,.74,LIME)]):
         p = V((x,y,z))
-        shell = crown(plant,p,(rx,ry,rz),ramp,i*1.31,14,3,lift=.17*cos(i))
-        for j in range(3):
-            d = radial(atan2(z,x)+j*.94-1)+UP*(.5+.45*j)
-            pos = max(shell, key=lambda v: d.dot(v-p))
-            flower(plant, pos, (pos-p).normalized(), .057+.015*sin(i*3+j),
-                   5, CREAM, 'f7ab27', i+j)
-    for i in range(11):
-        a = i*2.4
-        p = radial(a)*(.81+.11*cos(a*2))+UP*(.33+.105*sin(3*a))
-        crown(plant,p,(.34,.23+.04*cos(i),.29),LEAF if i%3 else GREEN,i,10,3,a,.28)
+        anchors = crown(plant,p,(rx,ry,rz),ramp,i*1.31,20,5,lift=.17*cos(i),
+                        fringe=6,reach=.165)
+        for j,(pos,d,normal) in enumerate(anchors[::2]):
+            flower(plant,pos,(normal+d*.24+UP*.43).normalized(),.059+.014*sin(i*3+j),
+                   5,CREAM,'f7ab27',i+j)
     return plant
 
 
@@ -782,7 +886,7 @@ def hydrangea():
     violet = ('594799','9278d3','dac6ff')
     pink = ('8c518e','ca85c8','ffd7ee')
     cyan = ('375a99','6eabe0','bdeffc')
-    crown(plant,(0,.32,.01),(.736,.42,.663),JADE,1.51,14,3)
+    hydrangea_head(plant,(0,.32,.01),(.736,.42,.663),JADE,1.51,14,3)
     for j in range(12):
         a = tau*j/12
         start = radial(a)*.345+UP*.21
@@ -794,7 +898,7 @@ def hydrangea():
             (.34,.62,-.34,.328,cyan),(.49,.6,.21,.305,violet),(-.061,.62,.44,.321,cyan),
             (.02,.833,.013,.342,violet)]):
         p = V((x,y,z))
-        shell = crown(plant,p,(r,r*.93,r),ramp,1.28*i,12,3,relief=.15)
+        shell = hydrangea_head(plant,p,(r,r*.93,r),ramp,1.28*i,12,3,relief=.15)
         surface = BVHTree.FromPolygons(shell,rings(12,3,True))
         # Stagger one summit and two rings of florets over the exposed half.
         axis = (radial(atan2(z,x))+UP*.78).normalized() if i<5 else UP
@@ -816,34 +920,104 @@ def hydrangea():
     return plant
 
 
+def fracture(plant, center, axes, yaw, slope, lean, seed, bed=False):
+    """Intersect an icosphere with nine oblique half-spaces in its local frame.
+
+    Along each ray d, 1/r = max(1, dot(d,n)/offset). A short quadratic
+    transition rounds only the arrises. The broad cut faces stay planar.
+    """
+    import bmesh
+    from mathutils.bvhtree import BVHTree
+    bm = bmesh.new()
+    bmesh.ops.create_icosphere(bm, subdivisions=4, radius=1)
+    planes = [(UP,.668+.063*cos(seed)),(-UP,.71),
+              ((radial(seed)+UP*.91).normalized(),.647)]
+    for j,a in enumerate((.07,.92,1.97,3.24,4.03,5.25)):
+        normal = radial(a+.23*sin(seed+j*4))+UP*(.18+.37*cos(seed*3+j*1.37))
+        planes.append((normal.normalized(),.73+.116*sin(seed+2.4*j)))
+    rx,ry,rz = axes
+    for vert in bm.verts:
+        d = vert.co.normalized()
+        inv = 1.
+        for direction,limit in planes:
+            plane = direction.dot(d)/limit
+            inv = max(inv,plane)+max(0,.073-abs(inv-plane))**2/(4*.073)
+        u,h,v = d/inv
+        local = radial(yaw)*(rx*u)+radial(yaw+pi/2)*(rz*v)
+        # A shallow oblique fault pinches one side more than the other.
+        joint = h+.25*u+.16*v-.12*sin(seed)
+        local *= 1-(.049+.033*cos(seed+2*v))*exp(-65*joint*joint)
+        rise = h*ry+slope[0]*local.x+slope[1]*local.z
+        local += radial(lean[0])*(lean[1]*h)
+        if bed and rise<0:
+            # Carry the buried foot into the hillside, even on a 32° slope.
+            local *= 1-.54*min(1,-rise/.62)**2
+            rise = h*ry+min(1,max(0,1+2*h))*(rise-h*ry)
+        vert.co = V(center)+local+UP*rise
+    bm.normal_update()
+    # Collapse redundant samples on the cut planes before triangulation.
+    bmesh.ops.dissolve_limit(bm,angle_limit=.092,verts=list(bm.verts),edges=list(bm.edges))
+    bmesh.ops.triangulate(bm,faces=list(bm.faces))
+    bm.verts.index_update()
+    bm.normal_update()
+    ramp = ('555856','8f8879','cfc4ad') if plant.name=='MossRock' else ('414c4e','807e72','c4b597')
+    pts,cols = [],[]
+    for vert in bm.verts:
+        p = vert.co.copy()
+        normal = vert.normal
+        strata = sin(4*p.x+3*p.z+seed)+.65*cos(8*p.y-3*p.z)
+        value = .43+.31*normal.y-.063*normal.x+.066*strata+.055*cos(seed)
+        value += .24*max(-1,min(1,(p.y-center[1])/ry))
+        value -= .124*exp(-35*((p.y-center[1])/ry+.19*p.x-.12*p.z)**2)
+        if plant.name=='LayeredCliffRock':
+            value += .062*(p.y-1)+.059*sin(18*(p.y+.17*p.x-.09*p.z))
+        pts.append(p)
+        cols.append(shade(ramp,value))
+    faces = [tuple(v.index for v in f.verts) for f in bm.faces]
+    normals = [v.normal.copy() for v in bm.verts]
+    bm.free()
+    start = len(plant.pts)
+    plant.add(pts,faces,cols,tile=2)
+    return start,normals,BVHTree.FromPolygons(pts,faces,all_triangles=True)
+
+
+def moss_seams(plant, blocks):
+    """Wash the stone itself where two walls face each other or meet the soil."""
+    radius = .145 if plant.name=='MossRock' else .23
+    damp = []
+    for start,normals,own in blocks:
+        for i,n in enumerate(normals,start):
+            p = plant.pts[i]
+            foot = .56*exp(-(p.y/radius)**2)
+            seam = 0.
+            for _,_,other in blocks:
+                if other is own:
+                    continue
+                # Close, opposing walls retain moisture. Parallel shoulders
+                # and exposed summits keep their original stone pigment.
+                _,wall,_,gap = other.find_nearest(p,2*radius)
+                if wall is not None:
+                    facing = min(1,max(0,.74-n.dot(wall)))
+                    seam = max(seam,facing*exp(-(gap/radius)**2))
+            wet = max(foot,.88*seam)*(.91+.09*sin(6*p.x-4*p.z+2*p.y))
+            damp.append(wet)
+            moss = shade(('5a6b4c','687854'),.5+.5*n.y)
+            plant.colors[i] = tuple(a+(b-a)*wet for a,b in zip(plant.colors[i],moss))
+
+    # The densest moss takes the leaf grain on the original facets. No
+    # overlay, added thickness or change to the fracture silhouette.
+    for i,face in enumerate(plant.faces):
+        if min(damp[j] for j in face)>.47 and max(plant.pts[j].y for j in face)>0:
+            plant.studies[i] = 5
+
+
 def rock():
-    plant = Plant("MossRock")
-    # A single asymmetric boulder. The overhanging lip of moss follows the same
-    # radial field as the stone, with a different drip depth round each edge.
-    stone = ('5f5350','978774','bcaf96','e1d6bd')
-    moss = ('305c3c','6a9737','b4cd4a')
-    def surface(i, y, r):
-        a = tau*i/18
-        f = 1+.08*cos(3*a+.67*y)+.085*sin(5*a+1)+.035*cos(8*a)
-        return V((r*f*cos(a)-.16*y, y if y<0 else y*(1+.153*r*cos(a+.5)+.056*r*sin(4*a)),
-                  r*.88*f*sin(a)+.07*y))
-    pts, cols = [], []
-    for y,r in [(-.55,.55),(0,.75),(.097,.965),(.37,1.028),(.656,.909),(.806,.685),(.896,.32)]:
-        for i in range(18):
-            pts.append(surface(i,y,r))
-            cols.append(shade(stone, .12+.8*y+.128*sin(2.13*i)+.08*cos(y*10+i)))
-    plant.add(pts, rings(18,7), cols,2)
-    pts, cols = [], []
-    for j,(y,r) in enumerate([(.687,.72),(.732,.914),(.824,.856),(.948,.619),(1.032,.36)]):
-        for i in range(18):
-            drip = .11*(1+sin(1.4*i))+.048*cos(2.41*i)
-            fall = drip*(1,.99,.48,.17,0)[j]
-            pts.append(surface(i,y-fall if j else .547,r+fall*.74 if j else .69))
-            cols.append(shade(moss, .18*j+.12*sin(1.91*i+j)+.14))
-    plant.add(pts,rings(18,5),cols,dome=[V((p.x,(p.y-.73)*3,p.z)) for p in pts])
-    for i in range(5):
-        p = surface(i*3,.96,.367)
-        crown(plant,p,(.169,.118+.034*cos(i),.145),LEAF,i,9,2,2.41*i,.19)
+    plant = Plant('MossRock')
+    moss_seams(plant,[
+        fracture(plant,(-.21,.16,-.115),(1.01,1.04,.88),-.29,(-.29,.081),(.36,-.16),.45),
+        fracture(plant,(.532,.117,.122),(.552,.791,.687),.36,(-.44,.12),(.27,-.158),2.31),
+        fracture(plant,(-.05,.03,.63),(.604,.397,.36),.18,(.24,-.31),(1.6,-.07),4.84),
+    ])
     return plant
 
 
@@ -859,29 +1033,14 @@ def rootball(plant,rx,rz):
 
 
 def cliff():
-    """Fractured, tilted bedding planes in one contiguous stone, with hanging moss."""
+    """A broad submerged plinth, a dipping ledge and a split double summit."""
     plant = Plant('LayeredCliffRock')
-    n = 23
-    pts,cols = [],[]
-    levels = [(-.55,.286,0),(-.14,.87,.22),(.08,1.00,.35),(.41,1,.48),
-              (.48,.91,.23),(.57,.96,.57),(.84,.94,.66),(.92,.84,.35),
-              (1.01,.91,.56),(1.22,.91,.74),(1.37,.81,.48),(1.43,.77,.28),
-              (1.48,.82,.53),(1.83,.78,.76),(2.01,.68,.86),(2.04,.38,.79)]
-    for j,(h,r,t) in enumerate(levels):
-        for i in range(n):
-            a = i*tau/n
-            f = 1+.092*sin(3*a+.29*h)+.084*cos(5*a)+.032*sin(11*a)
-            x,z = 1.93*r*f*cos(a)-.24*h, 1.41*r*f*sin(a)+.086*h
-            y = h+min(1,max(0,1.9*(h+.55)))*(.13*x-.08*z+.033*cos(6*a))
-            pts.append(V((x,y,z)))
-            cols.append(shade(('294342','50635e','908b77','d0c5a5'),t+.069*sin(j+i*3)+.093*cos(4*a)))
-    plant.add(pts,rings(n,len(levels)),cols,2)
-    for j in range(9):
-        a = j*tau/9
-        p = V((-.46+1.02*cos(a),1.97+.134*cos(a)-.075*sin(a),.17+.74*sin(a)))
-        crown(plant,p,(.62,.22+.057*cos(j*3),.47),LEAF,j,12,3,a+.7)
-        crown(plant,p+radial(a)*.32+UP*.075,(.36,.17,.29),LIME,j+.3,10,2,a,-.28)
-    crown(plant,(-.48,2.07,.12),(.93,.23,.83),LEAF,3,14,3)
+    moss_seams(plant,[
+        fracture(plant,(0,.014,0),(2.32,.91,1.78),.19,(-.099,.071),(.27,.026),.83,bed=True),
+        fracture(plant,(.103,.722,-.021),(2.16,.781,1.63),-.11,(-.224,.093),(.35,-.17),2.96),
+        fracture(plant,(-.633,1.46,-.207),(1.307,1.212,1.364),.29,(-.36,.149),(.21,-.3),4.32),
+        fracture(plant,(.87,1.069,.127),(1.03,.93,1.079),-.24,(-.287,.26),(2.95,.21),1.77),
+    ])
     return plant
 
 

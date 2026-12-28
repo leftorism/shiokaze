@@ -161,27 +161,29 @@ export function vegetation(scene: Parent) {
 }
 
 export function skyline(parent: Parent) {
-  // Azimuth, range, inversion height, crown elevation, half-span, wind shear.
-  // Pair satellites with their parent for culling, leaving wide lanes of sky.
+  // Bearing, range, condensation level, summit, full width / height,
+  // summit offset and the height of the upwind shoulder.
   const banks = [
-    [[5, 975, 27, 249, 207, .32], [25, 1080, 25, 96, 168, -.27]],
-    [[68, 1030, 31, 121, 192, .26]],
-    [[116, 948, 24, 188, 154, -.13], [132, 1090, 30, 82, 135, .15]],
-    [[181, 1010, 28, 225, 205, -.29], [199, 1100, 25, 128, 149, .22]],
-    [[247, 1050, 26, 108, 210, -.24]],
-    [[309, 962, 30, 205, 164, .09]],
+    [4, 975, 18, 249, 2.04, .18, .73],
     // From the harbour, yaw 2.15–2.40 looks east of the lighthouse.
-    [[41, 830, 21, 158, 147, -.21], [54, 955, 27, 211, 129, .17]],
+    [52, 875, 19, 228, 2.24, -.12, .85],
+    [86, 1030, 21, 127, 2.49, .22, .61],
+    [125, 948, 18, 196, 2.29, .09, .81],
+    [184, 1010, 20, 231, 2.15, -.19, .66],
+    [247, 1050, 18, 139, 2.48, -.08, .88],
+    [309, 962, 19, 206, 2.07, .14, .77],
   ]
   const paint = gouache(0xffffff, 'cloud'), random = seeded(24196)
-  const n = 56, field = new MarchingCubes(n, paint, false, false, 26000)
+  const n = 64, field = new MarchingCubes(n, paint, false, false, 32000)
   field.isolation = 1
   // Each directed edge of the closed surface contributes one neighbour.
   // Accumulate before moving any vertex so the result is traversal independent.
   const sums = new Float32Array(field.positionArray.length), degree = new Uint16Array(sums.length / 3)
   function smoothSkin(count: number) {
     const p = field.positionArray, index = field.indexArray
-    for (let pass = 0; pass < 2; pass++) {
+    // Three Taubin pairs remove grid ridges without shrinking the domes.
+    for (let pass = 0; pass < 6; pass++) {
+      const weight = pass % 2 === 0 ? .5 : -.53
       sums.fill(0, 0, 3 * count)
       degree.fill(0, 0, count)
       for (let i = 0; i < field.geometry.drawRange.count; i++) {
@@ -190,7 +192,7 @@ export function skyline(parent: Parent) {
         for (let k = 0; k < 3; k++) sums[3 * a + k] += p[3 * b + k]
       }
       for (let i = 0; i < count; i++) if (degree[i]) {
-        for (let j = 3 * i; j < 3 * i + 3; j++) p[j] = mix(p[j], sums[j] / degree[i], .46)
+        for (let j = 3 * i; j < 3 * i + 3; j++) p[j] = mix(p[j], sums[j] / degree[i], weight)
       }
     }
   }
@@ -211,64 +213,66 @@ export function skyline(parent: Parent) {
       }
     }
   }
-  const macro = new THREE.Vector3(), local = new THREE.Vector3()
-  for (const bank of banks) {
-    const positions: number[] = [], normals: number[] = [], indices: number[] = []
-    for (const [bearing, range, bottom, top, span, lean] of bank) {
-      const angle = THREE.MathUtils.degToRad(bearing), sin = Math.sin(angle), cos = Math.cos(angle)
-      field.reset()
-      billow(0, .067, 0, 1, .084, .55)
-      billow(0, .24, 0, .58, .22, .65)
-      const wind = Math.sign(lean), summit = .125 + random() * .087
-      billow(lean * .55, .47, 0, .315, .34, .5)
-      billow(lean, .803, 0, summit, .194, .32)
-      billow(lean - wind * .18, .716, -.086, .144, .159, .243)
-      billow(lean + wind * .16, .718, .06, .155, .173, .195)
-      // A second updraft builds a shorter, irregular shoulder on the lee side.
-      const shoulder = .22 + .42 * random(), side = -wind * (.38 + .15 * random())
-      billow(side * .8, shoulder * .65, -.11, .214, shoulder * .54, .3)
-      billow(side, shoulder, -.19, .155, .15, .2)
-      billow(side - wind * .15, shoulder * .69, -.18, .117, .11, .143)
-      billow(side + wind * .166, shoulder + .068, -.25, .123, .119, .15)
-      for (let i = 0; i < 11; i++) {
-        const x = (random() - .5) * 1.53, r = .14 + random() * .085
-        billow(x, .106 + random() * .068, random() * .6 - .3, r, r * .72, r * 1.4)
-      }
-      for (let i = 0; i < 42; i++) {
-        const t = (i + random()) / 42, a = i * 2.4, r = .083 + .084 * random()
-        const spread = .429 - .237 * t
-        billow(lean * t + spread * Math.sin(a), .26 + t * .568, spread * 1.4 * Math.cos(a), r, r * .94, r * 1.47)
-      }
-      field.update()
-      const offset = positions.length / 3
-      let count = 0
-      for (let i = 0; i < field.geometry.drawRange.count; i++) {
-        const index = field.indexArray[i]
-        indices.push(index + offset)
-        count = Math.max(count, index + 1)
-      }
-      smoothSkin(count)
-      const height = top - bottom, depth = Math.min(span * .57, height * .78)
-      for (let i = 0; i < count; i++) {
-        const x = field.positionArray[i * 3] * 1.25, y = .5 + field.positionArray[i * 3 + 1] * .68
-        const z = field.positionArray[i * 3 + 2] * 1.25, radius = range + z * depth
-        positions.push(sin * radius + cos * x * span, bottom + Math.max(0, y) * height, cos * radius - sin * x * span)
-        // A single broad light gradient runs from the cool inversion layer
-        // to the sunlit crown. Preserve just enough local relief for its curls.
-        const up = .86 * (y - .433) - .32 * (1 - smooth(.04, .21, y))
-        macro.set((x - lean * y) * 1.48, up, z * 1.08).normalize()
-        normals.push(cos * macro.x + sin * macro.z, macro.y, cos * macro.z - sin * macro.x)
-      }
+  for (const [bearing, range, bottom, top, aspect, lean, shoulder] of banks) {
+    const angle = THREE.MathUtils.degToRad(bearing), sin = Math.sin(angle), cos = Math.cos(angle)
+    const height = top - bottom, span = height * aspect, wind = Math.sign(lean)
+    field.reset()
+    // A nearly level condensation shelf with low rolls along the near edge.
+    billow(0, .126, 0, 1, .126, .56)
+    billow(-.06 * wind, .236, .04, .78, .209, .61)
+    for (let i = -3; i <= 3; i++) {
+      const r = .145 + random() * .072
+      billow(i * .253, .155 + .046 * random(), -.21 - random() * .2, r, r * .7, r * 1.25)
+    }
+    // Radius is in units of bank height. Undo the unequal grid scales so
+    // each updraft has a round cap, overlapping lobes and a broad foot.
+    function crown(x: number, peak: number, z: number, r: number) {
+      const rx = 2 * r / aspect, rz = r / .76, y = peak - r
+      const lobe = .49 + .16 * random()
+      billow(.88 * x, .5 * y + .087, .68 * z, 1.10 * rx, .5 * y + .028, 1.02 * rz)
+      billow(x, y, z, rx, r, rz)
+      billow(x - wind * .76 * rx, y - .09 * r, z - .42 * rz, lobe * rx, lobe * r, lobe * rz)
+      billow(x + wind * .71 * rx, y - .36 * r, z - .65 * rz, .66 * rx, .65 * r, .71 * rz)
+      billow(x + wind * .42 * rx, y + .46 * r, z - .55 * rz, .47 * rx, .46 * r, .5 * rz)
+    }
+    crown(lean, 1, .08, .294 + .035 * random())
+    crown(lean - wind * .5, shoulder, -.055, .226 + .04 * random())
+    crown(lean + wind * .43, .52 + .2 * random(), -.09, .197 + .04 * random())
+    crown(-wind * .69, .39 + .09 * random(), -.05, .165)
+    crown(lean - wind * .16, .5 + .13 * random(), -.365, .195)
+
+    field.update()
+    const indices = field.indexArray.subarray(0, field.geometry.drawRange.count)
+    let count = 0
+    for (const index of indices) count = Math.max(count, index + 1)
+    smoothSkin(count)
+    const positions = new Float32Array(3 * count)
+    for (let i = 0; i < positions.length; i += 3) {
+      const x = field.positionArray[i] * .625 * span
+      const y = .5 + field.positionArray[i + 1] * .68
+      const radius = range + field.positionArray[i + 2] * 1.25 * .76 * height
+      positions[i] = sin * radius + cos * x
+      positions[i + 1] = bottom + y * height
+      positions[i + 2] = cos * radius - sin * x
     }
     const geometry = new THREE.BufferGeometry()
-    geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
-    geometry.setIndex(indices)
+    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3))
+    geometry.setIndex(new THREE.BufferAttribute(new Uint16Array(indices), 1))
     geometry.computeVertexNormals()
-    const normal = geometry.getAttribute('normal')
-    for (let i = 0; i < normal.count; i++) {
-      local.fromBufferAttribute(normal, i)
-      macro.fromArray(normals, 3 * i).lerp(local, .32).normalize()
-      normal.setXYZ(i, macro.x, macro.y, macro.z)
+    // Work in bank heights, before the bearing rotation. The gradient of
+    // one broad ellipsoid lifts the seams between updrafts without moving
+    // the silhouette. Its centre is just behind and below the shelf.
+    const normals = geometry.getAttribute('normal')
+    const localNormal = new THREE.Vector3(), macroNormal = new THREE.Vector3()
+    const halfWidth = .5 * aspect, rise = 1.09, depth = .66
+    for (let i = 0; i < count; i++) {
+      const px = positions[3 * i], py = positions[3 * i + 1], pz = positions[3 * i + 2]
+      const x = (cos * px - sin * pz) / height / (halfWidth * halfWidth)
+      const y = ((py - bottom) / height + .08) / (rise * rise)
+      const z = ((sin * px + cos * pz - range) / height - .10) / (depth * depth)
+      macroNormal.set(cos * x + sin * z, y, cos * z - sin * x).normalize()
+      localNormal.fromBufferAttribute(normals, i).lerp(macroNormal, .62).normalize()
+      normals.setXYZ(i, localNormal.x, localNormal.y, localNormal.z)
     }
     parent.add(new THREE.Mesh(geometry, paint))
   }

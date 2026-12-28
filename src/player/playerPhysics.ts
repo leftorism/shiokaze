@@ -1,5 +1,6 @@
 import { breakwater, buildings, clamp, DECK, distance, docks, flowers, FOG_LINE, inWarmth, LIMIT,
-  obstructed, overArch, smooth, spawn, steps, terrainNormalY, walkingSurface, waterSurfaceAt, winds, windSites, type Point, type Position } from '../world/archipelagoV2'
+  ground, obstructed, overArch, pushOut, safeFooting, slideAlongObstacle, smooth, spawn, steps, stoneSurface, walkingSurface,
+  waterSurfaceAt, winds, windSites, type Point, type Position } from '../world/archipelagoV2'
 import { BoatController, boatDeck, cameraAxes, heading } from './boatController'
 
 export const COYOTE = .13, BUFFER = .12, HOLD = .245, STEP = 1 / 120
@@ -54,7 +55,14 @@ export class PlayerPhysics {
   private steepEscapeAvailable = true
   millBoost = false
   grounded = 0
-  lastSafePosition: Position = { x: spawn.x, y: spawn.y, z: spawn.z }
+  private checkpoint: Position = { x: spawn.x, y: spawn.y, z: spawn.z }
+  get lastSafePosition() { return this.checkpoint }
+  set lastSafePosition(at: Position) {
+    // Homecoming can request a checkpoint directly, outside the step loop.
+    if (this.floor === walkingSurface && (!safeFooting(at.x, at.y, at.z) ||
+      Math.abs(walkingSurface(at.x, at.z) - at.y) > .05)) return
+    this.checkpoint = { x: at.x, y: at.y, z: at.z }
+  }
   private wingGrace = 0
   private autoGlide = false
   private approach?: Point
@@ -77,13 +85,21 @@ export class PlayerPhysics {
 
   get available() { return Math.max(0, this.capacity - Math.floor(this.dew)) }
   get riding() { return this.boat.underway }
-  get shadowY() { return this.riding ? boatDeck : this.mode === 'swim' ? this.waterY : Math.max(0, this.floor(this.x, this.z)) }
+  get shadowY() { return this.riding ? boatDeck : this.mode === 'swim' ? this.waterY : Math.max(0, this.support(this.x, this.z)) }
 
   get settled() { return this.mode === 'walk' && this.grounded >= .1 && Math.abs(this.vy) < .01 }
 
   private canCheckpoint(floor: number) {
     return floor > 0 && this.waterY - floor < .35 && Math.abs(this.y - floor) < .35 &&
-      (this.floor !== walkingSurface || (terrainNormalY(this.x, this.z) >= .72 && !obstructed(this.x, floor, this.z)))
+      (this.floor !== walkingSurface || safeFooting(this.x, floor, this.z))
+  }
+
+  // A surface far above the feet cannot act as a stair, shadow receiver or
+  // floor. Its walls still collide where the body intersects the actual mesh.
+  private support(x: number, z: number, footY = this.y) {
+    const floor = this.floor(x, z)
+    return this.floor === walkingSurface && floor > footY + .18 && floor === stoneSurface(x, z)
+      ? ground(x, z) : floor
   }
 
   cancelInput() {
@@ -104,10 +120,13 @@ export class PlayerPhysics {
 
   private gentle(x: number, z: number) {
     const r = .09
-    const east = this.floor(x + r, z), west = this.floor(x - r, z)
-    const south = this.floor(x, z + r), north = this.floor(x, z - r)
+    // A neighbouring boulder's vertical side must not turn a jump from
+    // level ground into a downhill escape. Rock faces are slope-tested at the hit.
+    const east = this.support(x + r, z), west = this.support(x - r, z)
+    const south = this.support(x, z + r), north = this.support(x, z - r)
     if (Math.hypot(east - west, south - north) <= 2 * r * .95) return true
     const center = this.floor(x, z)
+    if (this.floor === walkingSurface && center === stoneSurface(x, z)) return true
     return Math.min(east, west, south, north) < center - 1 &&
       Number(east === center) + Number(west === center) + Number(south === center) + Number(north === center) === 3
   }
@@ -220,7 +239,7 @@ export class PlayerPhysics {
     for (const dock of docks) {
       const x = clamp(this.x, dock.x - 1.06, dock.x + 1.06)
       const z = clamp(this.z, Math.min(dock.start, dock.end) + 1, Math.max(dock.start, dock.end) - 1)
-      if (distance(this, { x, z }) <= 7.4) return { x, z }
+      if (distance(this, { x, z }) <= 7.4) return { x: clamp(x, dock.x - .45, dock.x + .45), z }
     }
   }
 
@@ -230,6 +249,9 @@ export class PlayerPhysics {
     const landing = this.pierLanding
     this.vy = 7.8
     if (landing) {
+      // A mooring post can line up with the berth. Aim farther inboard
+      // and clear its cap before descending onto the planks.
+      this.vy = 9.3
       // Semi-implicit Euler crosses the deck on the descending branch.
       const speed = this.vy - 23 * STEP / 2
       const time = (speed + Math.sqrt(speed ** 2 - 46 * (DECK - boatDeck))) / 23
@@ -306,6 +328,21 @@ export class PlayerPhysics {
     const direction = heading(this.yaw)
     this.vx = direction.x * this.speed
     this.vz = direction.z * this.speed
+    // Flare on a low broadside approach. Hold the feet above the piles,
+    // then bleed horizontal speed over the clear central landing strip.
+    if (!dive && this.y > DECK && this.y < DECK + 1.2 && this.vy <= 0) {
+      for (const dock of docks) {
+        const side = this.x - dock.x, gap = Math.abs(side)
+        if (gap > 6 || (this.z - dock.start) * dock.direction < 1 ||
+          (dock.end - this.z) * dock.direction < 1 || side * this.vx >= 0) continue
+        if (gap >= 1.47 && this.y >= DECK + .9)
+          this.vy = Math.max(this.vy, (DECK + .9 - this.y) / Math.max(dt, .001))
+        else if (gap < 1.47 && Math.abs(this.vx) > 3) {
+          this.vx *= .42
+          this.vy = Math.min(this.vy, -3.6)
+        }
+      }
+    }
     if (ring) {
       const range = distance(this, ring)
       const turn = Math.atan2(ring.x - this.x, this.z - ring.z) - this.yaw
@@ -370,7 +407,7 @@ export class PlayerPhysics {
       else if (this.boardBoat()) return
       else if (windSites.some(site => near(this, site, 6))) this.playFlute()
     }
-    const floorAt = (x: number, z: number) => Math.max(0, this.floor(x, z))
+    const floorAt = (x: number, z: number) => Math.max(0, this.support(x, z))
     const under = floorAt(this.x, this.z)
     const walking = this.mode === 'walk' && this.y <= under + .08
     const swimming = this.mode === 'swim'
@@ -433,7 +470,9 @@ export class PlayerPhysics {
     const uphill = target > under + 1e-5
     const steep = uphill && !this.gentle(nextX, nextZ)
     const bathStep = walking && this.floor === walkingSurface && distance(this, buildings.bath) < 2.65
-    const stride = bathStep ? .14 : steep ? 0 : stepUp
+    const onCap = (x: number, z: number, floor: number) => this.floor === walkingSurface &&
+      floor <= this.y + .18 && floor === stoneSurface(x, z)
+    const stride = bathStep ? .14 : onCap(nextX, nextZ, target) ? .18 : steep ? 0 : stepUp
     const wall = target > this.y + stride
     const ahead = floorAt(this.x + move.x * .55, this.z + move.z * .55)
     // The glazed lantern has no handholds. Jump to its rim instead.
@@ -443,8 +482,10 @@ export class PlayerPhysics {
     const stairGrip = this.floor === walkingSurface && Math.abs(nextX - steps[0].x) < 1.7 &&
       this.z <= steps[0].z + .04 && this.z > steps[steps.length - 1].z && move.z < -.2 &&
       (walking || this.mode === 'climb') && uphill && Math.abs(this.y - under) < .1
-    const grabbing = !lamp && moving && !blocked(nextX, nextZ) && !this.draft && this.fluff > 0 && this.vy <= 0 &&
+    const collision = blocked(nextX, nextZ)
+    const grabbing = !lamp && moving && !collision && !this.draft && this.fluff > 0 && this.vy <= 0 &&
       (stairGrip || wall || (this.mode === 'climb' && ahead > this.y + .1) || (input.run && ahead > this.y + .65)) &&
+      (this.floor !== walkingSurface || ahead !== stoneSurface(this.x + move.x * .55, this.z + move.z * .55)) &&
       this.measureWall(move, this.y + Math.min(.035, Math.max(.001, Math.max(ahead, target) - this.y)), stairGrip)
     if (grabbing) {
       if (this.mode !== 'climb') this.pullClock = this.climbPhase = 0
@@ -470,25 +511,54 @@ export class PlayerPhysics {
         if (!Number.isFinite(this.mantleContact.y)) this.markLip(ahead)
       }
     }
-    if (target <= this.y + stride && !blocked(nextX, nextZ)) {
+    if (target <= this.y + stride && !collision) {
       this.x = nextX
       this.z = nextZ
       if (grabbing) this.wallContactOffset += (this.x - startX) * this.wallNormal.nx + (this.z - startZ) * this.wallNormal.nz
     } else if (!grabbing) {
-      if (!blocked(nextX, this.z) && floorAt(nextX, this.z) <= this.y + 1e-6) this.x = nextX
-      if (!blocked(this.x, nextZ) && floorAt(this.x, nextZ) <= this.y + 1e-6) this.z = nextZ
+      const slide = collision && slideAlongObstacle(this.x, this.z, nextX, nextZ, this.y)
+      const canMove = (x: number, z: number) => {
+        if (blocked(x, z)) return false
+        const floor = floorAt(x, z)
+        if (floor <= this.y + 1e-6 || onCap(x, z, floor)) return true
+        return floor <= this.y + .92 * Math.hypot(x - startX, z - startZ) && this.gentle(x, z)
+      }
+      if (slide && canMove(slide.x, slide.z)) {
+        this.x = slide.x
+        this.z = slide.z
+        const inward = Math.min(0, this.vx * slide.nx + this.vz * slide.nz)
+        this.vx -= inward * slide.nx
+        this.vz -= inward * slide.nz
+      } else {
+        if (canMove(nextX, this.z)) this.x = nextX
+        if (canMove(this.x, nextZ)) this.z = nextZ
+      }
     }
     if (this.mode === 'glide') this.glideDistance += Math.hypot(this.x - startX, this.z - startZ)
-    const arch = this.floor === walkingSurface && overArch(this.x, this.z)
-    const floor = arch && this.y >= 13.2 ? 13.21 : this.floor(this.x, this.z)
-    // walkingSurface already includes piers, roofs, bath steps and bridge decks.
-    this.waterY = waterSurfaceAt(this.x, this.z) ?? 0
+    const world = this.floor === walkingSurface, arch = world && overArch(this.x, this.z)
+    const beforeFall = this.y
     if (arch && this.y < 7.55 && this.y + this.vy * dt >= 7.55) this.vy = 0
     this.y += this.vy * dt
     const snap = (walking || this.mantle > 0) ? Math.max(.14, travel * 1.15) : 0
-    const deep = this.waterY - floor >= swimDepth
-    if (!grabbing && this.vy <= 0 && this.y <= (deep ? this.waterY + .04 : Math.max(0, floor) + snap)) {
-      this.y = deep ? this.waterY : Math.max(0, floor)
+    const fallingY = this.y
+    let floor = 0, deep = false, landing = false
+    // Resolve at the new foot height, including in mid-air. A push off a
+    // post can change the supporting deck or put the player over water.
+    for (let pass = 0; pass < 4; pass++) {
+      floor = world && beforeFall >= 13.2 && overArch(this.x, this.z) ? 13.21 : this.support(this.x, this.z, beforeFall)
+      this.waterY = waterSurfaceAt(this.x, this.z) ?? 0
+      deep = this.waterY - floor >= swimDepth
+      landing = !grabbing && this.vy <= 0 && fallingY <= (deep ? this.waterY + .04 : Math.max(0, floor) + snap)
+      this.y = landing ? deep ? this.waterY : Math.max(0, floor) : fallingY
+      const exit = world && pushOut(this.x, this.y, this.z)
+      if (!exit) break
+      this.x = exit.x
+      this.z = exit.z
+      const inward = Math.min(0, this.vx * exit.nx + this.vz * exit.nz)
+      this.vx -= inward * exit.nx
+      this.vz -= inward * exit.nz
+    }
+    if (landing) {
       this.vy = 0
       this.mode = deep ? 'swim' : 'walk'
       this.pendingSpin = false

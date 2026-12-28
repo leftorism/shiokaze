@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { anchor, buildings, distance, docks, easels, flightHill, flowers, homewardRings, islands, navigable, seaArch, seaArchPillars,
   cliffLedges, estuaryTiers, islandAt, mapleSpring, obstructed, onPier, reserved, songbo, spawn, springSource, steps, sunflowerMeadow,
-  benches, bridges, DECK, inlandPools, terrainHeight, terrainNormalY, validateGrounding, walkingSurface, waterfallTiers, winds,
+  benches, bridges, DECK, inlandPools, lookout, originalEasel, railEasel, registerTrunks, terrainHeight, terrainNormalY,
+  validateGrounding, walkingSurface, waterfallTiers, winds,
   type Position } from '../src/world/archipelagoV2'
 import { PlayerPhysics, STEP, idle, type Controls } from '../src/player/playerPhysics'
 import { PostSkiff } from '../src/player/boatController'
@@ -25,7 +26,7 @@ beforeEach(() => {
     setItem: (key: string, value: string) => { slots.set(key, value) },
   })
 })
-afterEach(() => { vi.unstubAllGlobals() })
+afterEach(() => { registerTrunks([]); vi.unstubAllGlobals() })
 function tick(p: PlayerPhysics, seconds: number, input: Partial<Controls> = {}) {
   for (let i = 0; i < Math.round(seconds / STEP); i++)
     p.step(STEP, { ...idle(), ...input, pressed: !i && !!input.pressed })
@@ -73,6 +74,55 @@ function flyHome(p: PlayerPhysics) {
 }
 
 describe('巡航与海峡', () => {
+  it('跑跳松开与垂直落向见晴台栏柱、两座桥柱，每一步均在实体外', () => {
+    const run = new PlayerPhysics(lookout)
+    for (let i = 0; i < 240; i++) {
+      run.step(STEP, { ...idle(), forward: i < 50 ? 1 : 0, pressed: !i, run: i < 50 })
+      expect(obstructed(run.x, run.y, run.z)).toBe(false)
+    }
+    expect(run.settled).toBe(true)
+    const points = [[157, -159.2817], [-110, -104.05158], [161.28, -159.31], [152.72, -157.77],
+      [159.14, -154.69], [161.28, -154.69]]
+    for (const b of bridges) for (const s of [-1, 1]) for (let j = -3; j <= 3; j++)
+      points.push([b.x + b.span * j / 6, b.z + s * .958])
+    let checked = 0
+    for (const [x, z] of points) {
+      const p = new PlayerPhysics({ x, z, y: walkingSurface(x, z) + 2 })
+      for (let i = 0; i < 180; i++) {
+        p.step(STEP, idle())
+        if (obstructed(p.x, p.y, p.z)) throw Error(JSON.stringify({ x, z, i, at: [p.x, p.y, p.z] }))
+        checked++
+      }
+      expect(distance(p, { x, z }), [x, z, p.x, p.z].join('/')).toBeGreaterThan(.2)
+    }
+    console.info('落柱轨迹、逐步解穿复核、北栏跑跳落点', points.length + 1, checked + 240, run.x, run.y, run.z)
+  })
+
+  it('三座栈桥中央步道和末端登船口双向畅通，横走 45 步止于两侧桩绳前', () => {
+    for (const dock of docks) {
+      const { x, start, end, direction } = dock
+      for (let step = 0; step <= Math.abs(end - start) * 10; step++)
+        expect(obstructed(x, DECK, start + direction * step / 10)).toBe(false)
+      for (const side of [-1, 1]) for (const offset of [4, 6]) {
+        const z = start + direction * offset, p = new PlayerPhysics(anchor(x, z))
+        tick(p, 45 * STEP, { right: side })
+        expect((p.x - x) * side).toBeGreaterThan(1.4)
+        expect((p.x - x) * side).toBeLessThan(1.64)
+        expect(obstructed(x + 1.91 * side, DECK, z)).toBe(true)
+        expect(obstructed(p.x, p.y, p.z)).toBe(false)
+      }
+      const gate = end - direction
+      expect(obstructed(x + 1.91, DECK, gate)).toBe(false)
+      const p = new PlayerPhysics(anchor(x, dock.berth.z))
+      p.tools.sailboat = true
+      p.boat.call(dock)
+      expect(p.boardBoat()).toBe(true)
+      tick(p, STEP, { interact: true })
+      tick(p, 1)
+      expect(p.settled && onPier(dock, p.x, p.z) && !obstructed(p.x, p.y, p.z),
+        [dock.id, p.mode, p.x, p.y, p.z].join('/')).toBe(true)
+    }
+  })
   it('高处落入八个深潭后浮在各自水面，水底起步也不产生潭底存档', () => {
     for (const pool of inlandPools) {
       const p = new PlayerPhysics({ ...pool, y: pool.y + 2 })
@@ -566,6 +616,36 @@ describe('邮包、邻里与主风铃', () => {
 })
 
 describe('旅途现场和存档隔离', () => {
+  it('委托后在旧画架处保存，冷启动先同步碰撞再校验，写生和镜头使用同一活动坐标', () => {
+    const j = new Expedition(new PlayerPhysics()), site = easels[1]
+    const candidate = { label: '写生取景', site, radius: 2.55 }
+    const at = { x: 158.8, y: 55, z: -157.5 }
+    expect(obstructed(at.x, at.y, at.z)).toBe(true)
+    j.meet('墨墨')
+    for (const p of easels.slice(0, 3)) j.postcards.add(p.name)
+    expect(j.showSketches()).toBe(true)
+    expect(site).toMatchObject(railEasel)
+    stand(j.player, at)
+    expect(j.lastSafePosition).toEqual(at)
+    expect(j.save()).toBe(true)
+    registerTrunks([])
+    expect(site).toMatchObject(originalEasel)
+    const restored = new Expedition(new PlayerPhysics())
+    expect(restored.revision).toBe(j.revision)
+    expect(restored.player).toMatchObject(at)
+    expect(restored.lastSafePosition).toEqual(at)
+    expect(site).toMatchObject(railEasel)
+    expect(obstructed(at.x, at.y, at.z)).toBe(false)
+    expect(obstructed(site.x, site.y, site.z)).toBe(true)
+    const rig = new CameraRig()
+    rig.preview('sketch', 1)
+    rig.update(restored.player, STEP)
+    expect(distance(rig.focus, railEasel)).toBeLessThan(1e-6)
+    expect(restored.nearbyEvent([candidate])?.label).toBe(candidate.label)
+    restored.newJourney()
+    expect(site).toMatchObject(originalEasel)
+    expect(obstructed(at.x, at.y, at.z)).toBe(true)
+  })
   it('跨图旧档拒绝沿用原坐标，按已到访岛屿选码头并只写回一次', () => {
     for (const dock of docks) {
       const old = dock.id === 'main' ? buildings.tower : dock.id === 'spring' ? buildings.ryokan : buildings.shrine

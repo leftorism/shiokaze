@@ -1,8 +1,10 @@
 import * as THREE from 'three'
-import { beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { houseModels, joint, model } from '../src/render/models'
 import { gouache, PixelRenderer, ShadowCamera, swayDepthMaterial } from '../src/render/pixelRenderer'
 import { idle, PlayerPhysics, STEP } from '../src/player/playerPhysics'
+import { sugarGliderAvatar } from '../src/player/sugarGliderAvatar'
+import { Expedition } from '../src/game/expedition'
 import { CameraRig } from '../src/player/cameraRig'
 import { islanders } from '../src/entities/npcs'
 import { buildWorld, type WorldStoryState } from '../src/world/worldBuilder'
@@ -140,17 +142,20 @@ describe('水粉材质、蒙皮与投影', () => {
     expect(s).toContain(guard)
     expect(s).toContain('lessThanEqual(abs(world.xz-standingRoof.xy),standingRoof.zw)')
     expect(s).toContain('if (reflectionClip < 0.5)')
-    expect(s).toContain('turn*disk[i]')
+    expect(s).toContain('turn * offset * (2.2 / 2048.)')
+    expect(s.match(/shadowTap\(coord.xy, cmp, vec2/g)).toHaveLength(9)
     const block = s.split(guard)[1].split('}')[0]
     expect(block).toContain('along > 0.35 ? smoothstep(radius, radius + .58, gap) : 1.0')
-    expect(block).toContain('keep *= smoothstep(1.15, 3.05, dist)')
+    expect(block).toContain('nearFade = smoothstep(2.05, 3.8, dist)')
+    expect(block).toContain('keep *= nearFade * nearFade')
     expect(block).toContain('fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715))))')
     expect(block).toContain('if (noise >= keep) discard;')
     expect(s.replace(block, '').match(/[^\n]*discard;/g)?.map(line => line.trim())).toEqual([
       'if (reflectionClip > 0.5 && world.y < -0.12) discard;',
     ])
     expect(s).toContain('max(0.00034, 0.00115 * (1.0 - abs(dot(normal, sun))))')
-    expect(s).toContain('step(coord.z-bias,')
+    expect(s).toContain('float cmp = coord.z - bias')
+    expect(s).toContain('textureLod(shadowMap, vec3(tap, cmp), 0.)')
   })
 
   it('按层依次画入同一深度缓冲，主视图恢复原始材质和清屏状态', () => {
@@ -210,6 +215,436 @@ describe('五倍群岛实模总装', () => {
     scene = world.scene
     update(0)
   }, 30000)
+  afterEach(() => { update(0) })
+  afterAll(() => layout.registerTrunks([]))
+
+  it('实模组装后逐段复核三条山路、十六位居民、墨墨换位和五处攀岩路线', () => {
+    const faults: string[] = []
+    let samples = 0
+    for (const route of Object.values(layout.roads)) for (let i = 1; i < route.length; i++) {
+      const a = route[i - 1], b = route[i]
+      const n = Math.ceil(layout.distance(a, b) / .1)
+      for (let j = 0; j <= n; j++) {
+        const x = layout.mix(a.x, b.x, j / n), z = layout.mix(a.z, b.z, j / n)
+        samples++
+        const y = layout.walkingSurface(x, z)
+        if (layout.obstructed(x, y, z) || y !== layout.ground(x, z)) faults.push([x, y, z].join(','))
+      }
+    }
+    console.info('山路中心线采样、阻挡数', samples, faults.length)
+    expect(faults.slice(0, 10)).toEqual([])
+    for (const site of [layout.spawn, layout.braveMomo, ...Object.values(layout.residentSites)]) {
+      expect(layout.obstructed(site.x, site.y, site.z)).toBe(false)
+      expect(layout.walkingSurface(site.x, site.z)).toBeCloseTo(site.y, 5)
+    }
+    for (const site of cliffLedges) {
+      const hiker = new PlayerPhysics(site)
+      hiker.fluff = hiker.capacity = site.y < 40 || site.climbHeight <= 8 ? 2 : 4
+      const top = site.y + site.climbHeight
+      let rested = false
+      for (let i = 0; i < 1500; i++) {
+        hiker.step(STEP, { ...idle(), yaw: site.yaw, forward: 1 })
+        if (hiker.settled && hiker.y >= top - .35) break
+        if (!rested && hiker.settled && hiker.y > site.y + 6 && hiker.y < top - 2) {
+          for (let k = 0; k < 100; k++) hiker.step(STEP, idle())
+          rested = true
+        }
+      }
+      expect(hiker.settled && hiker.y >= top - .35, site.label).toBe(true)
+      expect(layout.obstructed(hiker.x, hiker.y, hiker.z)).toBe(false)
+    }
+  })
+
+  it('见晴台内部净空、门槛外沿、岔口双脚和换位后的画架均贴合实模', () => {
+    const deck = layout.lookout
+    const land = joint(scene, islands.main.name)
+    const positions = (land.children[0] as THREE.Mesh).geometry.attributes.position
+    let gap = Infinity, count = 0, outer = 0, error = 0
+    for (let i = 0; i < positions.count; i++) {
+      const dx = Math.abs(positions.getX(i) - deck.x), dz = Math.abs(positions.getZ(i) - deck.z)
+      if (dx > 5 || dz > 3) continue
+      if (dx > deck.width / 2 || dz > deck.depth / 2) {
+        outer++
+        error = Math.max(error, Math.abs(positions.getY(i) - deck.y))
+        continue
+      }
+      gap = Math.min(gap, deck.y - positions.getY(i))
+      count++
+    }
+    expect([count, outer]).toEqual([45, 32])
+    expect(error).toBeLessThanOrEqual(.04)
+    expect(gap).toBeGreaterThanOrEqual(.25)
+    scene.updateMatrixWorld(true)
+    const ray = new THREE.Raycaster(new THREE.Vector3(), new THREE.Vector3(0, -1, 0))
+    const soil = (x: number, z: number) => {
+      ray.ray.origin.set(x, 80, z)
+      return ray.intersectObject(land, true)[0].point.y
+    }
+    const entry = [[157.5228, -153.8186], [151.8189, -155.9343]].map(([x, z]) => Math.abs(soil(x, z) - deck.y))
+    const sign = signs[1], separation = layout.distance(sign, winds[0])
+    const board = scene.getObjectsByProperty('name', 'Signboard').find(o => layout.distance(o.position, sign) < .01)!
+    let footError = 0, feet = 0
+    const v = new THREE.Vector3()
+    board.traverse(o => {
+      if (!(o instanceof THREE.Mesh)) return
+      const p = o.geometry.attributes.position
+      for (let i = 0; i < p.count; i++) {
+        v.fromBufferAttribute(p, i).applyMatrix4(o.matrixWorld)
+        if (v.y > sign.y + .002) continue
+        footError = Math.max(footError, Math.abs(v.y - soil(v.x, v.z)))
+        feet |= v.x < sign.x ? 1 : 2
+      }
+    })
+    console.info('见晴台内净空、外圈误差、入口误差、牌架间距、路牌脚误差', gap, error, entry, separation, footError)
+    expect(Math.max(...entry)).toBeLessThanOrEqual(.04)
+    expect(separation).toBeGreaterThanOrEqual(2.8)
+    expect(feet).toBe(3)
+    expect(footError).toBeLessThan(.03)
+    const tripod = world.props.sketches[1], tea = layout.teaSeat, start = layout.originalEasel
+    try {
+      for (const brave of [false, true]) {
+        update(0, { momoBrave: brave, yunParasol: brave })
+        const bounds = new THREE.Box3().setFromObject(tripod)
+        expect(tripod.position).toMatchObject(brave ? layout.railEasel : start)
+        expect(layout.distance(tripod.position, easels[1])).toBe(0)
+        expect(bounds.min.y).toBeCloseTo(deck.y, 2)
+        expect(bounds.min.x).toBeGreaterThan(deck.x - deck.width / 2)
+        expect(bounds.max.z).toBeLessThan(deck.z + deck.depth / 2)
+        expect(bounds.max.x).toBeLessThan(deck.x + 4.28 - .11)
+        expect(bounds.min.z).toBeGreaterThan(deck.z - 2.31 + .11)
+        expect(layout.obstructed(tripod.position.x, deck.y, tripod.position.z)).toBe(true)
+        expect(layout.obstructed(start.x, start.y, start.z)).toBe(!brave)
+        expect(layout.obstructed(tea.x, tea.y, tea.z)).toBe(brave)
+        for (const site of [layout.neighbors.墨墨, layout.braveMomo])
+          expect(layout.obstructed(site.x, site.y, site.z)).toBe(false)
+      }
+    } finally { update(0) }
+  })
+
+  it('按世界矩阵核对每批山石、洞口护坡、海礁、岸石和茶垄的实体与逐实例岩色', () => {
+    scene.updateMatrixWorld(true)
+    const m = new THREE.Matrix4(), tint = new THREE.Color(), faults: string[] = []
+    const counts: Record<string, number> = {}
+    let warm = 0, wet = 0, cave = 0, spouts = 0
+    scene.traverse(mesh => {
+      if (!(mesh instanceof THREE.InstancedMesh) || !['MossRock', 'LayeredCliffRock', 'TeaHedge'].includes(mesh.name)) return
+      const tea = mesh.name === 'TeaHedge', ground = mesh.geometry.getAttribute('instanceGround')
+      if (!tea) {
+        expect(ground).toBeInstanceOf(THREE.InstancedBufferAttribute)
+        expect(ground.count).toBe(mesh.count)
+        expect(mesh.instanceColor?.count).toBe(mesh.count)
+      }
+      counts[mesh.name] = (counts[mesh.name] ?? 0) + mesh.count
+      if (mesh.parent?.name === 'CaveArch') cave += mesh.count
+      if (mesh.parent?.name === 'WaysideSpout') spouts += mesh.count
+      for (let i = 0; i < mesh.count; i++) {
+        mesh.getMatrixAt(i, m)
+        m.premultiply(mesh.matrixWorld)
+        const [x, y, z] = m.elements.slice(12, 15)
+        const top = layout.stoneSurface(x, z)
+        const id = [mesh.name, mesh.parent?.name, x, y, z].join('/')
+        if (!layout.obstructed(x, y - .2, z)) faults.push('volume ' + id)
+        if (tea) {
+          if (!layout.obstructed(x, y, z) || !(top > y + m.getMaxScaleOnAxis())) faults.push('hedge ' + id)
+          continue
+        }
+        const base = Math.max(0, layout.ground(x, z))
+        if (top > base + .18 && !layout.obstructed(x, base, z)) faults.push('open side ' + id)
+        if (top > base && layout.walkingSurface(x, z) + .001 < top) faults.push('missing cap ' + id)
+        if (!layout.clearForScatter(x, z)) faults.push('clearance ' + id)
+        const field = sampleEcology(x, z)
+        if (field.groundPigment.some((v, c) => Math.abs(ground.getComponent(i, c) - v) > .001)) faults.push('ground ' + id)
+        mesh.getColorAt(i, tint)
+        if (field.biome === 'coastal_dune' || field.island === 'reef') {
+          warm++
+          if (tint.r <= tint.b) faults.push('coast ' + id)
+        } else {
+          wet++
+          if (tint.b <= tint.r) faults.push('valley ' + id)
+        }
+      }
+    })
+    console.info('实模碰撞覆盖、海岸岩色、内陆岩色、洞口、竹笕、异常', counts, warm, wet, cave, spouts, faults.length)
+    expect(faults.slice(0, 10)).toEqual([])
+    expect(counts.MossRock + counts.LayeredCliffRock).toBe(1228)
+    expect(counts.TeaHedge).toBe(72)
+    expect(Math.min(warm, wet)).toBeGreaterThan(50)
+    expect(cave).toBe(6)
+    expect(spouts).toBe(layout.waysideSpouts.length)
+  })
+
+  it('逐实例用原始 GLB 三角面独立投射，包含重叠岩层、非均匀倾斜海礁和茶垣边缘', () => {
+    scene.updateMatrixWorld(true)
+    const material = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide })
+    const models = new Map(['MossRock', 'LayeredCliffRock', 'TeaHedge'].map(name =>
+      [name, (model('flora', name) as THREE.Mesh).geometry]))
+    const probes: THREE.Vector3[] = [], instances: THREE.Mesh[] = []
+    const bins = new Map<number, THREE.Mesh[]>()
+    const key = (x: number, z: number) => Math.floor(x / 6) * 1024 + Math.floor(z / 6)
+    scene.traverse(node => {
+      if (!(node instanceof THREE.InstancedMesh) || !models.has(node.name)) return
+      // Use the GLB at walking distance, regardless of the current camera's LOD.
+      const geometry = models.get(node.name)!
+      geometry.computeBoundingBox()
+      const size = geometry.boundingBox!.getSize(new THREE.Vector3())
+      for (let i = 0; i < node.count; i++) {
+        const mesh = new THREE.Mesh(geometry, material)
+        node.getMatrixAt(i, mesh.matrixWorld)
+        mesh.matrixWorld.premultiply(node.matrixWorld)
+        instances.push(mesh)
+        const box = geometry.boundingBox!.clone().applyMatrix4(mesh.matrixWorld)
+        for (let j = Math.floor(box.min.x / 6); j <= Math.floor(box.max.x / 6); j++) {
+          for (let k = Math.floor(box.min.z / 6); k <= Math.floor(box.max.z / 6); k++) {
+            const id = j * 1024 + k
+            if (!bins.has(id)) bins.set(id, [])
+            bins.get(id)!.push(mesh)
+          }
+        }
+        probes.push(new THREE.Vector3().setFromMatrixPosition(mesh.matrixWorld))
+        for (let j = 0; j < 8; j++) {
+          const a = j * Math.PI / 4 + i * .37, r = j % 2 ? .49 : .28
+          probes.push(new THREE.Vector3(size.x * r * Math.cos(a), 0, size.z * r * Math.sin(a)).applyMatrix4(mesh.matrixWorld))
+        }
+      }
+    })
+    expect(instances).toHaveLength(1300)
+    const ray = new THREE.Raycaster(new THREE.Vector3(), new THREE.Vector3(0, -1, 0))
+    const matrix = new THREE.Matrix3(), failures: number[][] = []
+    let stable = 0, maxError = 0, floating = 0, steep = 0, empty = 0
+    const reefs = [[-12.83063, 303.66089], [-16.28544, 302.73417], [-15.22441, 303.33488]]
+    for (const [x, z] of reefs) probes.push(new THREE.Vector3(x, 0, z))
+    for (const { x, z } of probes) {
+      ray.ray.origin.set(x, 250, z)
+      const hit = ray.intersectObjects(bins.get(key(x, z)) ?? [], false)[0]
+      const normal = hit ? Math.abs(hit.face!.normal.applyNormalMatrix(matrix.getNormalMatrix(hit.object.matrixWorld)).y) : 0
+      const top = layout.stoneSurface(x, z), floor = layout.walkingSurface(x, z)
+      const bed = layout.ground(x, z), actual = hit?.point.y ?? -Infinity
+      if (!hit) empty++
+      else if (normal < .58) steep++
+      if (normal >= .58 ? Math.abs(top - actual) > .001 : top !== -Infinity)
+        failures.push([x, z, normal, actual, top])
+      if (floor === top && floor > bed) {
+        const diff = floor - Math.max(0, bed, actual)
+        if (diff > .25) floating++
+        if (floor > 0 && !layout.obstructed(x, floor, z)) {
+          stable++
+          maxError = Math.max(maxError, Math.abs(diff))
+        }
+      }
+    }
+    const heights = reefs.map(([x, z]) => Math.max(0, layout.walkingSurface(x, z)))
+    console.info('垂直射线、可站、陡面、空隙、最大误差、悬空、灯台三点', probes.length, stable, steep, empty, maxError, floating, heights)
+    expect(failures.slice(0, 8)).toEqual([])
+    expect(stable).toBeGreaterThan(1000)
+    expect(Math.min(empty, steep)).toBeGreaterThan(100)
+    expect(maxError).toBeLessThanOrEqual(.15)
+    expect(floating).toBe(0)
+    expect(heights[0]).toBe(0)
+    expect(heights[2]).toBe(0)
+    for (const [i, [x, z]] of reefs.entries()) {
+      ray.ray.origin.set(x, 250, z)
+      const hit = ray.intersectObjects(bins.get(key(x, z)) ?? [], false)[0]
+      const normal = hit ? Math.abs(hit.face!.normal.applyNormalMatrix(matrix.getNormalMatrix(hit.object.matrixWorld)).y) : 0
+      const visible = Math.max(0, layout.ground(x, z), normal >= .58 ? hit.point.y : -Infinity)
+      expect(heights[i]).toBeLessThan(1)
+      expect(heights[i]).toBeCloseTo(visible, 4)
+      const p = new PlayerPhysics({ x, y: 17.234, z })
+      for (let frame = 0; frame < 300; frame++) p.step(STEP, idle())
+      expect(p.y).toBeLessThan(2)
+      expect(p.lastSafePosition.y).toBeLessThan(2)
+    }
+    material.dispose()
+  }, 30000)
+
+  it('吃水至船舷均避开灯台岛实礁，三港起航和返航的船体扫掠无误挡', () => {
+    const x = -42.23638, z = 272.22894
+    expect(layout.terrainHeight(x, z)).toBeLessThan(-.8)
+    expect(layout.obstructed(x, .84, z)).toBe(true)
+    for (let i = 0; i < 24; i++) expect(layout.navigable(x, z, i * Math.PI / 12)).toBe(false)
+    let clear = 0
+    for (const dock of docks) {
+      for (const sign of [1, -1]) {
+        const yaw = dock.direction * sign === 1 ? Math.PI : 0
+        for (let i = 0; i <= 120; i++) {
+          const z = dock.berth.z + dock.direction * (sign > 0 ? i : 120 - i) / 10
+          expect(layout.navigable(dock.berth.x, z, yaw), dock.id + '/' + z).toBe(true)
+          clear++
+        }
+      }
+    }
+    let channel = 0
+    for (const dest of docks.slice(1)) {
+      const side = Math.sign(dest.x)
+      const route = [docks[0].berth, { x: docks[0].berth.x, z: docks[0].end + 10 },
+        { x: side * 86, z: 92 }, { x: side * 186, z: 61 }, { x: dest.berth.x, z: dest.end - 12 }, dest.berth]
+      for (let leg = 1; leg < route.length; leg++) {
+        const a = route[leg - 1], b = route[leg], yaw = Math.atan2(b.x - a.x, a.z - b.z)
+        const steps = Math.ceil(layout.distance(a, b) / .25)
+        for (let j = 0; j <= steps; j++) {
+          const x = layout.mix(a.x, b.x, j / steps), z = layout.mix(a.z, b.z, j / steps)
+          if (!layout.navigable(x, z, yaw) || !layout.navigable(x, z, yaw + Math.PI))
+            throw Error('航道受阻 ' + [dest.id, leg, x, z].join('/'))
+          channel += 2
+        }
+      }
+    }
+    console.info('三港往返、两条跨岛实景航道双向净空采样', clear, channel)
+    expect(channel).toBeGreaterThan(4000)
+  })
+
+  it('所有风铃架、路牌及新旧画架排斥灌木、岩石与芦苇，实模调色板全数被挡', () => {
+    const sites = [...winds, ...signs, ...easels, layout.railEasel]
+    let gap = Infinity, blocked = 0
+    scene.updateMatrixWorld(true)
+    const m = new THREE.Matrix4(), point = new THREE.Vector3()
+    scene.traverse(node => {
+      if (!(node instanceof THREE.InstancedMesh) ||
+        !['HydrangeaBush', 'LushShrub', 'MossRock', 'LayeredCliffRock', 'WatersideReeds'].includes(node.name)) return
+      for (let i = 0; i < node.count; i++) {
+        node.getMatrixAt(i, m)
+        point.setFromMatrixPosition(m.premultiply(node.matrixWorld))
+        for (const site of sites) gap = Math.min(gap, layout.distance(point, site))
+      }
+    })
+    expect(gap).toBeGreaterThanOrEqual(2.3)
+    for (const brave of [false, true]) {
+      update(0, { momoBrave: brave })
+      for (const [k, root] of world.props.sketches.entries()) {
+        if (brave && k !== 1) continue
+        root.updateMatrixWorld(true)
+        const mesh = joint(root, 'SketchEasel_Pigment') as THREE.Mesh
+        const p = mesh.geometry.attributes.position
+        for (let i = 0; i < p.count; i++) {
+          if (p.getX(i) < .78 || p.getY(i) > 1.65) continue
+          point.fromBufferAttribute(p, i).applyMatrix4(mesh.matrixWorld)
+          if (!layout.obstructed(point.x, root.position.y, point.z)) throw Error('palette ' + point.toArray())
+          blocked++
+        }
+      }
+    }
+    console.info('道具最近净距、调色板受保护顶点', gap, blocked)
+    expect(blocked).toBeGreaterThan(1000)
+  })
+
+  it('墨墨挥袖与转身的完整旋转包络均避开栏柱和换位后的画架', () => {
+    vi.stubGlobal('document', { createElement: () => ({ style: {} }), getElementById: () => ({ append() {} }) })
+    vi.stubGlobal('localStorage', { getItem: () => null })
+    try {
+      const stage = new THREE.Scene(), p = new PlayerPhysics(), j = new Expedition(p)
+      j.quests.momoBrave = true
+      update(0, j.quests)
+      scene.updateMatrixWorld(true)
+      const animate = islanders(stage, j), site = layout.braveMomo
+      const deck = joint(scene, 'CliffLookout_Pigment') as THREE.Mesh
+      const pos = deck.geometry.attributes.position, v = new THREE.Vector3()
+      const boxes = components(deck.geometry).map(indices => {
+        const box = new THREE.Box3()
+        for (const i of indices) box.expandByPoint(v.fromBufferAttribute(pos, i).applyMatrix4(deck.matrixWorld))
+        return box
+      }).filter(box => box.max.y > site.y + .01)
+      expect(boxes.length).toBeGreaterThan(8)
+      boxes.push(new THREE.Box3().setFromObject(world.props.sketches[1], true))
+      // Each obstacle is enclosed by a box. A disc containing the projection
+      // of every moving vertex also encloses every triangle at ANY facing.
+      const clearance = Math.min(...boxes.map(box => Math.hypot(
+        site.x - layout.clamp(site.x, box.min.x, box.max.x), site.z - layout.clamp(site.z, box.min.z, box.max.z))))
+      let reach = 0, vertices = 0
+      for (let frame = 0; frame <= 132; frame++) {
+        const a = Math.PI * frame / 33
+        p.x = frame === 0 ? 160.8 : frame === 1 ? 159 : site.x + 1.4 * Math.cos(a)
+        p.z = frame === 0 ? -156.8 : frame === 1 ? -156.2 : site.z + 1.4 * Math.sin(a)
+        p.y = site.y
+        if (frame < 2) expect(layout.obstructed(p.x, p.y, p.z)).toBe(false)
+        animate(p, frame / 20, camera, site, false)
+        const momo = joint(stage, 'Momo')
+        momo.updateMatrixWorld(true)
+        momo.traverseVisible(mesh => {
+          if (!(mesh instanceof THREE.Mesh)) return
+          const attr = mesh.geometry.attributes.position
+          for (let i = 0; i < attr.count; i++) {
+            v.fromBufferAttribute(attr, i).applyMatrix4(mesh.matrixWorld)
+            reach = Math.max(reach, layout.distance(site, v))
+            vertices++
+          }
+        })
+      }
+      console.info('墨墨全向顶点复核、最大半径、最小设施距离、余量', vertices, reach, clearance, clearance - reach)
+      expect(vertices).toBeGreaterThan(1000000)
+      expect(clearance - reach).toBeGreaterThan(.03)
+    } finally { vi.unstubAllGlobals() }
+  })
+
+  it('近港海松和多竿竹丛的低位木质截面不可穿入，实走后禾风蒙皮在松干外', () => {
+    const target = { x: -33.06459, y: 2.05315, z: 47.65097 }
+    const matrix = new THREE.Matrix4(), nearest = new THREE.Matrix4(), v = new THREE.Vector3()
+    let gap = Infinity, sampled = 0, misses = 0
+    for (const name of ['CoastalPine', 'BambooClump', 'WeepingSakura']) {
+      const g = (model('flora', name) as THREE.Mesh).geometry, { position, uv } = g.attributes
+      const wood = Array.from({ length: position.count }, (_, i) => i).filter(i =>
+        Math.floor(uv.getX(i) / 32) === 4 && position.getY(i) >= .12 && position.getY(i) <= 1.85)
+      for (const group of scene.children) {
+        if (!(group instanceof THREE.InstancedMesh) || group.name !== name) continue
+        for (let k = 0; k < group.count; k++) {
+          group.getMatrixAt(k, matrix)
+          matrix.premultiply(group.matrixWorld)
+          const d = layout.distance(target, v.setFromMatrixPosition(matrix))
+          if (name === 'CoastalPine' && d < gap) { gap = d; nearest.copy(matrix) }
+          for (const i of wood) {
+            v.fromBufferAttribute(position, i).applyMatrix4(matrix)
+            if (v.y - matrix.elements[13] > 1.55) continue
+            if (!layout.obstructed(v.x, matrix.elements[13], v.z)) misses++
+            sampled++
+          }
+        }
+      }
+    }
+    console.info('木质截面采样、漏挡、近港海松距离', sampled, misses, gap)
+    expect(misses).toBe(0)
+    expect(sampled).toBeGreaterThan(10000)
+    expect(gap).toBeLessThan(.5)
+    expect(layout.obstructed(target.x, target.y, target.z)).toBe(true)
+    const origin = new THREE.Vector3().setFromMatrixPosition(nearest)
+    const yaw = Math.atan2(origin.x - target.x, target.z - origin.z)
+    const start = layout.anchor(origin.x - 2.2 * Math.sin(yaw), origin.z + 2.2 * Math.cos(yaw))
+    const approach = new PlayerPhysics(start)
+    let closest = Infinity, frame = 0
+    for (let i = 0; i < 90; i++) {
+      approach.step(STEP, { ...idle(), forward: 1, yaw })
+      const d = layout.distance(origin, approach)
+      if (d < closest) { frame = i; closest = d }
+      expect(layout.obstructed(approach.x, approach.y, approach.z)).toBe(false)
+    }
+    const hiker = new PlayerPhysics(start)
+    const avatar = sugarGliderAvatar(new THREE.Scene())
+    for (let i = 0; i <= frame; i++) {
+      hiker.step(STEP, { ...idle(), forward: 1, yaw })
+      avatar.update(hiker, i * STEP)
+    }
+    expect(layout.obstructed(hiker.x, hiker.y, hiker.z)).toBe(false)
+    expect(layout.distance(origin, hiker)).toBeLessThan(1.55)
+    const g = (model('flora', 'CoastalPine') as THREE.Mesh).geometry
+    const wood = new THREE.BufferGeometry(), uv = g.attributes.uv
+    wood.setAttribute('position', g.attributes.position)
+    wood.setIndex(Array.from(g.index!.array).filter((_, i) => Math.floor(uv.getX(g.index!.getX(i - i % 3)) / 32) === 4))
+    const bark = new THREE.Mesh(wood, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }))
+    bark.matrixWorld.copy(nearest)
+    const ray = new THREE.Raycaster(new THREE.Vector3(), new THREE.Vector3(.19, .97, .15).normalize())
+    let skin = 0, penetrations = 0
+    avatar.root.traverseVisible(node => {
+      if (!(node instanceof THREE.SkinnedMesh)) return
+      for (let i = 0; i < node.geometry.attributes.position.count; i++) {
+        node.getVertexPosition(i, ray.ray.origin).applyMatrix4(node.matrixWorld)
+        if (ray.intersectObject(bark, false).length % 2) penetrations++
+        skin++
+      }
+    })
+    console.info('海松前步行落点、蒙皮顶点、入木顶点', hiker.x, hiker.y, hiker.z, skin, penetrations)
+    expect(skin).toBeGreaterThan(1000)
+    expect(penetrations).toBe(0)
+    avatar.dispose()
+    wood.dispose()
+    bark.material.dispose()
+  }, 20000)
 
   it('旋风花从激活到两次跨周，逐微步核算花托、茎与花芯的全部顶点和三角边', () => {
     const flower = world.factory.pinwheel()
@@ -1024,7 +1459,7 @@ describe('五倍群岛实模总装', () => {
       const far = view(limit + .01)
       expect(far.index!.count).toBeLessThan(full.index!.count)
       expect(far.attributes.position).toBe(full.attributes.position)
-      if (grasses.includes(name)) expect(far.attributes.instanceGround).toBe(full.attributes.instanceGround)
+      if (grasses.includes(name) || name === 'MossRock') expect(far.attributes.instanceGround).toBe(full.attributes.instanceGround)
       if (name === 'GrassTuftSoft') expect(far.index!.count / 3).toBeLessThanOrEqual(36)
       if (name === 'Sunflower') {
         expect(view(41.99)).toBe(far)
@@ -1156,7 +1591,8 @@ describe('五倍群岛实模总装', () => {
     expect(joint(scene, 'NodateParasol').position.y).toBeCloseTo(buildings.tea.y)
     const shade = joint(scene, 'NodateParasol')
     expect(new THREE.Box3().setFromObject(shade).min.y).toBeCloseTo(buildings.tea.y - .22, 5)
-    for (const [name, count, radius] of [['StoneLantern', lanterns.length + 1, .72], ['Signboard', signs.length, .55],
+    const boardCount = signs.length + Object.keys(layout.trialSigns).length
+    for (const [name, count, radius] of [['StoneLantern', lanterns.length + 1, .72], ['Signboard', boardCount, .55],
       ['ChimeStand', winds.length, 1.38], ['PinwheelFlower', flowers.length, .55], ['SketchEasel', easels.length, .55]] as const) {
       const nodes = scene.getObjectsByProperty('name', name)
       expect(nodes, name).toHaveLength(count)
@@ -1305,7 +1741,8 @@ describe('五倍群岛实模总装', () => {
       acheVane: true, rallyBanner: true, fisheryCurtain: true })
     for (const name of visible) expect(joint(scene, name).visible).toBe(true)
     expect(joint(joint(scene, 'YunTea'), 'NodateParasol')).toBeDefined()
-    expect(world.props.sketches[1].position.x).toBeGreaterThan(easels[1].x)
+    expect(world.props.sketches[1].position.x).toBeGreaterThan(layout.originalEasel.x)
+    expect(world.props.sketches[1].position).toMatchObject(layout.railEasel)
     expect(p.getZ(0)).toBe(0)
     expect(p.getZ(p.count - 1)).not.toBeCloseTo(last)
     expect(new Set(world.liveSightings.map(s => s.id)).size).toBe(8)

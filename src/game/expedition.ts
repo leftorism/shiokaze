@@ -1,5 +1,5 @@
-import { anchor, braveMomo, buildings, clamp, distance, docks, easels, flightHill, flowers, islandAt, islandIds,
-  LIMIT, neighbors, obstructed, onPier, shore, spawn, steps, sunflowerMeadow, terrainNormalY, travelers, walkingSurface, waterSurfaceAt, windSites,
+import { anchor, braveMomo, buildings, clamp, distance, docks, easels, flightHill, flowers, islandAt, islandIds, syncStoryFixtures,
+  LIMIT, neighbors, onPier, safeFooting, shore, spawn, steps, sunflowerMeadow, travelers, walkingSurface, windSites,
   type Island, type Point, type Position } from '../world/archipelagoV2'
 import { MOODS, type DaylightController, type DaylightMood } from '../world/daylightMoods'
 import { boatDeck } from '../player/boatController'
@@ -67,8 +67,7 @@ function safePosition(at: Position | undefined, version: unknown) {
   if (version !== mapVersion || !at || !Number.isFinite(at.x) || !Number.isFinite(at.z) || !Number.isFinite(at.y) ||
       Math.max(Math.abs(at.x), Math.abs(at.z)) > LIMIT) return
   const y = walkingSurface(at.x, at.z)
-  if (y > 0 && Math.abs(y - at.y) < .35 && !obstructed(at.x, y, at.z) &&
-      terrainNormalY(at.x, at.z) >= .72 && (waterSurfaceAt(at.x, at.z) ?? -Infinity) - y < .35)
+  if (Math.abs(y - at.y) < .35 && safeFooting(at.x, y, at.z))
     return { x: at.x, y, z: at.z }
 }
 
@@ -123,6 +122,7 @@ export class Expedition {
   }
 
   constructor(public player: PlayerPhysics, private readonly clock?: DaylightController) {
+    syncStoryFixtures(false, false)
     let migrate = false
     try {
       const raw = this.lastRaw = localStorage.getItem(saveKey) ?? null
@@ -172,6 +172,7 @@ export class Expedition {
     this.bestFlight = Number.isFinite(data.bestFlight) && data.bestFlight > 0 ? data.bestFlight : 0
     this.wearingHat = this.rewards.has('hat') && data.wearingHat !== false
     const old = data.lastSafePosition
+    syncStoryFixtures(this.quests.momoBrave, this.quests.yunParasol)
     const safe = safePosition(old, data.mapVersion)
     let at = safe
     if (!at) {
@@ -299,12 +300,14 @@ export class Expedition {
     if (!this.quests.teaParcel || !this.met.has('云婆婆')) return false
     this.quests.teaParcel = false
     this.quests.yunParasol = true
+    syncStoryFixtures(this.quests.momoBrave, true)
     this.player.dew = 0
     return this.grant('fruit-4')
   }
   showSketches() {
     if (!this.met.has('墨墨') || this.postcards.size < 3 || this.quests.momoBrave) return false
     this.quests.momoBrave = true
+    syncStoryFixtures(true, this.quests.yunParasol)
     return this.grant('fruit-6')
   }
   finishFlight(time: number) {
@@ -451,6 +454,7 @@ export class Expedition {
       if (oldPhase) this.clock?.restore(oldPhase)
       return this.player
     }
+    syncStoryFixtures(false, false)
     this.gyotaku = previous.gyotaku
     for (const key of Object.keys(this.gyotaku) as (keyof GyotakuRecords)[]) delete this.gyotaku[key]
     return this.player

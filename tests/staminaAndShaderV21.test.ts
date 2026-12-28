@@ -16,6 +16,9 @@ import { travelMap, updateTravelHud } from '../src/ui/journal'
 import { StaminaWheel } from '../src/ui/staminaWheel'
 import { placeGLBInstancedFlora } from '../src/world/glbSceneUpgrade'
 import { islandIds, islands, registerTrunks } from '../src/world/archipelagoV2'
+import { daylightSkyGLSL } from '../src/world/daylightMoods'
+import { sampleEcology } from '../src/world/ecologyField'
+import { skyline } from '../src/world/landscape'
 
 const css = readFileSync(new URL('../src/style.css', import.meta.url), 'utf8')
 const element = (id: string) => document.getElementById(id)!
@@ -392,12 +395,13 @@ describe('水粉图集、接地与材质兼容性', () => {
     const terrain = shader.split('#ifdef LAND_GOUACHE')[1].split('#else')[0]
     expect(terrain).not.toContain('vAtlasUv')
     for (const term of [
-      'STONE_MORTAR = 2.0', 'PLASTER_WALL = 3.0', 'FOLIAGE_DAB = 5.0',
+      'STONE_MORTAR = 2.0', 'PLASTER_WALL = 3.0',
       'world.xz / period', 'world.zy / period', 'world.xy / period', '1.0 - abs(geometricNormal.y)',
       'landBrush(FOLIAGE_DAB, 14.0', 'landBrush(FOLIAGE_DAB, 1.6', 'landBrush(PLASTER_WALL, 1.6',
       'landBrush(STONE_MORTAR, 1.6', 'brushRelief(normal', 'landBrush(PLASTER_WALL, 0.32',
       '1.0 - smoothstep(8.0, 28.0, dist)',
     ]) expect(terrain).toContain(term)
+    expect(shader).toContain('FOLIAGE_DAB = 5.0')
     expect(shader).toContain('base = landGouache(base, geometricNormal, normal, dist)')
     expect(shader.indexOf('base = landGouache')).toBeLessThan(shader.indexOf('discard;'))
     expect(shader).toContain('smoothstep(.032, .16, base.g - base.r)')
@@ -408,12 +412,13 @@ describe('水粉图集、接地与材质兼容性', () => {
     expect(leaves.defaultAttributeValues).toMatchObject({ instanceGround: [0, 0, 0], floraRoot: [0] })
     for (const term of [
       'attribute vec3 instanceGround', 'dot(instanceGround, instanceGround) > 0.001',
+      'vRawLocalY *= length(mat3(modelMatrix) * instanceMatrix[1].xyz)',
       'floor(vAtlasUv.x / 32.0)', 'abs(tileId - 4.0) < 0.5 || abs(tileId - 2.0) < 0.5',
       'mix(vec3(1.0), instanceColor, woody ? 0.20 : 1.0)',
     ]) expect(leaves.vertexShader).toContain(term)
     const shader = leaves.fragmentShader
     for (const term of [
-      'smoothstep(0.0, 0.26, vRawLocalY)', 'mix(base, vGround, 0.78 * root)',
+      'smoothstep(0.0, 0.36, vRawLocalY)', 'mix(base, vGround, 0.78 * root)', 'contactAO = 1.0 - .14 * root * root',
       'vec3(0.0, 1.0, 0.0), 0.60 * root', 'vec3(0.86, 0.69, 0.42)',
       'smoothstep(2.4, 3.5, world.y)', 'mix(.055, .24, inland)',
     ]) expect(shader).toContain(term)
@@ -428,28 +433,146 @@ describe('水粉图集、接地与材质兼容性', () => {
       expect(material.vertexShader).toContain('smoothstep(swayStart, swayHeight, rawLocalY)')
     }
     expect(leaves.uniforms.reflectionClip).toBe(gouache(0xffffff, 'land').uniforms.reflectionClip)
+    expect(leaves.vertexShader).toContain('smoothstep(1.55, 3.45, rawLocalY)')
+    expect(leaves.vertexShader).toContain('length(position.xz)')
     const shader = leaves.fragmentShader
     for (const term of [
-      'clamp((lambert + 0.44) / 1.44', '0.52 * wrapped + 0.48 * wet',
-      '0.30 * smoothstep(0.04, 0.40', '0.45 * smoothstep(0.28, 0.74', '0.25 * smoothstep(0.62, 0.97',
+      'if (!woody && !isStone)', 'normalize(mix(normal, dome, .30))',
+      'clamp((lambert + 0.44) / 1.44', 'mix(wet, wrapped, .16)',
+      'smoothstep(.18, .28, wrapped)', 'smoothstep(.46, .57, wrapped)', 'smoothstep(.78, .88, wrapped)',
       'dot(-view, sun)', '0.16 * warmTint * sunlightFactor', 'reflectionClip > 0.5 && world.y < -0.12',
       'if (reflectionClip < 0.5)', '.62 + min(1.05, along * .13)', 'smoothstep(radius, radius + .58, gap)',
-      'smoothstep(1.15, 3.05, dist)', 'if (woody) color += vec3(.096, .048, .062)',
+      'smoothstep(2.05, 3.8, dist)', 'keep *= nearFade * nearFade', 'color += vec3(.096, .048, .062)',
       'fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715))))',
-      'outlineWeight = 0.16', 'outlineWeight = 0.10', 'outlineWeight = 0.95', 'vec4(milk*(1.-.52*moonGlow),0.0)',
+      'outlineWeight = 0.03', 'mix(color, hazeColor', 'warmTint * tips * sunlightFactor',
+      'vCrownShade.x', 'vCrownShade.y', 'sampleBrush(FOLIAGE_DAB, clusterUV', 'sampleBrush(FOLIAGE_DAB, tipUV',
+      'wash(clusterUV)', 'wash(tipUV)', 'lambert += foliageDetail * clamp(leafDab, -.52, .52)',
     ]) expect(shader).toContain(term)
+    expect(shader.lastIndexOf('sampleBrush(FOLIAGE_DAB')).toBeLessThan(shader.indexOf('discard;'))
+    expect(shader.indexOf('mix(normal, dome')).toBeLessThan(shader.indexOf('float lambert='))
+    expect(shader.indexOf('lambert +=')).toBeLessThan(shader.indexOf('float wrapped'))
     expect(shader).not.toContain('bayer4')
     depth.dispose()
   })
 
-  it('阴影相机在光空间吸附到整纹素，亚纹素位移保持世界投影稳定', () => {
+  it('岩石沿用地形的三段岩彩，去掉亮边并减淡墨线', () => {
+    const shader = gouache(0xffffff, 'painted').fragmentShader
+    expect(shader).toContain('bool isStone = abs(tileId - 2.0) < 0.5')
+    expect(shader).toContain('if (isStone) bands = mineralBands(lambert) * sunlightFactor')
+    expect(shader).toContain('rimStrength = isStone ? 0.0 : 1.0')
+    expect(shader).toContain('if (isStone) outlineWeight = 0.22')
+    expect(shader).toContain('outlineWeight = 0.10')
+    expect(shader).not.toContain('outlineWeight = 0.95')
+  })
+
+  it('云层按视线取真实天空底色，云底与轮廓零墨线', () => {
+    const cloud = gouache(0xffffff, 'cloud')
+    expect(cloud.uniforms.cloud.value).toBe(1)
+    expect(cloud.fragmentShader).toContain(daylightSkyGLSL)
+    for (const term of ['daylightSky(ray, time)', 'smoothstep(18.0, 68.0, world.y', 'mix(cloudShadow, cloudDiffuse',
+      'mix(milk, cloudBody', 'mix(milk, cloudHighlight', 'mix(skyBg, milk, coverage)', 'outlineWeight = 0.0']) {
+      expect(cloud.fragmentShader).toContain(term)
+    }
+  })
+
+  it('每片夏云都宽展贴近凝结层，云肩宽阔且中高部没有成片下陷的法线', () => {
+    const sky = new THREE.Group()
+    skyline(sky)
+    expect(sky.children.length).toBeGreaterThan(0)
+    for (const cloud of sky.children as THREE.Mesh[]) {
+      const geo = cloud.geometry, p = geo.attributes.position
+      // Each bank should be a single shell with no tunnels between lobes.
+      // On a closed triangular manifold 2E = 3F, so V - E + F = V - F/2.
+      expect(p.count - geo.index!.count / 6).toBe(2)
+      geo.computeBoundingBox()
+      const box = geo.boundingBox!, height = box.max.y - box.min.y
+      const centre = box.getCenter(new THREE.Vector3())
+      const tangent = new THREE.Vector3(centre.z, 0, -centre.x).normalize()
+      const width = new THREE.Box2(), point = new THREE.Vector2()
+      const shelf = new THREE.Box2(), shoulder = new THREE.Box2()
+      const normal = new THREE.Vector3()
+      let upper = 0, down = 0, unitError = 0
+      for (let i = 0; i < p.count; i++) {
+        const level = (p.getY(i) - box.min.y) / height
+        normal.fromBufferAttribute(geo.attributes.normal, i)
+        unitError = Math.max(unitError, Math.abs(normal.length() - 1))
+        if (level > .35) {
+          upper++
+          if (normal.y < -.15) down++
+        }
+        point.set(p.getX(i) * tangent.x + p.getZ(i) * tangent.z, level)
+        width.expandByPoint(point)
+        if (level < .2) shelf.expandByPoint(point)
+        if (level > .5) shoulder.expandByPoint(point)
+      }
+      const span = width.max.x - width.min.x
+      expect(span / height).toBeGreaterThanOrEqual(1.8)
+      expect(span / height).toBeLessThanOrEqual(2.6)
+      expect(shelf.max.x - shelf.min.x).toBeGreaterThan(.9 * span)
+      expect(shoulder.max.x - shoulder.min.x).toBeGreaterThan(.5 * span)
+      expect(unitError).toBeLessThan(1e-5)
+      expect(down / upper).toBeLessThan(.01)
+      geo.dispose()
+    }
+  })
+
+  it('木条棱边、掠射面和远景抑制浮雕，九点比较滤波不随阴影纹素跳转', () => {
+    const shader = gouache(0xffffff, 'painted').fragmentShader
+    for (const term of ['length(fwidth(norm))', 'smoothstep(0.06, 0.22, edgeJump)', 'smoothstep(0.12, 0.35, facing)',
+      'smoothstep(18.0, 58.0, distance(cameraPosition, world))', 'area * area + softArea * softArea',
+      'strength *= smoothstep(.04, .19, abs(area) / max(spanSq, 2.5e-6))',
+      'smoothstep(-.04,.22,light)', 'sampler2DShadow shadowMap', 'turn * offset * (2.2 / 2048.)',
+      'textureLod(shadowMap, vec3(tap, cmp), 0.)', 'float cmp = coord.z - bias', 'sunlight(geometricNormal)']) expect(shader).toContain(term)
+    expect(shader).not.toContain('max(abs(area), 1e-7)')
+    const pcf = shader.slice(shader.indexOf('float shadowTap('), shader.indexOf('float mineralBands('))
+    expect(pcf).not.toMatch(/\b(?:for|while|floor|hash21)\s*\(/)
+    const taps = [...pcf.matchAll(/shadowTap\(coord\.xy, cmp, vec2\(([-.\d]+), ([-.\d]+)\)\)/g)]
+    expect(taps).toHaveLength(9)
+    const goldenAngle = Math.PI * (3 - Math.sqrt(5))
+    taps.forEach(([, x, y], i) => {
+      const radius = Math.sqrt(i / 8)
+      expect(Math.abs(Number(x) - radius * Math.cos(i * goldenAngle))).toBeLessThan(.01)
+      expect(Math.abs(Number(y) - radius * Math.sin(i * goldenAngle))).toBeLessThan(.01)
+    })
+    expect(pcf).toContain('visibility/9.')
+  })
+
+  it('港湾同一离岸距离的湿沙有扇贝起伏，干湿两端都保留蜜沙色', () => {
+    // Sample parallel to the real contour. B/R cancels the common patch brightness.
+    const middle: number[] = []
+    for (let x = -12; x <= 12; x += .5) {
+      let z = 60
+      for (const d of [0, 1.55, 4]) {
+        for (let i = 0; i < 4; i++) z += sampleEcology(x, z).coastDistance - d
+        const { coastDistance, groundPigment: [r, g, b] } = sampleEcology(x, z)
+        expect(coastDistance).toBeCloseTo(d, 1)
+        expect(r).toBeGreaterThan(g)
+        expect(g).toBeGreaterThan(b)
+        if (d === 0) expect(r).toBeGreaterThan(.60)
+        if (d === 1.55) middle.push(b / r)
+        if (d === 4) expect(b / r).toBeCloseTo(.43, 2)
+      }
+    }
+    expect(Math.max(...middle) - Math.min(...middle)).toBeGreaterThan(.04)
+  })
+
+  it('阴影相机三轴吸附，亚纹素移动时整幅光空间矩阵逐位稳定', () => {
     const light = new ShadowCamera(), texel = 104 / 2048
     const focus = new THREE.Vector3(31.26, 82.26, -44.81)
     light.frame(focus)
     const origin = new THREE.Vector3().applyMatrix4(light.matrixWorldInverse)
-    for (const offset of [origin.x, origin.y]) expect(offset / texel).toBeCloseTo(Math.round(offset / texel), 9)
+    for (const offset of origin.toArray()) expect(offset / texel).toBeCloseTo(Math.round(offset / texel), 9)
     const right = new THREE.Vector3(1, 0, 0).applyQuaternion(light.quaternion)
     const up = new THREE.Vector3(0, 1, 0).applyQuaternion(light.quaternion)
+    const forward = new THREE.Vector3(0, 0, 1).applyQuaternion(light.quaternion)
+    const snapped = light.position.clone().addScaledVector(forward, -210)
+    const matrix = light.matrixWorldInverse.clone()
+    for (const axis of [right, up, forward]) for (const fraction of [-.49, -.001, .001, .49]) {
+      light.frame(snapped.clone().addScaledVector(axis, fraction * texel))
+      expect(light.matrixWorldInverse.elements).toEqual(matrix.elements)
+    }
+    light.frame(snapped.clone().addScaledVector(forward, .51 * texel))
+    expect(light.matrixWorldInverse.elements[14] - matrix.elements[14]).toBeCloseTo(-texel, 10)
     light.frame(new THREE.Vector3().addScaledVector(right, .4 * texel).addScaledVector(up, -.4 * texel))
     const stable = new THREE.Vector3().project(light)
     expect(stable.x).toBeCloseTo(0, 12)
@@ -647,6 +770,9 @@ describe('水粉图集、接地与材质兼容性', () => {
       const { daylight } = await import('../src/world/daylightMoods')
       const pixels = new PixelRenderer({} as HTMLCanvasElement)
       const clip = gouache(0xffffff, 'land').uniforms.reflectionClip
+      expect(gouache(0xffffff, 'painted').uniforms.shadowMap.value).toMatchObject({
+        compareFunction: THREE.LessEqualCompare, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter,
+      })
       expect(daylight.uniforms.seaReflection).toBe(seaReflection)
       expect(daylight.uniforms.seaReflectionMatrix).toBe(seaReflectionMatrix)
       expect(daylight.uniforms.seaReflectionStrength).toBe(seaReflectionStrength)
@@ -670,9 +796,14 @@ describe('水粉图集、接地与材质兼容性', () => {
           expect(planePoint.applyMatrix4(seaReflectionMatrix.value).distanceTo(main)).toBeLessThan(1e-10)
           mirrorTarget = target!
           if (fail) throw new Error('mirror interrupted')
+        } else if (pass === 'main') {
+          expect(target!.samples).toBe(4)
+          expect(target!.texture).toMatchObject({ minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter })
         } else if (pass === 'post') {
           const post = (world.children[0] as THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial>).material
           expect(post.fragmentShader).toContain('edge *= outlineWeight')
+          expect(post.fragmentShader).toContain('min(left,right)')
+          expect(post.fragmentShader).toContain('halfPixel = .5 * texel')
           expect(post.fragmentShader).toContain('gl_FragColor=vec4(color,1.)')
           expect(target).toBeNull()
         }

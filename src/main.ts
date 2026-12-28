@@ -706,7 +706,7 @@ function advance(ms: number) {
   draw()
 }
 window.render_game_to_text = () => JSON.stringify({
-  version: '2.2.0', coordinates: '米；+x 东，+z 南，+y 向上；海平面 0，边界 ±550', ...region(player),
+  version: '2.3.0', coordinates: '米；+x 东，+z 南，+y 向上；海平面 0，边界 ±550', ...region(player),
   staminaUi: {
     meterText: element('meter').textContent?.trim() ?? '',
     meterOpacity: Number(window.getComputedStyle?.(element('meter')).opacity ?? '1'),

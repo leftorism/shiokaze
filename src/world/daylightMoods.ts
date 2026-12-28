@@ -27,8 +27,10 @@ const palette = {
   seaHaze:        [rgb(.57, .86, .96),     rgb(.99, .56, .265),  rgb(.13, .295, .495)],
   foamTint:       [rgb(.94, 1, .96),       rgb(1, .815, .675),   rgb(.435, .815, .91)],
   glitterTint:    [rgb(.94, 1, .96),       rgb(1, .68, .165),    rgb(.64, .94, 1)],
-  cloudShadow:    [rgb(.53, .78, .98),     rgb(.355, .25, .54),  rgb(.06, .125, .295)],
-  cloudHighlight: [rgb(.995, .996, .96),   rgb(1, .625, .47),    rgb(.365, .57, .845)],
+  cloudShadow:    [rgb(.49, .71, .91),     rgb(.44, .235, .405), rgb(.06, .125, .295)],
+  cloudDiffuse:   [rgb(.59, .815, .98),    rgb(.705, .415, .545), rgb(.135, .255, .485)],
+  cloudBody:      [rgb(.935, .966, .945),  rgb(1, .655, .46),    rgb(.28, .455, .765)],
+  cloudHighlight: [rgb(1, .992, .87),      rgb(1, .875, .625),   rgb(.425, .64, .905)],
   beamColor:      [rgb(1, .83, .29),       rgb(1, .53, .18),     rgb(.465, .79, 1)],
 } as const
 

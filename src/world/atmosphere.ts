@@ -126,11 +126,16 @@ export function atmosphere(scene: THREE.Scene) {
         // zero contour. Fade both before they can hard-cut the dry triangles.
         float surge=.5+.5*sin(time*1.17+large*4.3+offshore*1.28);
         float lace=wash(point*.83+vec2(time*.19,-time*.1));
-        float tongue=offshore-(.16+.75*surge+.43*large+.25*(lace-.5));
-        float foam=(1.-smoothstep(.04,.33,abs(tongue)))*(.36+.46*lace);
-        foam+=.22*(1.-smoothstep(.03,.29,abs(tongue-.86-.48*wave)))*smoothstep(.31,.74,lace);
+        // The two crossed 6.7 / 7.2 m phases echo the wet sand. Let the
+        // moving lip drift across the last run-up and break into short curls.
+        float cusp=sin(dot(point,vec2(.91,.24))+1.12*sin(dot(point,vec2(-.28,.83)))+.32*time+.8*warp.x);
+        float curl=sin(dot(point,vec2(2.24,-1.17))+.83*time+3.1*lace);
+        float tongue=offshore-(.24+.68*surge+.42*large+.49*cusp+.11*curl+.18*(lace-.5));
+        float flecks=smoothstep(.22,.74,lace+.45*(ripple-.5));
+        float foam=(1.-smoothstep(.025,.39,abs(tongue)))*(.14+.35*lace+.19*flecks)*mix(.68,1.,surge);
+        foam+=.16*(1.-smoothstep(.03,.32,abs(tongue-.86-.48*wave)))*smoothstep(.31,.74,lace);
         foam*=1.-smoothstep(56.,136.,dist);
-        color+=foamTint*.1*(1.-smoothstep(.04,.85,abs(tongue+.28)))*(1.-surge);
+        color+=foamTint*.065*(1.-smoothstep(.04,.85,abs(tongue+.28)))*(1.-surge);
         vec2 delta=point-vessel.xy;
         vec2 local=vec2(dot(delta,vessel.zw),dot(delta,vec2(-vessel.w,vessel.z)));
         float hull=length(local/vec2(2.42,.92));
@@ -181,7 +186,12 @@ export function atmosphere(scene: THREE.Scene) {
         color=daylightSeaSurfaceReflect(color,offset,foam,mix(.4,wave,detail),mix(.4,ripple,detail),
           flash,waterNormal,reflectedColor,weight);
         float alpha=smoothstep(0.,.55,depth)*mix(.53,1.,smoothstep(.45,1.75,depth));
-        alpha=mix(alpha,1.,clamp(foam*.88,0.,1.))*smoothstep(0.,.22,offshore);
+        // At grazing angles the seabed drops out of view well before the
+        // vertical depth reaches 1.75 m. Hide its edge under the moving wash.
+        float swash=offshore+.25*cusp+.075*curl;
+        float grazing=1.-smoothstep(.48,.85,abs(offset.y)/max(.001,dist));
+        alpha=mix(alpha,1.,smoothstep(0.,1.25,swash)*grazing);
+        alpha=mix(alpha,1.,clamp(foam*.78,0.,1.))*smoothstep(0.,.40,offshore);
         gl_FragColor=vec4(color,alpha);
       }`,
   }))

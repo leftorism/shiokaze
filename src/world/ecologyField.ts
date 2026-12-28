@@ -237,8 +237,8 @@ function hash(x: number, z: number) {
   n = Math.imul(n ^ (n >>> 16), 0x45d9f3b)
   return ((n ^ (n >>> 16)) >>> 0) / 4294967296
 }
-function grove(x: number, z: number) {
-  const u = x / 18, v = z / 18, i = Math.floor(u), j = Math.floor(v)
+function washNoise(u: number, v: number) {
+  const i = Math.floor(u), j = Math.floor(v)
   const a = smooth(0, 1, u - i), b = smooth(0, 1, v - j)
   return mix(mix(hash(i, j), hash(i + 1, j), a), mix(hash(i, j + 1), hash(i + 1, j + 1), a), b)
 }
@@ -249,7 +249,7 @@ function pigment(hex: number): RGB {
   return [linear(hex >> 16), linear(hex >> 8 & 255), linear(hex & 255)]
 }
 const paint = {
-  grass: pigment(0xa6b969), shade: pigment(0x4a775a), wet: pigment(0xb88957), sand: pigment(0xefd6a4),
+  grass: pigment(0xa6b969), shade: pigment(0x4a775a), wet: pigment(0xd6b282), sand: pigment(0xefd6a4),
   stone: pigment(0x537a74), moss: pigment(0x64916a), sprout: pigment(0xabc687), petal: pigment(0xe3b9ac),
   beachLoam: pigment(0xe2c58b), beachGrass: pigment(0xb4bf72),
   loam: pigment(0xa46b48), leaf: pigment(0xdaa24d), turf: pigment(0xb39b64), rock: pigment(0x838783),
@@ -259,7 +259,7 @@ function wash(base: RGB, color: RGB, coverage: number) {
 }
 function colors(x: number, z: number, elevation: number, slope: number, light: number, humidity: number,
   coast: number, creek: number, w: Weights) {
-  const patch = grove(x, z), bloom = smooth(.34, .66, patch)
+  const patch = washNoise(x / 18, z / 18), bloom = smooth(.34, .66, patch)
   const speckle = hash(Math.floor(x * 8), Math.floor(z * 8)) - .5
   const warmth = clamp(light + (patch - .5) * .34 - humidity * .3, 0, 1)
   const groundPigment: RGB = [...paint.shade]
@@ -280,7 +280,13 @@ function colors(x: number, z: number, elevation: number, slope: number, light: n
     wash(dune, paint.beachGrass, smooth(25, 36, coast + (patch - .5) * 2))
     wash(groundPigment, dune, beach)
   }
-  wash(groundPigment, paint.wet, w.coastal_dune * smooth(2.6, .15, coast))
+  // Only the pigment follows the last run-up. Preserve the surveyed coast
+  // for the sea texture, planting and collision queries.
+  if (coast < 4) {
+    const cusp = Math.sin(.91 * x + .24 * z + 1.12 * Math.sin(.83 * z - .28 * x))
+    const runup = .52 * cusp + .64 * (washNoise(x / 6.5, z / 6.5) - .5)
+    wash(groundPigment, paint.wet, w.coastal_dune * smooth(3.1, .08, coast - runup))
+  }
   wash(groundPigment, paint.moss, w.riparian_moss)
   wash(groundPigment, paint.stone, w.riparian_moss * smooth(4.2, .9, creek))
   const foliageTint: RGB = [.76 + .39 * warmth, 1.02 + .04 * warmth, 1.1 - .33 * warmth]

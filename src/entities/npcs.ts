@@ -3,7 +3,7 @@ import { model, joint } from '../render/models'
 import { isTraveler, neighbors, talkableNames, travelers, type Expedition, type TalkableResident } from '../game/expedition'
 import type { Rally } from '../game/activities'
 import type { PlayerPhysics } from '../player/playerPhysics'
-import { buildings, clamp, distance, easels, lookout, mix, smooth, waterwheel, type Point } from '../world/archipelagoV2'
+import { buildings, clamp, distance, originalEasel, railEasel, mix, smooth, waterwheel, type Point } from '../world/archipelagoV2'
 import { beam, group, pole } from '../world/model'
 
 export type Resident = TalkableResident
@@ -258,9 +258,8 @@ function residentMesh(scene: THREE.Scene, name: Resident) {
   } }
 }
 
-const railEasel = { x: lookout.x + lookout.width / 2 - .96, z: lookout.z - .76 }
 function workFacing(name: Resident, site: Point) {
-  const target = name === '墨墨' ? (site === neighbors.墨墨 ? easels[1] : railEasel)
+  const target = name === '墨墨' ? (site === neighbors.墨墨 ? originalEasel : railEasel)
     : name === '阿澈' ? waterwheel : name === '五郎' ? buildings.lighthouse
     : name === '黑太' ? buildings.tower : name === '小浪' ? buildings.court : undefined
   return target ? Math.atan2(target.x - site.x, target.z - site.z) : 0

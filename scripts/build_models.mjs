@@ -21,8 +21,11 @@ function build({ kit, script }) {
   const tmp = resolve(staging, kit)
   mkdirSync(tmp, { recursive: true })
   const env = { ...process.env, BLENDER_USER_CONFIG: tmp, BLENDER_USER_SCRIPTS: tmp, TEMP: tmp, TMP: tmp, PYTHONDONTWRITEBYTECODE: '1' }
+  // The bridge joint layout must be checked before the architecture kit
+  // applies its bevels. Offline --check still inspects only the published GLBs.
+  const validation = kit === 'architecture' ? ['scripts/build_models.py','--','--verify-bridge'] : [script]
   const result = spawnSync(process.env.BLENDER_PATH || 'D:\\Blender\\blender.exe', [
-    '--background', '--factory-startup', '--python-exit-code', '1', '--python', script,
+    '--background', '--factory-startup', '--python-exit-code', '1', '--python', ...validation,
   ], { cwd, env, stdio: 'inherit', windowsHide: true })
   if (result.error) throw result.error
   if (result.status !== 0) throw new Error(`${script}: Blender exited with ${result.status ?? result.signal}`)
@@ -81,8 +84,65 @@ function checkFoliage(name, positions, normals, uv, index, fail) {
     }
   }
   if (!shared) fail('missing shared foliage edges on ' + name)
-  if (budget || name === 'SugiCedar' || name === 'TeaHedge')
-    console.log(`  ${name}: ${count} triangles, 0/${shared} foliage edges split over 45 degrees`)
+  console.log(`  ${name}: ${count} triangles, 0/${shared} foliage edges split over 45 degrees`)
+}
+
+// Check the exported triangles, including faces on *opposite* sides of a joint.
+// Sweep along X, then use all six separating axes in the dominant projection.
+// Merely sharing an edge, even across a UV split, is not an overlap.
+function checkJoinery(name, positions, index, fail) {
+  const sub = (a,b) => a.map((v,i) => v-b[i])
+  const dot = (a,b) => a[0]*b[0]+a[1]*b[1]+a[2]*b[2]
+  const cross = ([a,b,c],[d,e,f]) => [b*f-c*e,c*d-a*f,a*e-b*d]
+  const faces = []
+  let tiny = 0, same = 0, opposite = 0, fence = 0
+  for (let i = 0; i < index.length; i += 3) {
+    const p = [0,1,2].map(j => Array.from(positions.subarray(index[i+j]*3, index[i+j]*3+3)))
+    const normal = cross(sub(p[1],p[0]),sub(p[2],p[0]))
+    const length = Math.hypot(...normal)
+    if (length < 1e-10) fail(`degenerate triangle in ${name}`)
+    if (length < .004) tiny++ // area < 20 cm²
+    const bounds = op => [0,1,2].map(k => op(...p.map(v => v[k])))
+    faces.push({p, n:normal.map(v => v/length), lo:bounds(Math.min), hi:bounds(Math.max)})
+  }
+  faces.sort((a,b) => a.lo[0]-b.lo[0])
+  const gap = .0015
+  for (let i = 0; i < faces.length; i++) {
+    const a = faces[i], abs = a.n.map(Math.abs), k = abs.indexOf(Math.max(...abs))
+    const u = (k+1)%3, v = (k+2)%3
+    for (let j = i+1; j < faces.length && faces[j].lo[0] < a.hi[0]+gap; j++) {
+      const b = faces[j], d = dot(a.n,b.n)
+      if (Math.abs(d) < .99999 || [1,2].some(t => a.hi[t]+gap < b.lo[t] || b.hi[t]+gap < a.lo[t])) continue
+      if (b.p.some(p => Math.abs(dot(a.n,sub(p,a.p[0]))) >= gap)) continue
+      const separates = f => f.p.some((p,t) => {
+        const q = f.p[(t+1)%3], x = p[v]-q[v], y = q[u]-p[u]
+        const project = r => x*r[u]+y*r[v]
+        const A = a.p.map(project), B = b.p.map(project)
+        return Math.min(Math.max(...A),Math.max(...B))-Math.max(Math.min(...A),Math.min(...B)) <= 1e-7*Math.hypot(x,y)
+      })
+      if (separates(a) || separates(b)) continue
+      if (d > 0) same++
+      else opposite++
+      if (Math.min(a.hi[1],b.hi[1]) > .05) fence++
+    }
+  }
+  console.log(`  ${name}: <1.5mm overlaps same=${same}, opposite=${opposite}, above 5cm=${fence}, <20cm² triangles=${tiny}`)
+  if (same || opposite) fail(`overlapping joinery on ${name}`)
+  if (name !== 'CliffLookout_Pigment') return
+  if (tiny) fail('subpixel bevels on lookout')
+  const rails = faces.filter(f => f.lo[1] > .05)
+  if (rails.some(f => f.lo[0] < -4.1 && f.hi[2] > -.6599 || f.hi[2] > 2.1 && f.lo[0] < 2.0299))
+    fail('blocked west or south lookout entrance')
+  // Sample the upper handrail through all nine bays, skipping the posts.
+  for (const [axis,fixed,start,count,step] of [[0,-2.31,-4.28,4,2.14],[2,4.28,-2.31,3,1.54],
+      [2,-4.28,-2.31,1,1.54],[0,2.31,2.14,1,2.14]]) {
+    for (let i=0; i<count; i++) {
+      const a = start+i*step, b = a+step
+      if (!rails.some(f => f.lo[1] >= .85 && f.hi[1] <= 1 && f.lo[axis] < a+.11 &&
+          f.hi[axis] > b-.11 && Math.abs(f.lo[2-axis]-fixed) < .09 && Math.abs(f.hi[2-axis]-fixed) < .09))
+        fail(`missing lookout rail at ${fixed}, bay ${i}`)
+    }
+  }
 }
 
 function checkModel(name) {
@@ -281,6 +341,8 @@ function checkModel(name) {
       }
       const index = read(indices, 'SCALAR', unsigned)
       if (index.length % 3 || index.some(i => i >= count)) fail(`invalid triangles on ${node.name}`)
+      if (['CliffLookout_Pigment','TimberPierModule_Pigment','TaikoBridge_Pigment'].includes(node.name))
+        checkJoinery(node.name, positions, index, fail)
       if (residents.length && /^(AcheBody|AcheArmR|XiaolangHead|SummerHat|MomoArmR|YunHead|Liyin(Body|Arm[LR])|Nami(Head|Body|Arm[LR]))_Pigment$/.test(node.name)) {
         const part = node.name.split('_')[0]
         // Ear/hat and hairpin comparisons are head-local. All other parts

@@ -1,6 +1,6 @@
 import * as THREE from 'three'
 import { noRoof, type RoofBounds } from '../world/archipelagoV2'
-import { daylight } from '../world/daylightMoods'
+import { daylight, daylightSkyGLSL } from '../world/daylightMoods'
 
 export const styles = [
   { name: '吉卜力水粉原画', scale: 1 }, { name: '绘本微像素', scale: 2 }, { name: '复古脆像素', scale: 3.5 },
@@ -107,6 +107,42 @@ export function swayDepthMaterial() {
   })
 }
 
+// The mirror and the main camera each see the exact sky behind their cloud.
+// Keep this program separate so opaque props never evaluate the sky or stars.
+const cloudFragment = `
+  uniform float time, mist;
+  uniform vec3 cloudShadow, cloudDiffuse, cloudBody, cloudHighlight;
+  varying vec3 world, norm;
+  ${noiseGLSL}
+  ${daylightSkyGLSL}
+  void main() {
+    vec3 ray = normalize(world - cameraPosition);
+    vec3 skyBg = daylightSky(ray, time);
+    vec3 normal = normalize(norm);
+    float facing = abs(dot(normal, ray));
+    float dist = distance(world, cameraPosition);
+    // Pigment is attached to the billows, independent of screen resolution.
+    vec2 sheet = vec2(dot(world.xz, vec2(.78, -.63)), world.y + dot(world.xz, vec2(.17, .21)));
+    float pooling = wash(sheet * vec2(.024, .041)) - .5;
+    vec2 crossSheet = vec2(dot(world.xz, vec2(.63, .78)), world.y + dot(world.xz, vec2(-.12, .1)));
+    float stroke = wash(crossSheet * vec2(.077, .128) + 1.65 * pooling) - .5;
+    float grain = wash(world.zy * vec2(.18, .29) + world.x * vec2(.23, -.09)) - .5;
+    float light = dot(normal, sunDirection) * .68 + normal.y * .46
+                + .23 * pooling + .17 * stroke + .085 * grain;
+    vec3 milk = mix(cloudShadow, cloudDiffuse, smoothstep(-.65, -.24, light));
+    milk = mix(milk, cloudBody, smoothstep(-.14, .26, light));
+    float rim = 1. - smoothstep(.04, .42, facing);
+    milk = mix(milk, cloudHighlight, smoothstep(.54, .87, light + .22 * rim));
+    milk *= (1. + .032 * stroke + .019 * grain) * (1. - .52 * moonGlow);
+
+    float base = smoothstep(18.0, 68.0, world.y + 5. * pooling);
+    float haze = smoothstep(580., 1450., dist) * (.23 + .22 * rim);
+    float feather = 1. - smoothstep(.0, .26 + .09 * grain, facing);
+    float coverage = base * (1. - haze) * (1. - .55 * mist) * (1. - .55 * feather);
+    const float outlineWeight = 0.0;
+    gl_FragColor = vec4(mix(skyBg, milk, coverage), outlineWeight);
+  }`
+
 const materials = new Map<string, THREE.ShaderMaterial>()
 export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud' | 'painted' = 'solid',
   occluder = kind === 'leaves', groundBlend = false) {
@@ -133,6 +169,9 @@ export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud
       uniform vec2 breeze;
       uniform vec3 tint;
       varying vec3 world, pigment, norm;
+      #ifdef LEAF_LIGHTING
+        varying vec2 vCrownShade;
+      #endif
       #if defined(USE_GOUACHE_ATLAS) && !defined(LAND_GOUACHE)
         varying vec2 vAtlasUv;
         #ifdef USE_INSTANCING
@@ -149,6 +188,13 @@ export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud
       ${windGLSL}
       void main(){
         float rawLocalY = position.y;
+        #ifdef LEAF_LIGHTING
+          // Use unscaled tree coordinates. Short grasses and flowers share
+          // this program but never reach the first fork.
+          float fork = smoothstep(1.55, 3.45, rawLocalY);
+          float inner = 1. - smoothstep(1.1, 3.4, length(position.xz));
+          vCrownShade = vec2(fork, fork * inner * (1. - smoothstep(3.2, 4.85, rawLocalY)));
+        #endif
         #if defined(USE_GOUACHE_ATLAS) && !defined(LAND_GOUACHE)
           vAtlasUv = uv;
         #endif
@@ -163,6 +209,15 @@ export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud
               if (floraRoot > .5) vRawLocalY = rawLocalY;
             #endif
           #endif
+          // Measure the contact band in metres along the planted up axis.
+          // The same reef mesh is used for pebbles and crags up to 8x taller.
+          if (dot(instanceGround, instanceGround) > 0.001) {
+            #ifdef USE_INSTANCING
+              vRawLocalY *= length(mat3(modelMatrix) * instanceMatrix[1].xyz);
+            #else
+              vRawLocalY *= length(modelMatrix[1].xyz);
+            #endif
+          }
         #endif
         #include <morphinstance_vertex>
         #include <beginnormal_vertex>
@@ -196,19 +251,26 @@ export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud
           pigment*=color.rgb;
         #endif
         world=(modelMatrix*local).xyz;
-        if(cloud>.5) world.y*=1.-.22*glitterStrength-.14*moonGlow;
         applyWind(world, rawLocalY);
         norm=normalize(vec3(vec4(normalMatrix*normalObject,0.)*viewMatrix));
+        if(cloud>.5) {
+          float compression = 1.-.22*glitterStrength-.14*moonGlow;
+          world.y *= compression;
+          norm.y /= compression;
+        }
         gl_Position=projectionMatrix*viewMatrix*vec4(world,1.);
       }`,
-    fragmentShader: `
+    fragmentShader: kind === 'cloud' ? cloudFragment : `
       uniform vec4 standingRoof;
       uniform mat4 lightSpace;
-      uniform sampler2D shadowMap;
+      uniform highp sampler2DShadow shadowMap;
       uniform vec3 sun, subject, warmTint, coolShadowTint, shadowLift, warmLift;
-      uniform vec3 rimTint, hazeColor, cloudShadow, cloudHighlight;
-      uniform float mist, cloud, moonGlow, playerFootY, reflectionClip;
+      uniform vec3 rimTint, hazeColor, cloudHighlight;
+      uniform float mist, moonGlow, playerFootY, reflectionClip;
       varying vec3 world, pigment, norm;
+      #ifdef LEAF_LIGHTING
+        varying vec2 vCrownShade;
+      #endif
       ${noiseGLSL}
       #if defined(GROUND_BLEND) || (defined(USE_GOUACHE_ATLAS) && !defined(LAND_GOUACHE))
         varying vec3 vGround;
@@ -232,17 +294,29 @@ export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud
           return textureGrad(gouacheAtlas, atlasUv, dUx, dUy).rgb;
         }
         void brushRelief(inout vec3 normal, float height, float strength) {
-          // Convert the screen-space height derivative to a surface gradient.
-          // Bound its slope at silhouettes and keep the shadow bias geometric.
+          // Suppress relief on sharp interpolated normals, edge-on slivers and
+          // distant brushwork. All derivatives run before any fragment discard.
+          float edgeJump = length(fwidth(norm));
+          float facing = abs(dot(normal, normalize(cameraPosition - world)));
+          strength *= (1.0 - smoothstep(0.06, 0.22, edgeJump)) * smoothstep(0.12, 0.35, facing);
+          strength *= 1.0 - smoothstep(18.0, 58.0, distance(cameraPosition, world));
           vec3 dx = dFdx(world), dy = dFdy(world);
           vec3 across = cross(dy, normal), along = cross(normal, dx);
           float area = dot(dx, across);
-          vec3 slope = (across * dFdx(height) + along * dFdy(height)) * sign(area);
-          slope *= .024 / max(abs(area), 1e-7);
+          // A hard, flat rail can have zero normal variation. Compare its
+          // projected area with the squared span, with a sub-mm lower bound.
+          float spanSq = dot(dx, dx) + dot(dy, dy);
+          strength *= smoothstep(.04, .19, abs(area) / max(spanSq, 2.5e-6));
+          // A regularized signed reciprocal goes to zero even as a projected
+          // footprint collapses or changes orientation. Scale it with the footprint.
+          float softArea = .08 * spanSq + 1e-9;
+          vec3 slope = across * dFdx(height) + along * dFdy(height);
+          slope *= .024 * area / (area * area + softArea * softArea);
           normal = normalize(normal - strength * slope / (1.0 + 6.0 * length(slope)));
         }
+        const float FOLIAGE_DAB = 5.0;
         #ifdef LAND_GOUACHE
-        const float STONE_MORTAR = 2.0, PLASTER_WALL = 3.0, FOLIAGE_DAB = 5.0;
+        const float STONE_MORTAR = 2.0, PLASTER_WALL = 3.0;
         // Weights correspond to the planes normal to X, Y and Z respectively.
         // Blend sampled paint, never the UVs, across a corner of the cliff.
         vec3 landBrush(float tile, float period, vec3 weights, vec2 warp) {
@@ -294,50 +368,78 @@ export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud
         }
         #else
         varying vec2 vAtlasUv;
-        vec3 paintBrush(inout vec3 normal, float camDist) {
+        vec3 paintBrush(inout vec3 normal, float camDist, float tileId) {
           // ShaderMaterial supplies (0,0) when a procedural mesh has no UVs.
-          if (abs(vAtlasUv.x) + abs(vAtlasUv.y) < 1e-4) return vec3(1.0);
-          float tileId = clamp(floor(vAtlasUv.x / 32.0), 0.0, 7.0);
+          bool unpainted = abs(vAtlasUv.x) + abs(vAtlasUv.y) < 1e-4;
           vec2 localUv = vec2(vAtlasUv.x - tileId * 32.0, vAtlasUv.y);
-          vec3 texBrush = sampleBrush(tileId, localUv, 1.0);
+          vec3 texBrush = sampleBrush(tileId, localUv, unpainted ? 0.0 : 1.0);
           float distant = smoothstep(85.0, 140.0, camDist);
-          brushRelief(normal, dot(texBrush, vec3(.2126, .7152, .0722)), 1.0 - distant);
+          brushRelief(normal, dot(texBrush, vec3(.2126, .7152, .0722)), unpainted ? 0.0 : 1.0 - distant);
+          if (unpainted) return vec3(1.0);
           return mix(texBrush, vec3(1.0), distant);
         }
         #endif
       #endif
+      float shadowTap(vec2 center, float cmp, vec2 offset) {
+        const mat2 turn = mat2(.8, .6, -.6, .8);
+        vec2 tap = center + turn * offset * (2.2 / 2048.);
+        return textureLod(shadowMap, vec3(tap, cmp), 0.);
+      }
       float sunlight(vec3 normal){
         vec3 coord=(lightSpace*vec4(world+normal*.085,1.)).xyz*.5+.5;
         float border=max(abs(coord.x-.5),abs(coord.y-.5));
         if(border>.5 || coord.z>1. || coord.z<0.)return 1.;
         float bias = max(0.00034, 0.00115 * (1.0 - abs(dot(normal, sun))));
-        float visibility=0.;
-        // Golden-angle disk, rotated in light space to keep the pattern stable on camera turns.
-        const vec2 disk[9]=vec2[9](vec2(0.),vec2(-.26,.24),vec2(.04,-.50),
-          vec2(.37,.49),vec2(-.70,-.12),vec2(.67,-.42),vec2(-.22,.84),vec2(-.43,-.83),vec2(.94,.34));
-        float angle=hash21(floor(coord.xy*2048.))*6.283185;
-        vec2 dir=vec2(cos(angle),sin(angle));
-        mat2 turn=mat2(dir,vec2(-dir.y,dir.x));
-        for(int i=0;i<9;i++){
-          visibility+=step(coord.z-bias,textureLod(shadowMap,coord.xy+turn*disk[i]*(1.65/2048.),0.).r);
-        }
-        return mix(visibility/9.,1.,smoothstep(.43,.5,border));
+        // Unroll the fixed golden-angle disk. ANGLE/D3D11 treats shadow
+        // comparisons in a loop after divergent exits as gradients (X3595).
+        float cmp = coord.z - bias;
+        float visibility = shadowTap(coord.xy, cmp, vec2(0., 0.))
+                         + shadowTap(coord.xy, cmp, vec2(-.26, .24))
+                         + shadowTap(coord.xy, cmp, vec2(.04, -.50))
+                         + shadowTap(coord.xy, cmp, vec2(.37, .49))
+                         + shadowTap(coord.xy, cmp, vec2(-.70, -.12))
+                         + shadowTap(coord.xy, cmp, vec2(.67, -.42))
+                         + shadowTap(coord.xy, cmp, vec2(-.22, .84))
+                         + shadowTap(coord.xy, cmp, vec2(-.43, -.83))
+                         + shadowTap(coord.xy, cmp, vec2(.94, .34));
+        float coverage = (1. - smoothstep(.43,.5,border)) * smoothstep(0.,.01,coord.z)
+                       * smoothstep(coord.z-bias,coord.z-bias+.01,1.);
+        return mix(1.,visibility/9.,coverage);
+      }
+      float mineralBands(float light) {
+        return .24 * smoothstep(-.38, -.11, light) + .48 * smoothstep(-.05, .28, light)
+             + .28 * smoothstep(.42, .78, light);
       }
       void main(){
         vec3 normal=normalize(norm);
         vec3 view=normalize(cameraPosition-world);
         float dist=length(cameraPosition-world);
         vec3 base=pigment, geometricNormal=normal;
+        vec2 brush=world.xz+world.y*vec2(.48,.63);
+        #if defined(USE_GOUACHE_ATLAS) && !defined(LAND_GOUACHE)
+          float tileId = clamp(floor(vAtlasUv.x / 32.0), 0.0, 7.0);
+          bool isStone = abs(tileId - 2.0) < 0.5;
+          base *= paintBrush(normal, dist, tileId);
+        #else
+          const bool isStone = false;
+        #endif
         #ifdef LAND_GOUACHE
           base = landGouache(base, geometricNormal, normal, dist);
-        #elif defined(USE_GOUACHE_ATLAS)
-          base *= paintBrush(normal, dist);
+        #endif
+        #ifdef LEAF_LIGHTING
+          bool woody = abs(tileId - 4.0) < 0.5;
+          float foliageDetail = 1. - smoothstep(42., 115., dist);
+          float leafDetail = 1. - smoothstep(16., 48., dist);
+          // Cross the two projections so a vertical face never stretches
+          // both the broad masses and the broken tips into the same stripe.
+          vec2 leafSheet = vec2(.8 * world.x - .6 * world.z, world.y + dot(world.xz, vec2(.27, .36)));
+          vec2 clusterUV = leafSheet / 1.4, tipUV = brush / .45;
+          float tipWash = wash(tipUV) - .5;
+          clusterUV += vec2(.18, -.15) * tipWash;
+          float foliagePaint = sampleBrush(FOLIAGE_DAB, clusterUV, foliageDetail).g - .951;
+          float tipPaint = sampleBrush(FOLIAGE_DAB, tipUV, leafDetail).g - .951;
         #endif
         if (reflectionClip > 0.5 && world.y < -0.12) discard;
-        if(cloud>.5){
-          vec3 milk=mix(cloudShadow,cloudHighlight,smoothstep(-.64,.22,dot(normal,sun)+normal.y*.5));
-          gl_FragColor=vec4(milk*(1.-.52*moonGlow),0.0);return;
-        }
         #ifdef CAMERA_OCCLUDER
           if (reflectionClip < 0.5) {
             vec3 ray=subject-cameraPosition;
@@ -349,7 +451,8 @@ export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud
               float gap=length(world-cameraPosition-axis*along);
               float radius=.62 + min(1.05, along * .13);
               float keep = along > 0.35 ? smoothstep(radius, radius + .58, gap) : 1.0;
-              if (dist < 3.05) keep *= smoothstep(1.15, 3.05, dist);
+              float nearFade = smoothstep(2.05, 3.8, dist);
+              keep *= nearFade * nearFade;
               float noise = fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715))));
               if (noise >= keep) discard;
             }
@@ -358,9 +461,10 @@ export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud
         float contactAO = 1.0;
         #if defined(GROUND_BLEND) || (defined(USE_GOUACHE_ATLAS) && !defined(LAND_GOUACHE))
           if (dot(vGround, vGround) > 0.001) {
-            float root = 1.0 - smoothstep(0.0, 0.26, vRawLocalY);
+            float root = 1.0 - smoothstep(0.0, 0.36, vRawLocalY);
             base = mix(base, vGround, 0.78 * root);
             normal = normalize(mix(normal, vec3(0.0, 1.0, 0.0), 0.60 * root));
+            contactAO = 1.0 - .14 * root * root;
           } else if (vRawLocalY < .75) {
             float stain = wash(world.xz * 1.85);
             float rootY = vRawLocalY + (stain - .5) * .34;
@@ -373,34 +477,50 @@ export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud
             contactAO = 1.0 - mix(.055, .24, inland) * (1.0 - smoothstep(-.19, .27, rootY));
           }
         #endif
+        #ifdef LEAF_LIGHTING
+          if (!woody && !isStone) {
+            vec3 dome = normalize(vec3(normal.x * .45, max(.42, normal.y + .58), normal.z * .45));
+            normal = normalize(mix(normal, dome, .30));
+          }
+        #endif
         float lambert=dot(normal,sun);
         float sunlightFactor = sunlight(geometricNormal);
-        vec2 brush=world.xz+world.y*vec2(.48,.63);
         float paint=wash(brush*1.4)*.055+wash(brush*.33)*.09-.065;
         #ifdef LEAF_LIGHTING
+          float leafDab = .76 * (wash(clusterUV) - .5) + 2.25 * foliagePaint
+                        + leafDetail * (.58 * tipWash + 1.55 * tipPaint);
+          if (!woody && !isStone) lambert += foliageDetail * clamp(leafDab, -.52, .52);
           float wrapped = clamp((lambert + 0.44) / 1.44, 0.0, 1.0);
-          float wet = 0.30 * smoothstep(0.04, 0.40, wrapped)
-                    + 0.45 * smoothstep(0.28, 0.74, wrapped)
-                    + 0.25 * smoothstep(0.62, 0.97, wrapped);
-          float bands = (0.52 * wrapped + 0.48 * wet) * mix(.20, 1.0, sunlightFactor);
+          float tips = smoothstep(.78, .88, wrapped);
+          float wet = .30 * smoothstep(.18, .28, wrapped)
+                    + .44 * smoothstep(.46, .57, wrapped) + .26 * tips;
+          float bands = (woody ? wrapped : mix(wet, wrapped, .16)) * mix(.20, 1.0, sunlightFactor);
         #elif defined(LAND_GOUACHE)
-          float bands = (.24 * smoothstep(-.38, -.11, lambert) + .48 * smoothstep(-.05, .28, lambert)
-                        + .28 * smoothstep(.42, .78, lambert)) * sunlightFactor;
+          float bands = mineralBands(lambert) * sunlightFactor;
         #else
           float light=lambert+paint;
-          float bands=(.22*smoothstep(-.32,-.17,light)+.52*smoothstep(.02,.14,light)+.26*smoothstep(.51,.68,light))*sunlightFactor;
+          float bands=(.22*smoothstep(-.35,-.13,light)+.52*smoothstep(-.04,.22,light)+.26*smoothstep(.47,.73,light))*sunlightFactor;
         #endif
+        if (isStone) bands = mineralBands(lambert) * sunlightFactor;
         vec3 cool=base*coolShadowTint+shadowLift*(.72+normal.y*.23);
         vec3 warm=base*warmTint+warmLift;
         vec3 color=mix(cool,warm,bands)*(1.+paint);
         #ifdef LEAF_LIGHTING
           vec3 transmit = pow(clamp(dot(-view, sun), 0.0, 1.0), 3.0) * 0.16 * warmTint * sunlightFactor;
           // Bark painted into the crown catches warm bounce instead of leaf transmission.
-          bool woody = floor(vAtlasUv.x / 32.0) == 4.0;
-          if (woody) color += vec3(.096, .048, .062) * (1.0 - smoothstep(.0, .56, bands));
-          else color += transmit * vec3(.94, 1.0, .36) + vec3(.012, .039, .058) * (1.0 - bands);
-        #else
-          color+=pow(1.-clamp(dot(normal,view),0.,1.),3.)*max(0.,lambert)*rimTint;
+          if (woody) {
+            color += vec3(.096, .048, .062) * (1.0 - smoothstep(.0, .56, bands));
+            color *= mix(vec3(1.), vec3(.69, .76, .83), vCrownShade.x);
+          } else if (!isStone) {
+            color += transmit * vec3(.94, 1.0, .36);
+            color += vec3(.069, .058, .006) * warmTint * tips * sunlightFactor;
+            color = mix(color, hazeColor, .105 * (1.0 - bands));
+            float pocket = vCrownShade.y * (1. - smoothstep(-.65, .35, geometricNormal.y));
+            color *= mix(vec3(1.), vec3(.75, .81, .89), pocket);
+          }
+        #elif !defined(LAND_GOUACHE)
+          float rimStrength = isStone ? 0.0 : 1.0;
+          color+=pow(1.-clamp(dot(normal,view),0.,1.),3.)*max(0.,lambert)*rimTint*rimStrength;
         #endif
         color *= contactAO;
         color*=mix(vec3(1.),vec3(.47,.54,.71),moonGlow);
@@ -413,12 +533,15 @@ export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud
         haze*=1.-.65*smoothstep(68.,240.,cameraPosition.y);
         color=mix(color,mix(hazeColor,cloudHighlight,mist*.74),haze);
         #ifdef LEAF_LIGHTING
-          const float outlineWeight = 0.16;
+          float outlineWeight = 0.03;
         #elif defined(LAND_GOUACHE)
-          const float outlineWeight = 0.10;
+          float outlineWeight = 0.10;
+        #elif defined(USE_GOUACHE_ATLAS)
+          float outlineWeight = tileId == 0.0 ? 0.36 : 0.68;
         #else
-          const float outlineWeight = 0.95;
+          float outlineWeight = 0.60;
         #endif
+        if (isStone) outlineWeight = 0.22;
         gl_FragColor=vec4(color,outlineWeight);
       }`,
   })
@@ -436,15 +559,16 @@ export class ShadowCamera extends THREE.OrthographicCamera {
   }
 
   frame(focus: THREE.Vector3) {
-    this.position.copy(focus).addScaledVector(daylight.state.sunDirection, 210)
-    this.lookAt(focus)
-    // Quantize translation along the light's right and up axes only. A
-    // second lookAt would undo the snap by rotating back toward the focus.
+    // Derive orientation from the sun alone. Rebuild the position from
+    // snapped light-space coordinates so even depth stays bit-stable.
+    this.position.copy(daylight.state.sunDirection)
+    this.lookAt(0, 0, 0)
     const texel = (this.right - this.left) / 2048
-    for (let i = 0; i < 2; i++) {
-      const axis = this.axis.set(1 - i, i, 0).applyQuaternion(this.quaternion)
-      const offset = this.position.dot(axis)
-      this.position.addScaledVector(axis, Math.round(offset / texel) * texel - offset)
+    this.position.set(0, 0, 0)
+    for (let i = 0; i < 3; i++) {
+      const axis = this.axis.set(0, 0, 0).setComponent(i, 1).applyQuaternion(this.quaternion)
+      const offset = focus.dot(axis) + (i === 2 ? 210 : 0)
+      this.position.addScaledVector(axis, Math.round(offset / texel) * texel)
     }
     this.updateMatrixWorld()
   }
@@ -452,7 +576,9 @@ export class ShadowCamera extends THREE.OrthographicCamera {
 
 export class PixelRenderer {
   readonly renderer: THREE.WebGLRenderer
-  private target = new THREE.WebGLRenderTarget(1, 1, { depthTexture: new THREE.DepthTexture(1, 1), minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter })
+  private target = new THREE.WebGLRenderTarget(1, 1, {
+    depthTexture: new THREE.DepthTexture(1, 1), samples: 4, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter,
+  })
   private reflectionTarget = new THREE.WebGLRenderTarget(1, 1, { minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter })
   private mirrorCamera = new THREE.PerspectiveCamera()
   private hiddenFromMirror: THREE.Object3D[] = []
@@ -489,7 +615,10 @@ export class PixelRenderer {
   constructor(canvas: HTMLCanvasElement) {
     this.renderer = new THREE.WebGLRenderer({ canvas, powerPreference: 'high-performance' })
     this.renderer.info.autoReset = false
-    shadowMap.value = this.shadows.depthTexture
+    const depthTexture = this.shadows.depthTexture!
+    depthTexture.compareFunction = THREE.LessEqualCompare
+    depthTexture.minFilter = depthTexture.magFilter = THREE.LinearFilter
+    shadowMap.value = depthTexture
     // All layer-2 meshes share the override. Read the active species' range
     // per draw so the wind silhouette follows its colour pass.
     this.depthSway.onBeforeRender = (_renderer, _scene, _camera, _geometry, object) => {
@@ -516,23 +645,27 @@ export class PixelRenderer {
         }
         float ink(vec2 coord,vec2 axis,float depth){
           float left=linearDepth(coord-axis)-depth, right=linearDepth(coord+axis)-depth;
-          return smoothstep(.013,.048,(left+right)/max(depth,2.)) * step(0.,max(left,right));
+          // Both neighbours recede on a single-pixel rail. Let multisample
+          // coverage describe its width instead of inking it twice.
+          float thin = smoothstep(.006,.035,min(left,right)/max(depth,2.));
+          return smoothstep(.013,.048,(left+right)/max(depth,2.)) * (1. - .82 * thin);
         }
         void main(){
-          vec2 coord=(floor(screenUV/texel)+.5)*texel;
+          vec2 coord = scale < 1.5 ? screenUV : (floor(screenUV/texel)+.5)*texel;
           float depth=linearDepth(coord);
           float edge=max(ink(coord,vec2(texel.x,0.),depth),ink(coord,vec2(0.,texel.y),depth));
           vec4 surface=texture2D(image,coord);
           vec3 color=surface.rgb;
           // Unmarked opaque passes (sky and sea) write 1.0. Only gouache
-          // encodes ink coverage, with a maximum of .95.
+          // encodes ink coverage.
           float outlineWeight = surface.a;
           if (outlineWeight > .99) outlineWeight = 0.0;
           edge *= outlineWeight;
           if(scale<1.5){
-            vec3 neighbors=texture2D(image,coord+vec2(texel.x,0.)).rgb+texture2D(image,coord-vec2(texel.x,0.)).rgb
-              +texture2D(image,coord+vec2(0.,texel.y)).rgb+texture2D(image,coord-vec2(0.,texel.y)).rgb;
-            color=mix(color,neighbors*.25,.19);
+            vec2 halfPixel = .5 * texel;
+            vec3 neighbors=texture2D(image,coord+halfPixel).rgb+texture2D(image,coord-halfPixel).rgb
+              +texture2D(image,coord+vec2(halfPixel.x,-halfPixel.y)).rgb+texture2D(image,coord+vec2(-halfPixel.x,halfPixel.y)).rgb;
+            color=mix(color,neighbors*.25,.19 + .16 * edge);
           }
           color=mix(color,color*vec3(.18,.32,.44)+vec3(.011,.025,.038),edge*(.31+.025*scale)*(1.-smoothstep(50.,170.,depth)));
           color*=1.+(hash21(coord/texel)-.5)*.036;

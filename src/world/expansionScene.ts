@@ -2,12 +2,13 @@ import * as THREE from 'three'
 import { noiseGLSL } from '../render/pixelRenderer'
 import { joint, model } from '../render/models'
 import { seaBreeze } from './breeze'
-import { anchor, arch as seaArch, sunbeams, buildings, docks, sunflowerMeadow } from './islandLayout'
-import { distance, road, terrainHeight, validateGrounding } from './islandTerrain'
+import { anchor, arch as seaArch, sunbeams, camp, campLogs, harbors, sunflowerMeadow } from './islandLayout'
+import { distance, terrainHeight, validateGrounding } from './islandTerrain'
 import type { Point, Position } from './islandTerrain'
 import { daylight } from './daylightMoods'
 import * as archipelago from './archipelagoV2'
 import { batch, beam, group, oval, part, pole, sheet, type XYZ } from './model'
+import { plantInstances } from './propBuilders'
 
 const arch = archipelago as Record<string, any>
 type Site = Position & { yaw: number }
@@ -16,24 +17,8 @@ const waysideSpouts: Site[] = arch.waysideSpouts ?? []
 const hikerCamps: Site[] = arch.hikerCamps ?? []
 const cliffLedges: Ledge[] = arch.cliffLedges ?? []
 
-export const camp = anchor(buildings.cave.x - 4.6, buildings.cave.z - 3.2)
+export { camp }
 const beach = anchor(16, 58)
-// Find a level patch of sand beside each landfall, off the boarding lane.
-const harbors = docks.map(dock => {
-  let score = Infinity, rack = anchor(dock.x + 6, dock.start)
-  for (let dx = 4.8; dx <= 12; dx += .5) for (let inland = 0; inland <= 6; inland += .5) {
-    const x = dock.x + dx, z = dock.start - dock.direction * inland
-    const ground = validateGrounding(x, z, 1.57, .22)
-    if (ground.minY < .35 || road(x, z).distance < 2.7 || distance({ x, z }, buildings.post) < 7.5) continue
-    const cost = ground.drop * 10 + Math.abs(dx - 6) * .27 + Math.abs(inland - 1) * .24
-    if (cost < score) {
-      score = cost
-      rack = { x, z, y: ground.minY - .016 }
-    }
-  }
-  const drift = anchor(dock.x - 5.1, dock.start - dock.direction * 1.65)
-  return { rack, drift, direction: dock.direction }
-})
 const clearings = [
   { site: camp, radius: 3 },
   { site: beach, radius: 2.8 },
@@ -148,9 +133,8 @@ function hillside(scene: THREE.Scene) {
     beam(ladle, 0xb97338, [.25, .668, .22], [1.34, .668, .09], .024)
     part(ladle, cup, 0xf1c17a, [.19, .647, .23], [1, 1, 1])
     batch(ladle, true)
-    const moss = model('flora', 'MossRock', root)
-    moss.position.set(-.78, -.1, .46)
-    moss.scale.setScalar(.42)
+    const z = site === waysideSpouts[0] ? -1 : .46
+    plantInstances(root, 'MossRock', [new THREE.Matrix4().makeScale(.42, .42, .42).setPosition(-.78, -.1, z)], false)
   }
   for (const site of hikerCamps) {
     const root = group(scene, site.x, site.y, site.z)
@@ -158,7 +142,7 @@ function hillside(scene: THREE.Scene) {
     root.userData.noReflect = true
     root.rotation.y = site.yaw
     const logs = group(root)
-    for (const [x, z, h] of [[-.64, .47, .43], [.68, .16, .51], [.14, -.91, .35]]) {
+    for (const [x, z, h] of campLogs) {
       pole(logs, 0x82482c, x, h / 2 - .06, z, .361, h + .12, .89, 15)
       for (let j = 0; j < 9; j++) {
         const a = j * 2.4
@@ -230,8 +214,8 @@ function landings(scene: THREE.Scene) {
     const fish = model('wildlife', 'HarborDryRack', scene)
     fish.userData.noReflect = true
     fish.position.copy(rack)
-    fish.rotation.y = direction < 0 ? Math.PI - .15 : .15
-    fish.scale.setScalar(.83)
+    fish.rotation.y = rack.yaw
+    fish.scale.setScalar(rack.scale)
     fish.traverse(child => { if (child instanceof THREE.Mesh) child.layers.enable(1) })
     const log = group(scene, drift.x, drift.y, drift.z)
     log.name = 'MooringDriftwood'
@@ -266,6 +250,15 @@ function landings(scene: THREE.Scene) {
 }
 
 export function placeExpansion(scene: THREE.Scene) {
+  const easel = scene.getObjectsByProperty('name', 'SketchEasel').find(node => distance(node.position, archipelago.lookout) < 5)
+  const tea = scene.getObjectByName('YunTea')
+  function syncFurniture() {
+    if (!easel || !tea) return
+    const brave = easel.rotation.y !== 0
+    archipelago.syncStoryFixtures(brave, tea.visible)
+    easel.position.copy(archipelago.easels[1])
+  }
+  syncFurniture()
   const updatePot = curry(scene)
   const updateHillside = hillside(scene)
   const halo = new THREE.ShaderMaterial({
@@ -313,6 +306,7 @@ export function placeExpansion(scene: THREE.Scene) {
     uniforms: { ...original.uniforms, emissive: { value: emission } },
   })
   function update(seconds: number, focus: Point) {
+    syncFurniture()
     updatePot(seconds, focus)
     updateHillside(seconds)
     halo.visible = daylight.state.cloudButterflyGlow > 0

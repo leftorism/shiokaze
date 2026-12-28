@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest'
-import { Group, Mesh, Scene, Vector3 } from 'three'
-import { buildProps } from '../src/world/propBuilders'
+import { afterEach, describe, expect, it } from 'vitest'
+import { BoxGeometry, CylinderGeometry, Group, Matrix4, Mesh, Scene, Vector3 } from 'three'
+import { buildProps, registerRockInstance } from '../src/world/propBuilders'
 import { skyline } from '../src/world/landscape'
 import { PlayerPhysics, STEP, idle } from '../src/player/playerPhysics'
 import { computeRiverSections, sampleEcology } from '../src/world/ecologyField'
@@ -12,12 +12,17 @@ import {
   region, reserved, road, roadCellKey, roads, seaArch, seaArchPillars, shore, signs, songbo, spawn, steps,
   summits, sunbeams, sunflowerMeadow, terrainHeight, terrainNormalY, terrainSlope, trailPoint, trialSigns,
   inlandPools, residentSites, teaSeat, validateGrounding, walkingSurface, waterfallTiers, waterSurfaceAt, waterwheel, waystones, windSites,
+  anchor, braveMomo, camp, campLogs, fisheryRack, harbors, registerTrunks, safeFooting,
+  seaGate, slideAlongObstacle, stoneSurface, winds,
   type Point, type Position,
 } from '../src/world/archipelagoV2'
 
 function length(points: Point[]) {
   return points.slice(1).reduce((sum, p, i) => sum + distance(p, points[i]), 0)
 }
+
+// Several terrain tests also assemble the creek and cave instance batches.
+afterEach(() => registerTrunks([]))
 
 describe('真实岸线与浅滩', () => {
   it('沿四岛实测海拔零点，海床、海岸和生态有符号距离一致', () => {
@@ -607,7 +612,9 @@ describe('溪谷和接地', () => {
       const sample = validateGrounding(p.x, p.z, 1.2, .35)
       if (!sample.ok || Math.abs(sample.baseY - p.y) > .05) failures.push({ p, ...sample })
       expect(reserved(p, islandAt(p.x, p.z)!)).toBe(true)
-      expect(obstructed(p.x, p.y, p.z)).toBe(false)
+      const basin = waysideSpouts.some(site => site === p)
+      expect(obstructed(p.x, p.y, p.z)).toBe(basin)
+      if (basin) expect(obstructed(p.x + 1.28 * Math.sin(p.yaw), p.y, p.z + 1.28 * Math.cos(p.yaw))).toBe(false)
     }
     expect(failures).toEqual([])
   })
@@ -698,5 +705,186 @@ describe('溪谷和接地', () => {
     check(benches, 1.05, .25)
     check([breakwater, songbo, spawn, flightHill, sunflowerMeadow, ...sunbeams], .55, .22)
     expect(failures).toEqual([])
+  })
+})
+
+describe('实体、踏面与切向运动', () => {
+  function slide(x: number, y: number, z: number, dx = .12, dz = -.14) {
+    expect(obstructed(x, y, z)).toBe(false)
+    expect(obstructed(x + dx, y, z + dz)).toBe(true)
+    const result = slideAlongObstacle(x, z, x + dx, z + dz, y)!
+    expect(result).toBeDefined()
+    expect(obstructed(result.x, y, result.z)).toBe(false)
+    const tangent = dx * result.nz - dz * result.nx
+    expect(Math.abs(tangent)).toBeGreaterThan(.03)
+    expect((result.x - x) * result.nz - (result.z - z) * result.nx).toBeCloseTo(tangent, 6)
+    return result
+  }
+
+  it('见晴台地基下沉，南西两段门槛连续，走跑撞栏后仍能跳出', () => {
+    const { x, y, z } = lookout
+    for (let i = -18; i <= 18; i++) for (let j = -10; j <= 10; j++) {
+      const u = x + i / 4, v = z + j / 4
+      const inside = Math.abs(i) <= 16 && Math.abs(j) <= 8
+      if (inside) expect(terrainHeight(u, v)).toBeCloseTo(y - .36, 5)
+      if (Math.abs(i) === 18 || Math.abs(j) === 10) expect(terrainHeight(u, v)).toBeCloseTo(y, 5)
+      expect(ground(u, v)).toBe(y)
+      expect(walkingSurface(u, v)).toBe(y)
+    }
+    for (const [u, v] of [[0, -2.31], [4.28, 0], [-4.28, -1.55], [3.2, 2.31]]) {
+      expect(obstructed(x + u, y, z + v)).toBe(true)
+      expect(obstructed(x + u, y + 1.07, z + v)).toBe(false)
+    }
+    for (const [u, v] of [[.6, 2.51], [-4.51, 1]]) {
+      expect(obstructed(x + u, y, z + v)).toBe(false)
+      expect(Math.abs(ground(x + u, z + v) - y)).toBeLessThan(.15)
+    }
+    for (const site of [braveMomo, spawn, ...Object.values(residentSites)]) expect(obstructed(site.x, site.y, site.z)).toBe(false)
+    for (const [p, radius] of [[winds[0], 1.38], [signs[1], .55], [easels[1], .55]] as const) {
+      const pad = validateGrounding(p.x, p.z, radius, .22)
+      expect(pad.ok).toBe(true)
+      expect(pad.baseY).toBeCloseTo(p.y, 5)
+      expect(road(p.x, p.z).distance).toBeGreaterThan(radius)
+    }
+    slide(x, y, z - 1.98)
+    for (const run of [false, true]) {
+      const p = new PlayerPhysics(lookout)
+      for (let i = 0; i < 100; i++) p.step(STEP, { ...idle(), forward: 1, run })
+      expect(p.z - z).toBeCloseTo(-2.03, 3)
+      expect(p.mode).toBe('walk')
+      for (let i = 0; i < 70; i++) p.step(STEP, { ...idle(), forward: 1, run, pressed: i === 0, jump: true })
+      expect(p.z).toBeLessThan(z - 2.6)
+      expect(p.mode).toBe('glide')
+    }
+  })
+
+  it('未加载模型时桥栏、鸟居双柱、洞壁、茶席、营地及沿途设施已有实体', () => {
+    const check = (p: Position, x = 0, z = 0, yaw = 0) => {
+      const u = p.x + x * Math.cos(yaw) + z * Math.sin(yaw), v = p.z - x * Math.sin(yaw) + z * Math.cos(yaw)
+      expect(obstructed(u, p.y, v), [u, p.y, v].join(',')).toBe(true)
+    }
+    for (const p of [...signs, ...Object.values(trialSigns), ...easels, ...waystones, ...waysideSpouts,
+      ...docks.map(d => d.bell), flightHill, buildings.tea, teaSeat, camp, fisheryRack, ...harbors.map(h => h.rack)]) check(p)
+    for (const p of hikerCamps) {
+      for (const [u, v] of campLogs) check(p, u, v, p.yaw)
+      check(p, -1.21, -.69, p.yaw)
+    }
+    check(buildings.shrine, -2.33, -.74)
+    check(buildings.shrine, 2.182, .782)
+    check(buildings.cave, -2.9)
+    check(buildings.cave, 2.9)
+    expect(obstructed(buildings.cave.x, buildings.cave.y, buildings.cave.z)).toBe(false)
+    for (const b of bridges) for (let u = -b.span / 2; u <= b.span / 2; u += .25) {
+      const y = ground(b.x + u, b.z)
+      expect(obstructed(b.x + u, y, b.z)).toBe(false)
+      for (const side of [-1, 1]) {
+        expect(obstructed(b.x + u, y, b.z + .958 * side)).toBe(true)
+        expect(obstructed(b.x + u, y + 1.1, b.z + .958 * side)).toBe(false)
+      }
+    }
+    for (const p of [...toriiAvenue, { ...buildings.gate, scale: .85, yaw: Math.PI / 2 }, { ...seaGate, y: 0, scale: 1.38, yaw: -.58 }]) {
+      for (const side of [-1, 1]) check(p, side * 2.62 * p.scale, 0, p.yaw)
+      expect(obstructed(p.x, p.y, p.z)).toBe(false)
+    }
+    for (const p of winds) for (const side of [-1, 1]) check(p, side * 1.33)
+    slide(signs[0].x, signs[0].y, signs[0].z + .43)
+    slide(easels[0].x, easels[0].y, easels[0].z + .74)
+    slide(winds[0].x + 1.33, winds[0].y, winds[0].z + .62)
+    const gate = buildings.gate
+    slide(gate.x, gate.y, gate.z + 2.62 * .85 + .7)
+  })
+
+  it('悬挑下方留出身高时可走过，近乎垂直的倾斜薄片只挡身、不托脚', () => {
+    const { x, y, z } = sunflowerMeadow
+    const slab = new BoxGeometry(2, .25, 2)
+    expect(registerRockInstance(slab, new Matrix4().setPosition(x, y + 2, z))).toBe(true)
+    expect(obstructed(x, y, z)).toBe(false)
+    expect(obstructed(x, y + .45, z)).toBe(true)
+    const walker = new PlayerPhysics(anchor(x, z + 1.5))
+    for (let i = 0; i < 80; i++) {
+      walker.step(STEP, { ...idle(), forward: 1 })
+      expect(walker.y).toBeCloseTo(y, 3)
+      expect(walker.shadowY).toBeCloseTo(y, 3)
+    }
+    expect(walker.z).toBeLessThan(z - 1.2)
+    expect(registerRockInstance(slab, new Matrix4().makeRotationX(1.28).setPosition(x + 5, y + 1, z))).toBe(true)
+    expect(stoneSurface(x + 5, z)).toBe(-Infinity)
+    expect(obstructed(x + 5, y, z)).toBe(true)
+    expect(obstructed(x + 5, y, z + .85)).toBe(false)
+  })
+
+  it('船头、舷侧在吃水高度有碰撞，船舷上方的悬挑和舵外空水不阻航', () => {
+    const x = 164, z = 330, slab = new BoxGeometry(.3, .4, .3)
+    expect(navigable(x, z)).toBe(true)
+    expect(registerRockInstance(slab, new Matrix4().setPosition(x + 1, -.36, z - 1.3))).toBe(true)
+    expect(navigable(x, z)).toBe(false)
+    expect(navigable(x - 1, z)).toBe(true)
+    expect(registerRockInstance(slab, new Matrix4().setPosition(x - 1, 2, z))).toBe(true)
+    expect(navigable(x - 1, z)).toBe(true)
+    expect(registerRockInstance(slab, new Matrix4().setPosition(x - 1, 1.55, z - 3.2))).toBe(true)
+    expect(navigable(x - 1, z)).toBe(false)
+  })
+
+  it('实心树干、竹丛、旋转砖垣和三角网格石台支持斜滑，贴石起跳后可站稳', () => {
+    const { x, y, z } = sunflowerMeadow
+    const rock = anchor(x, z), hedge = anchor(x + 5, z)
+    try {
+      registerTrunks([...['SummerCamphorA', 'SugiCedar', 'BambooClump'].map((name, i) =>
+        ({ ...anchor(x - 5 - 3 * i, z), scale: 1, name })), { ...anchor(35.4, 13), scale: 1 }])
+      expect(obstructed(35.16, ground(35.16, 13), 13)).toBe(true)
+      expect(obstructed(35.14, ground(35.14, 13), 13)).toBe(false)
+      for (const [i, radius] of [.5, .45, .76].entries()) {
+        const u = x - 5 - 3 * i
+        expect(obstructed(u + radius - .001, y, z)).toBe(true)
+        expect(obstructed(u + radius + .001, y, z)).toBe(false)
+        slide(u, y, z + radius + .04)
+      }
+      expect(registerRockInstance(new BoxGeometry(1.54, 1.5, 1.12),
+        new Matrix4().makeRotationY(Math.PI / 4).setPosition(hedge.x, y + .37, z), true)).toBe(true)
+      expect(obstructed(hedge.x, y, z)).toBe(true)
+      expect(obstructed(hedge.x, y + 1.12, z)).toBe(false)
+      expect(walkingSurface(hedge.x, z)).toBeCloseTo(y + 1.12)
+      slide(hedge.x + .61, y, z + .61, .025, -.17)
+      expect(registerRockInstance(new CylinderGeometry(.74, .74, 1.5, 64),
+        new Matrix4().setPosition(rock.x, y + .41, z))).toBe(true)
+      expect(obstructed(x, y + .97, z)).toBe(true)
+      expect(obstructed(x, y + .99, z)).toBe(false)
+      expect(walkingSurface(x, z)).toBeCloseTo(y + 1.16)
+      expect(walkingSurface(x, z + .8)).toBeLessThan(walkingSurface(x, z))
+      expect(safeFooting(x, walkingSurface(x, z), z)).toBe(true)
+      expect(safeFooting(x, walkingSurface(x, z + .65), z + .65)).toBe(false)
+      const edge = new PlayerPhysics({ x, y: walkingSurface(x, z + .65), z: z + .65 })
+      const before = { ...edge.lastSafePosition }
+      for (let i = 0; i < 90; i++) edge.step(STEP, idle())
+      expect(edge.settled).toBe(true)
+      edge.lastSafePosition = edge
+      expect(edge.lastSafePosition).toEqual(before)
+      expect(distance(edge.lastSafePosition, spawn)).toBe(0)
+      slide(x + .3, y, z + 1)
+      // With no new input, the sole velocity changes should be ordinary
+      // ground drag and removal of the component into the ellipse.
+      const skim = new PlayerPhysics(anchor(x + .4, z + .947))
+      skim.vx = 2
+      skim.vz = -7
+      const drag = Math.exp(-20 * STEP), vx = skim.vx * drag, vz = skim.vz * drag
+      const hit = slideAlongObstacle(skim.x, skim.z, skim.x + vx * STEP, skim.z + vz * STEP, y)!
+      expect(hit).toBeDefined()
+      skim.step(STEP, idle())
+      expect(skim.x).toBeCloseTo(hit.x, 6)
+      expect(skim.z).toBeCloseTo(hit.z, 6)
+      expect(skim.vx * hit.nx + skim.vz * hit.nz).toBeCloseTo(0, 6)
+      expect(skim.vx * hit.nz - skim.vz * hit.nx).toBeCloseTo(vx * hit.nz - vz * hit.nx, 6)
+      const p = new PlayerPhysics(anchor(x, z + 2))
+      for (let i = 0; i < 80; i++) p.step(STEP, { ...idle(), forward: 1, run: true })
+      expect(p.z - z).toBeCloseTo(1, 3)
+      expect(p.y).toBeCloseTo(y)
+      for (let i = 0; i < 160; i++) p.step(STEP, { ...idle(), pressed: !i, forward: i < 32 ? 1 : 0 })
+      expect(p.settled).toBe(true)
+      expect(p.y).toBeCloseTo(walkingSurface(p.x, p.z), 5)
+      expect(p.y).toBeGreaterThan(y + .95)
+      expect(obstructed(p.x, p.y, p.z)).toBe(false)
+    } finally { registerTrunks([]) }
+    expect(stoneSurface(x, z)).toBe(-Infinity)
+    for (const u of [x - 5, hedge.x, x]) expect(obstructed(u, y, z)).toBe(false)
   })
 })

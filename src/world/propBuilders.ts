@@ -1,10 +1,10 @@
 import * as THREE from 'three'
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
-import { batch, beam, group, part, pole, seeded, sheet } from './model'
+import { batch, beam, box, group, part, pole, seeded, sheet } from './model'
 import type { Parent, XYZ } from './model'
 import { model, joint } from '../render/models'
 import { daylight } from './daylightMoods'
-import { computeRiverSections, inMillFlume } from './ecologyField'
+import { computeRiverSections, inMillFlume, sampleEcology, type EcologySample } from './ecologyField'
 import { gouache, noiseGLSL, time } from '../render/pixelRenderer'
 import { seaBreeze } from './breeze'
 import { benches, breakwater, buildings, DECK, docks, lanterns, lookout, seaGate, seaArchPillars, waystones } from './islandLayout'
@@ -81,13 +81,179 @@ function piers(parent: Parent, scene: Parent) {
 // These are already painted GLB instances. Passing them through batch()
 // would replace the atlas material and collapse all their transforms.
 type BankPlant = 'LayeredCliffRock' | 'MossRock' | 'HydrangeaBush' | 'LushShrub'
+export function rockTint(color: THREE.Color, field: EcologySample) {
+  const coast = field.island === 'reef' || field.biome === 'coastal_dune'
+  const wet = field.moisture
+  return coast ? color.setRGB(1.11, .96, .93) : color.setRGB(.98 - .1 * wet, 1, 1.015 + .055 * wet)
+}
+
+// Index the transformed triangles, not samples of their heights. Each column
+// retains all layers and the exact silhouette, even for nearly vertical faces.
+const resolution = 16
+function stoneMesh(vertices: Float32Array, indices: ArrayLike<number>, origin: THREE.Vector3,
+  bounds: THREE.Box3): archipelago.StoneMesh {
+  const { min, max } = bounds
+  const sx = resolution / (max.x - min.x), sz = resolution / (max.z - min.z)
+  const col = (x: number) => archipelago.clamp(Math.floor((x - min.x) * sx), 0, resolution - 1)
+  const row = (z: number) => archipelago.clamp(Math.floor((z - min.z) * sz), 0, resolution - 1)
+  const cells = Array.from({ length: resolution ** 2 }, () => [] as number[])
+  for (let i = 0; i < indices.length; i += 3) {
+    const a = 3 * indices[i], b = 3 * indices[i + 1], c = 3 * indices[i + 2]
+    const left = col(Math.min(vertices[a], vertices[b], vertices[c]))
+    const right = col(Math.max(vertices[a], vertices[b], vertices[c]))
+    const back = row(Math.min(vertices[a + 2], vertices[b + 2], vertices[c + 2]))
+    const front = row(Math.max(vertices[a + 2], vertices[b + 2], vertices[c + 2]))
+    for (let j = back; j <= front; j++) for (let k = left; k <= right; k++) cells[j * resolution + k].push(i)
+  }
+  const offsets = new Uint32Array(cells.length + 1)
+  for (let i = 0; i < cells.length; i++) offsets[i + 1] = offsets[i] + cells[i].length
+  const faces = indices.length <= 65535 ? new Uint16Array(offsets[cells.length]) : new Uint32Array(offsets[cells.length])
+  cells.forEach((cell, i) => faces.set(cell, offsets[i]))
+
+  function column(x: number, z: number, level = -Infinity) {
+    x -= origin.x
+    z -= origin.z
+    if (x < min.x || x > max.x || z < min.z || z > max.z) return
+    const cell = row(z) * resolution + col(x)
+    let top = -Infinity, normalY = 0, winding = 0
+    for (let i = offsets[cell]; i < offsets[cell + 1]; i++) {
+      const f = faces[i], a = 3 * indices[f], b = 3 * indices[f + 1], c = 3 * indices[f + 2]
+      const ax = vertices[a], ay = vertices[a + 1], az = vertices[a + 2]
+      const u = vertices[b] - ax, v = vertices[b + 2] - az, r = vertices[c] - ax, t = vertices[c + 2] - az
+      const det = u * t - v * r
+      if (Math.abs(det) < 1e-12) continue
+      const s = ((x - ax) * t - (z - az) * r) / det, h = ((z - az) * u - (x - ax) * v) / det
+      if (s < -1e-8 || h < -1e-8 || s + h > 1.00000001) continue
+      const by = vertices[b + 1] - ay, cy = vertices[c + 1] - ay
+      const y = origin.y + ay + s * by + h * cy
+      if (y >= level) winding += Math.sign(det)
+      if (y <= top) continue
+      top = y
+      normalY = Math.abs(det) / Math.hypot(det, by * t - cy * v, u * cy - r * by)
+    }
+    if (top > -Infinity) return { top, normalY, inside: winding !== 0 }
+  }
+
+  // Clip each face against the two horizontal planes. The nearest point of
+  // its XZ projection lies on an original edge or on one of the two cuts.
+  function contact(x: number, z: number, low: number, high: number, radius: number) {
+    if (high < origin.y + min.y || low > origin.y + max.y ||
+      x < origin.x + min.x - radius || x > origin.x + max.x + radius ||
+      z < origin.z + min.z - radius || z > origin.z + max.z + radius) return
+    const hit = column(x, z, low)
+    if (hit?.inside || (hit && hit.top >= low && hit.top <= high)) return { nx: 0, nz: 0 }
+    x -= origin.x
+    z -= origin.z
+    low -= origin.y
+    high -= origin.y
+    const left = col(x - radius), right = col(x + radius), back = row(z - radius), front = row(z + radius)
+    let best = radius * radius, nx = 0, nz = 0
+    let count = 0, firstX = 0, firstZ = 0, lastX = 0, lastZ = 0
+    function point(px: number, pz: number) {
+      if (!count++) { firstX = px; firstZ = pz }
+      else {
+        const dx = px - lastX, dz = pz - lastZ
+        const t = archipelago.clamp(((x - lastX) * dx + (z - lastZ) * dz) / (dx * dx + dz * dz || 1), 0, 1)
+        const u = x - lastX - t * dx, v = z - lastZ - t * dz, d2 = u * u + v * v
+        if (d2 < best) { best = d2; nx = u; nz = v }
+      }
+      lastX = px
+      lastZ = pz
+    }
+    function edge(a: number, b: number) {
+      const ay = vertices[a + 1], by = vertices[b + 1]
+      if (Math.max(ay, by) < low || Math.min(ay, by) > high) return
+      const ax = vertices[a], az = vertices[a + 2], dx = vertices[b] - ax, dz = vertices[b + 2] - az
+      if (ay >= low && ay <= high) point(ax, az)
+      else {
+        const t = (archipelago.clamp(ay, low, high) - ay) / (by - ay)
+        point(ax + dx * t, az + dz * t)
+      }
+      if (by < low || by > high) {
+        const t = (archipelago.clamp(by, low, high) - ay) / (by - ay)
+        point(ax + dx * t, az + dz * t)
+      }
+    }
+    for (let j = back; j <= front; j++) for (let k = left; k <= right; k++) {
+      const cell = j * resolution + k
+      for (let i = offsets[cell]; i < offsets[cell + 1]; i++) {
+        const f = faces[i], a = 3 * indices[f], b = 3 * indices[f + 1], c = 3 * indices[f + 2]
+        if (Math.max(vertices[a + 1], vertices[b + 1], vertices[c + 1]) < low ||
+          Math.min(vertices[a + 1], vertices[b + 1], vertices[c + 1]) > high) continue
+        count = 0
+        edge(a, b)
+        edge(b, c)
+        edge(c, a)
+        if (count) point(firstX, firstZ)
+      }
+    }
+    if (best < radius * radius) {
+      const d = Math.sqrt(best) || 1
+      return { nx: nx / d, nz: nz / d }
+    }
+  }
+  return { column, contact, low: origin.y + min.y, high: origin.y + max.y }
+}
+
+export function registerRockInstance(geometry: THREE.BufferGeometry, world: THREE.Matrix4, tea = false) {
+  const m = world.elements, yaw = Math.atan2(-m[2], m[0]), c = Math.cos(yaw), s = Math.sin(yaw)
+  const p = geometry.getAttribute('position'), tip = new THREE.Vector3()
+  const origin = new THREE.Vector3().setFromMatrixPosition(world), bounds = new THREE.Box3()
+  const vertices = new Float32Array(3 * p.count)
+  let left = Infinity, right = -Infinity, front = -Infinity, back = Infinity
+  for (let i = 0; i < p.count; i++) {
+    tip.fromBufferAttribute(p, i).applyMatrix4(world).sub(origin)
+    tip.set(Math.fround(tip.x), Math.fround(tip.y), Math.fround(tip.z))
+    tip.toArray(vertices, 3 * i)
+    bounds.expandByPoint(tip)
+    const u = tip.x * c - tip.z * s, v = tip.x * s + tip.z * c
+    left = Math.min(left, u)
+    right = Math.max(right, u)
+    back = Math.min(back, v)
+    front = Math.max(front, v)
+  }
+  const u = (left + right) / 2, v = (back + front) / 2
+  const center = { x: origin.x + u * c + v * s, z: origin.z + v * c - u * s }
+  const indices = geometry.index?.array ?? Uint32Array.from({ length: p.count }, (_, i) => i)
+  return archipelago.registerRock(center, (right - left) / 2, (front - back) / 2, yaw,
+    stoneMesh(vertices, indices, origin, bounds), tea)
+}
+
 export function plantInstances(parent: Parent, name: BankPlant, matrices: THREE.Matrix4[], shadow = true) {
   if (!matrices.length) return
   const asset = model('flora', name) as THREE.Mesh
-  const mesh = new THREE.InstancedMesh(asset.geometry, asset.material, matrices.length)
+  const rock = name === 'MossRock' || name === 'LayeredCliffRock'
+  parent.updateWorldMatrix(true, false)
+  const world = new THREE.Matrix4(), fields: EcologySample[] = []
+  const accepted = matrices.filter(matrix => {
+    // InstancedMesh stores the local transform as Float32, including translation.
+    world.fromArray(matrix.elements.map(Math.fround)).premultiply(parent.matrixWorld)
+    const x = world.elements[12], z = world.elements[14]
+    if (!archipelago.clearForScatter(x, z)) return false
+    if (rock) {
+      if (!registerRockInstance(asset.geometry, world)) return false
+      fields.push(sampleEcology(x, z))
+    }
+    return true
+  })
+  if (!accepted.length) return
+  const geometry = new THREE.BufferGeometry()
+  geometry.setIndex(asset.geometry.index)
+  for (const [key, attribute] of Object.entries(asset.geometry.attributes)) geometry.setAttribute(key, attribute)
+  const mesh = new THREE.InstancedMesh(geometry, asset.material, accepted.length)
   mesh.name = name
   if (shadow) mesh.layers.enable(1)
-  matrices.forEach((matrix, i) => mesh.setMatrixAt(i, matrix))
+  accepted.forEach((matrix, i) => mesh.setMatrixAt(i, matrix))
+  if (rock) {
+    const ground = new THREE.InstancedBufferAttribute(new Float32Array(accepted.length * 3), 3)
+    const tint = new THREE.Color()
+    geometry.setAttribute('instanceGround', ground)
+    fields.forEach((field, i) => {
+      ground.setXYZ(i, ...field.groundPigment)
+      mesh.setColorAt(i, rockTint(tint, field))
+    })
+    mesh.instanceColor!.needsUpdate = true
+  }
   mesh.computeBoundingSphere()
   parent.add(mesh)
 }
@@ -116,6 +282,9 @@ function scenery(parent: Parent, scene: Parent) {
   // The lowest sand groove is 12 mm below the origin.
   landmark(scene, 'KaresansuiGarden', buildings.shrine).position.y += .018
   landmark(scene, 'CliffLookout', lookout)
+  // Short thresholds bridge the excavated strip at the two open approaches.
+  box(parent, timber, lookout.x - 1.1, lookout.y - .103, lookout.z + 2.84, 6.35, .2, .68)
+  box(parent, timber, lookout.x - 4.84, lookout.y - .103, lookout.z + .86, .68, .2, 3.17)
   torii(scene, buildings.gate.x, buildings.gate.y, buildings.gate.z, .85, true)
   torii(scene, seaGate.x, -.22, seaGate.z, 1.38)
   for (const sign of [-1, 1]) {
@@ -785,7 +954,8 @@ function trailFurniture(parent: Parent, scene: Parent) {
           for (let j = 0; j < 3; j++) pole(masonry, 0xcf9f61, east, base + .54 + j * .042, south, .09, .036)
         } else if ((i + side) % 3 === 0) {
           const matrix = new THREE.Matrix4().makeRotationY(yaw + random())
-          matrix.scale(new THREE.Vector3(.24, .13 + random() * .13, .29)).setPosition(east, base - .04, south)
+          const px = east + dx * side * .4, pz = south + dz * side * .4
+          matrix.scale(new THREE.Vector3(.24, .13 + random() * .13, .29)).setPosition(px, terrainHeight(px, pz) - .04, pz)
           stones.push(matrix)
         }
       }
@@ -812,6 +982,7 @@ function trailFurniture(parent: Parent, scene: Parent) {
 }
 
 export function buildProps(parent: Parent, scene: Parent, details: Parent = parent) {
+  archipelago.registerTrunks([])
   piers(parent, scene)
   scenery(details, scene)
   trailFurniture(parent, scene)

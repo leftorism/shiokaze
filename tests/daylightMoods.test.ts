@@ -191,6 +191,15 @@ describe('DaylightController', () => {
     expect((.18 * luminance(night.coolShadowTint) + floor) * .935).toBeGreaterThan(.09)
   })
 
+  it('keeps the summer blue cloud shadow and four distinct luminance steps in every mood', () => {
+    for (const mood of MOODS) {
+      const { cloudShadow, cloudDiffuse, cloudBody, cloudHighlight } = new DaylightController(mood).state
+      if (mood === 'day') expect(cloudShadow.toArray()).toEqual([.49, .71, .91])
+      const steps = [cloudShadow, cloudDiffuse, cloudBody, cloudHighlight].map(luminance)
+      for (let i = 1; i < steps.length; i++) expect(steps[i], mood).toBeGreaterThan(steps[i - 1])
+    }
+  })
+
   it('advects two crossed cirrus washes on a bounded sky dome', () => {
     expect(daylightSkyGLSL).not.toContain('ray.xz/max(.03,high)')
     expect(daylightSkyGLSL).toContain('seconds * 0.008')

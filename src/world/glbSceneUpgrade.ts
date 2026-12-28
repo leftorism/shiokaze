@@ -9,6 +9,7 @@ import * as islandLayout from './islandLayout'
 import { distance, islandIds, islands, shore, steps, teaField, terrainHeight, validateGrounding, sunflowerMeadow, waterwheel, seaArch, terraces, road } from './islandTerrain'
 import type { Island, Point, Position } from './islandTerrain'
 import { seeded } from './model'
+import { registerRockInstance, rockTint } from './propBuilders'
 
 export const glbLibraries = ['architecture', 'flora', 'props', 'wildlife'] as const
 export type GLBLibrary = typeof glbLibraries[number]
@@ -264,7 +265,8 @@ function foliageDetail(flora: THREE.InstancedMesh[]) {
     if (!cache.has(mesh.name)) {
       // The revised short tuft carries detailed curved blades. Keep them
       // at arm's length and reduce to about 32 faces in the middle distance.
-      const step = tree ? .66 : mesh.name === 'LayeredCliffRock' ? .36 :
+      const shrub = mesh.name === 'LushShrub' || mesh.name === 'HydrangeaBush' || mesh.name === 'TeaHedge'
+      const step = tree ? .66 : mesh.name === 'LayeredCliffRock' ? .52 : mesh.name === 'MossRock' ? .31 : shrub ? .26 :
         mesh.name === 'GrassTuftSoft' ? .09 : grass ? .075 : sunflower ? .115 : .2
       const far = distantFlora(full, step)
       const horizon = tree ? mesh.userData.reflectGeometry : sunflower ? distantFlora(full, .24) : far
@@ -273,7 +275,7 @@ function foliageDetail(flora: THREE.InstancedMesh[]) {
     const lod = cache.get(mesh.name)!
     const ground = full.getAttribute('instanceGround') as THREE.InstancedBufferAttribute | undefined
     const far = ground ? foliageView(lod.far, ground) : lod.far
-    const horizon = grass ? far : lod.horizon
+    const horizon = ground || grass ? far : lod.horizon
     const limit = tree ? 108 : sunflower ? 18 : mesh.name === 'GrassTuftSoft' ? 14 : grass ? 32 : 42
     const range = tree || mesh.name === 'LayeredCliffRock' ? Infinity : grass ? 62 : sunflower ? 165 : 175
     return { mesh, full, tree, sunflower, far, horizon, bounds: mesh.boundingSphere!, limit, range }
@@ -442,6 +444,7 @@ function plantMeadows(scene: THREE.Object3D, plant: Plant, trees: (Point & { isl
     else if (field.elevation >= 122) name = roll < .69 ? 'SusukiPlume' : 'GrassTuftSoft'
     else name = roll < .72 ? 'GrassTuftSoft' : roll < .92 ? 'CloverPatch' : 'MeadowGrass'
     const yaw = name === 'DuneGrass' || name === 'SusukiPlume' ? -.49 + (random() - .5) * 1.16 : random() * turn
+    if (!archipelago.clearOfProps(x, z)) return false
     if (!plant(name, x, z, size, id, yaw, field)) return false
     if (name === 'FallenLeaves' && id === 'autumn') autumnLeaves++
     else if (carpet.has(name)) count++
@@ -604,6 +607,22 @@ function plantMeadows(scene: THREE.Object3D, plant: Plant, trees: (Point & { isl
     if (road(x, z).distance < 1.35 || clearForExpansion({ x, z })) continue
     sprig(x, z, .72 + .55 * random(), 'FallenLeaves')
   }
+  // Keep the paired sign stones and single chime accents on the verges.
+  // Search outwards independently so a rejected site never reshuffles the grove.
+  const verge = seeded(674)
+  for (const site of [...signs, ...archipelago.winds]) {
+    for (const side of ('views' in site ? [-1, 1] : [1])) {
+      for (let i = 0; i < 64; i++) {
+        const a = (verge() - .5) * Math.PI, r = 2.72 + i * .055
+        const x = site.x + side * r * Math.cos(a), z = site.z + r * Math.sin(a)
+        if (clearings.some(b => Math.abs(x - b.x) <= b.half && z >= b.z - b.back && z <= b.z + b.front) ||
+          docks.some(d => archipelago.onPier(d, x, z, .55)) || archipelago.bridgeDeck(x, z) !== undefined ||
+          !archipelago.clearForScatter(x, z) || archipelago.obstructed(x, terrainHeight(x, z), z)) continue
+        const id = archipelago.islandAt(x, z)
+        if (id && plant('MossRock', x, z, .18 + .14 * verge(), id, verge() * turn)) break
+      }
+    }
+  }
 }
 
 function sunflowerField(plant: Plant) {
@@ -653,6 +672,39 @@ function sunflowerField(plant: Plant) {
   }
 }
 
+// Slice each connected bark component separately so the eight canes and
+// the pine's low forks do not turn into one oversized cylinder. Include
+// intersections with the slice planes, even for long, unsplit trunk faces.
+function trunkSections(g: THREE.BufferGeometry) {
+  const p = g.attributes.position, uv = g.attributes.uv, index = g.index!
+  const parts = connectedParts(g)
+  const owner = new Int32Array(p.count)
+  parts.forEach((part, i) => part.vertices.forEach(v => owner[v] = i))
+  const sections = new Map<number, THREE.Vector3[]>()
+  const a = new THREE.Vector3(), b = new THREE.Vector3()
+  for (let i = 0; i < index.count; i++) {
+    const u = index.getX(i), v = index.getX(i % 3 === 2 ? i - 2 : i + 1)
+    if (Math.floor(uv.getX(u) / 32) !== 4) continue // bark atlas
+    a.fromBufferAttribute(p, u)
+    b.fromBufferAttribute(p, v)
+    const low = Math.max(.08, Math.min(a.y, b.y)), high = Math.min(3.8, Math.max(a.y, b.y))
+    if (high < low) continue
+    for (let slice = Math.floor(low / .4); slice <= Math.floor(high / .4); slice++) {
+      const key = owner[u] * 16 + slice
+      if (!sections.has(key)) sections.set(key, [])
+      const points = sections.get(key)!
+      if (a.y === b.y) points.push(a.clone(), b.clone())
+      else for (const y of [Math.max(low, slice * .4), Math.min(high, (slice + 1) * .4)])
+        points.push(a.clone().lerp(b, (y - a.y) / (b.y - a.y)))
+    }
+  }
+  return [...sections.values()].map(points => {
+    const box = new THREE.Box3().setFromPoints(points), center = box.getCenter(new THREE.Vector3())
+    const radius = Math.max(...points.map(p => distance(p, center)))
+    return { center, radius, low: box.min.y, high: box.max.y }
+  })
+}
+
 export function placeGLBInstancedFlora(scene: THREE.Object3D, floraRoot: Kit<'flora'>) {
   const spawn = library('flora', floraRoot)
   const prototypes = new Map(floraNames.map(name => [name, meshOf(spawn(name), name)]))
@@ -671,7 +723,10 @@ export function placeGLBInstancedFlora(scene: THREE.Object3D, floraRoot: Kit<'fl
     const radius = Math.max(...points.map(v => Math.hypot(v.x, v.z)))
     return [name, { points, radius }] as const
   }))
-  const trees: (Position & { scale: number })[] = []
+  const trunks = new Map<Flora, ReturnType<typeof trunkSections>>()
+  const trees: archipelago.Trunk[] = []
+  const world = new THREE.Matrix4()
+  scene.updateWorldMatrix(true, false)
   const edges: (Point & { island: Island })[] = []
   const tip = new THREE.Vector3()
   function crowded(x: number, z: number) {
@@ -688,6 +743,9 @@ export function placeGLBInstancedFlora(scene: THREE.Object3D, floraRoot: Kit<'fl
     x = Math.fround(x)
     z = Math.fround(z)
     const tree = tall.has(name), rock = stone(name)
+    if ((rock || name === 'HydrangeaBush' || name === 'LushShrub') && !archipelago.clearForScatter(x, z)) return false
+    // Keep tall grass below the close-up sight lines around the seated camper.
+    if (carpet.has(name) && distance({ x, z }, archipelago.travelers.团子) < 2.2) return false
     const roots = tips.get(name)!
     const radius = tree ? Math.max(1.28, roots.radius * size * 1.15) : Math.max(.22, roots.radius * size)
     // Use the entire permitted ring relief. The transformed GLB root tips
@@ -726,11 +784,22 @@ export function placeGLBInstancedFlora(scene: THREE.Object3D, floraRoot: Kit<'fl
       tip.copy(p).applyMatrix4(transform.matrix)
       if (tip.y >= terrainHeight(tip.x, tip.z) - .008) return false
     }
+    if (rock || tree || name === 'TeaHedge')
+      world.fromArray(transform.matrix.elements.map(Math.fround)).premultiply(scene.matrixWorld)
+    if (rock || name === 'TeaHedge') {
+      if (!registerRockInstance(prototypes.get(name)!.geometry, world, !rock)) return false
+      if (rock) field ??= sampleEcology(x, z)
+    }
     if (tree) {
       const key = Math.floor(x / 4) * 512 + Math.floor(z / 4)
       if (!grove.has(key)) grove.set(key, [])
       grove.get(key)!.push({ x, z })
-      trees.push({ x, z, y: site.baseY, scale: size })
+      if (!trunks.has(name)) trunks.set(name, trunkSections(prototypes.get(name)!.geometry))
+      const sections = trunks.get(name)!.map(({ center, radius, low, high }) => {
+        tip.copy(center).applyMatrix4(world)
+        return { x: tip.x, z: tip.z, radius: radius * size, low: site.baseY + low * size, high: site.baseY + high * size }
+      })
+      trees.push({ x, z, y: site.baseY, scale: size, name, sections })
       edges.push({ island, x, z })
     }
     const tile = name === 'Sunflower' ? 12 : carpet.has(name) ? 24 : tree ? 128 : 64
@@ -738,7 +807,7 @@ export function placeGLBInstancedFlora(scene: THREE.Object3D, floraRoot: Kit<'fl
     if (!batches.has(key)) batches.set(key, { name, island, transforms: [], fields: [] })
     const batch = batches.get(key)!
     batch.transforms.push(transform.matrix.clone())
-    if (!rock && field) batch.fields.push(field)
+    if (field) batch.fields.push(field)
     return true
   }
   function clearForTrees(x: number, z: number, id: Island) {
@@ -846,7 +915,8 @@ export function placeGLBInstancedFlora(scene: THREE.Object3D, floraRoot: Kit<'fl
   }
   for (let row = 0; row < teaField.rows; row++) for (let column = -6; column <= 6; column++) {
     if (!column) continue
-    const x = teaField.center + column * 1.52, z = teaField.north + row * teaField.spacing
+    // Centre the missing column on the actual climbing line through all six terraces.
+    const x = archipelago.cliffLedges[0].x + column * 1.52, z = teaField.north + row * teaField.spacing
     if (road(x, z).distance > 2) plant('TeaHedge', x, z, .96 + random() * .08, 'main', random() * .06 - .03)
   }
   for (let i = 0; i < steps.length; i += 3) for (const side of [-1, 1]) {
@@ -889,7 +959,7 @@ export function placeGLBInstancedFlora(scene: THREE.Object3D, floraRoot: Kit<'fl
   for (const { name, island, transforms, fields } of batches.values()) {
     const material = foliageMaterial(name)
     const source = name === 'FallenLeaves' ? litter : prototypes.get(name)!.geometry
-    const ground = blades.has(name) ? new THREE.InstancedBufferAttribute(new Float32Array(transforms.length * 3), 3) : undefined
+    const ground = blades.has(name) || stone(name) ? new THREE.InstancedBufferAttribute(new Float32Array(transforms.length * 3), 3) : undefined
     const mesh = new THREE.InstancedMesh(ground ? foliageView(source, ground) : source, material, transforms.length)
     mesh.name = name
     mesh.userData.island = island
@@ -902,7 +972,8 @@ export function placeGLBInstancedFlora(scene: THREE.Object3D, floraRoot: Kit<'fl
       mesh.setMatrixAt(index, matrix)
       const field = fields[index]
       if (!field) return
-      tint.fromArray(field.foliageTint)
+      if (stone(name)) rockTint(tint, field)
+      else tint.fromArray(field.foliageTint)
       if (name === 'FallenLeaves') {
         if (island === 'spring') tint.setRGB(1.06, .80 + .12 * tintRandom(), .86 + .09 * tintRandom())
         else if (ginkgoGrove(matrix.elements[12], matrix.elements[14])) tint.setRGB(1.08, .82 + .12 * tintRandom(), .22)
@@ -1036,7 +1107,8 @@ export function createGLBPropsFactory(propsRoot: Kit<'props'>) {
       const ground = validateGrounding(site.x, site.z, radius, .22)
       return ground.ok && Math.abs(ground.baseY - site.y) < .01
     }
-    const boards = signs.filter(site => grounded(site)).map(site => place(scene, spawn('Signboard'), site, signYaw(site)))
+    const boards = [...signs, ...Object.values(archipelago.trialSigns)].filter(site => grounded(site))
+      .map(site => place(scene, spawn('Signboard'), site, signYaw(site)))
     const sketches = easels.filter(site => grounded(site)).map(site => place(scene, spawn('SketchEasel'), site))
     const bells = docks.map(dock => place(scene, spawn('DockBell'), dock.bell, dock.direction < 0 ? Math.PI : 0))
     const stands = winds.filter(site => grounded(site, 1.38))
@@ -1153,7 +1225,7 @@ function perch(scene: THREE.Object3D, species: Flora, target: Point) {
 export function placeGLBWildlifeAndHarbor(scene: THREE.Object3D, wildlifeRoot: Kit<'wildlife'>) {
   const spawn = library('wildlife', wildlifeRoot)
   const { buildings, signs, fishingBerths } = islandLayout
-  const { post, tea, bath, fishery } = buildings
+  const { post, tea, bath } = buildings
   const bay = { x: 15, z: islandLayout.docks[0].end }
   const gulls = Array.from({ length: 18 }, (_, index) => {
     const root = spawn('Seagull')
@@ -1185,7 +1257,7 @@ export function placeGLBWildlifeAndHarbor(scene: THREE.Object3D, wildlifeRoot: K
     return root
   })
   const boats = fishingBerths.map(site => place(scene, spawn('FishingSkiff'), site, site.yaw))
-  const rack = place(scene, spawn('HarborDryRack'), islandLayout.anchor(fishery.x + 2, fishery.z + 4.5), -.16)
+  const rack = place(scene, spawn('HarborDryRack'), archipelago.fisheryRack, archipelago.fisheryRack.yaw)
   for (const animal of [...cats, ...birds]) animal.root.userData.noReflect = true
   for (const root of [capybara, rack, ...koi]) root.userData.noReflect = true
 

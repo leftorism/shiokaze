@@ -128,7 +128,8 @@ export const islandPaths = [
     [324, 178, 13], [306, 191, 16], [293, 182, 20], [306, 163, 25], [290, 149, 30],
     [277, 162, 34], [253, 162, 34], [234, 148, 41], [230, 131, 46], [212, 151, 52],
     [219, 176, 58], [240, 201, 64], [260, 215, 70], [277, 202, 76], [269, 191, 80],
-    [259, 186, 80]]),
+    // Enter between the two garden stones, along the belfry's open centre.
+    [259, 190, 80], [259, 186, 80]]),
 ]
 export const roads = { main: trail, spring: islandPaths[0], autumn: islandPaths[1] }
 // Mark the same road vertices used to place the stone treads. Keep both
@@ -261,8 +262,9 @@ const rockShelves: Pad[] = [
   [32, -152, 166, 3, 3], [32, -162, 174, 3, 4],
   ...cliffLedges.map(p => flatPad(p, 2)),
 ]
+const fork = { x: 152, z: -148.5, y: 55 }
 const pads: Pad[] = [
-  ...Object.values(terraces),
+  ...Object.values(terraces), [153, -152, 55, 1.8, 1.8], // level apron for the western chime
   ...waysideSpouts.map(p => flatPad(p, 1.6)), ...hikerCamps.map(p => flatPad(p, 2.2)),
   ...toriiAvenue.map(p => flatPad(p, 1.1)), ...rockShelves,
 ]
@@ -527,6 +529,9 @@ function sample(id: Island, x: number, z: number) {
     const r = Math.hypot(x - onsenSource.x, z - onsenSource.z)
     h = mix(onsenSource.y, h, smooth(.9, 1.8, r))
   }
+  // The two sign feet straddle six mesh vertices. Level only those vertices
+  // so the forest's neighbouring slope and seeded clearings stay unchanged.
+  if (Math.abs(x - fork.x) <= 1 && Math.abs(z - fork.z) <= .5) h = fork.y
   h = cutStream(id, x, z, h)
   return mix(sand, clamp(h, .08, islands[id].peak), smooth(1.5, 3.5, depth))
 }
@@ -545,7 +550,7 @@ const grids = islandIds.map(id => {
   }
   return { island, half, size, stride, get }
 })
-export function terrainHeight(x: number, z: number) {
+function uncutTerrain(x: number, z: number) {
   for (const { island, half, size, stride, get } of grids) {
     const u = (x - island.x) / stride + half, v = (z - island.z) / stride + half
     if (u < 0 || v < 0 || u >= size - 1 || v >= size - 1) continue
@@ -565,6 +570,15 @@ export function terrainHeight(x: number, z: number) {
   }
   return -14
 }
+function deckMargin(x: number, z: number) {
+  return Math.max(Math.abs(x - lookout.x) - lookout.width / 2, Math.abs(z - lookout.z) - lookout.depth / 2)
+}
+export function terrainHeight(x: number, z: number) {
+  const margin = deckMargin(x, z)
+  // Only excavate inside the planks. The outer ring of 1 m mesh vertices
+  // is half a metre beyond the deck, under the two 68 cm thresholds.
+  return margin < 0 ? mix(lookout.y - .36, lookout.y, smooth(-.5, 0, margin)) : uncutTerrain(x, z)
+}
 export function terrainSlope(x: number, z: number) {
   return Math.hypot(terrainHeight(x + .4, z) - terrainHeight(x - .4, z),
     terrainHeight(x, z + .4) - terrainHeight(x, z - .4)) / .8
@@ -573,10 +587,12 @@ export function terrainNormalY(x: number, z: number) { return 1 / Math.hypot(1, 
 
 const rim = Array.from({ length: 8 }, (_, i) => [Math.cos(i * Math.PI / 4), Math.sin(i * Math.PI / 4)])
 export function validateGrounding(x: number, z: number, radius: number, maxDrop: number) {
-  const baseY = terrainHeight(x, z)
+  // A prop on the planks is supported by the deck, not the excavated soil.
+  const support = deckMargin(x, z) <= 0 ? ground : terrainHeight
+  const baseY = support(x, z)
   let minY = baseY, maxY = baseY
   for (const [dx, dz] of rim) {
-    const y = terrainHeight(x + radius * dx, z + radius * dz)
+    const y = support(x + radius * dx, z + radius * dz)
     minY = Math.min(minY, y)
     maxY = Math.max(maxY, y)
   }
@@ -618,7 +634,10 @@ export function waterSurfaceAt(x: number, z: number): number | undefined {
 }
 export function ground(x: number, z: number) {
   if (docks.some(dock => onPier(dock, x, z))) return DECK
-  if (Math.abs(x - lookout.x) <= lookout.width / 2 && Math.abs(z - lookout.z) <= lookout.depth / 2) return lookout.y
+  const margin = deckMargin(x, z)
+  if (margin <= 0) return lookout.y
+  // The two entry thresholds span the cut and meet the original trail grade.
+  if (margin < .65) return mix(lookout.y, uncutTerrain(x, z), smooth(0, .65, margin))
   return bridgeDeck(x, z) ?? terrainHeight(x, z)
 }
 export const anchor = (x: number, z: number): Position => ({ x, z, y: ground(x, z) })
@@ -659,7 +678,9 @@ export const travelers = {
   五郎: anchor(buildings.lighthouse.x - 5, buildings.lighthouse.z - 5),
   团子: anchor(buildings.cave.x - 2, buildings.cave.z - 2.5),
 }
-export const braveMomo = anchor(lookout.x + lookout.width / 2 - .4, lookout.z + 1)
+export const braveMomo = anchor(lookout.x + 2.55, lookout.z + 1.05)
+export const railEasel = anchor(lookout.x + 3.26, lookout.z - 1.24)
+export const originalEasel = anchor(159.5, -158)
 export const residentSites = { ...neighbors, ...travelers }
 
 export const blockers = [
@@ -724,61 +745,244 @@ export function walkingSurface(x: number, z: number) {
     }
   }
   if (distance({ x, z }, breakwater) < .91) return breakwater.y + 3.24
-  return ground(x, z)
+  return Math.max(ground(x, z), stoneSurface(x, z))
 }
 
-// Insert into every overlapping 8 m cell once. Movement reads only its destination bucket.
-type Obstacle = { x: number; z: number; low: number; high: number; w: number; d: number }
+interface Contact { nx: number; nz: number }
+export interface StoneMesh {
+  low: number; high: number
+  column(x: number, z: number, level?: number): { top: number; normalY: number; inside: boolean } | undefined
+  contact(x: number, z: number, low: number, high: number, radius: number): Contact | undefined
+}
+// Half-extents include the hiker. Rocks use these only for broad phase.
+interface Obstacle extends Point {
+  low: number; high: number; w: number; d: number; c: number; s: number; round: boolean
+  stone?: StoneMesh; span?: number; house?: House
+}
 type Grid = Map<number, Obstacle[]>
-const fixtures: Grid = new Map(), trunks: Grid = new Map()
-function insert(grid: Grid, site: Point, low: number, high: number, w: number, d = 0) {
-  const { x, z } = site, item = { x, z, low, high, w, d }
-  for (let i = cell(x - w); i <= cell(x + w); i++) {
-    for (let j = cell(z - (d || w)); j <= cell(z + (d || w)); j++) {
-      const key = i * 256 + j
+const fixtures: Grid = new Map(), story: Grid = new Map(), trunks: Grid = new Map(), scenery: Grid = new Map()
+function volume(site: Point, low: number, high: number, w: number, d = 0, yaw = 0): Obstacle {
+  return { x: site.x, z: site.z, low, high, w, d: d || w, c: Math.cos(yaw), s: Math.sin(yaw), round: !d }
+}
+function relative(b: Obstacle, x: number, z: number) {
+  const dx = x - b.x, dz = z - b.z
+  const u = (dx * b.c - dz * b.s) / b.w, v = (dx * b.s + dz * b.c) / b.d
+  return b.round ? u * u + v * v : Math.max(Math.abs(u), Math.abs(v))
+}
+// Test the entire segment, including bends between sampled trail points.
+function intersects(b: Obstacle, a: Point, dx: number, dz: number) {
+  const x = a.x - b.x, z = a.z - b.z
+  const u = (x * b.c - z * b.s) / b.w, v = (x * b.s + z * b.c) / b.d
+  const du = (dx * b.c - dz * b.s) / b.w, dv = (dx * b.s + dz * b.c) / b.d
+  if (b.round) {
+    const t = clamp(-(u * du + v * dv) / (du * du + dv * dv), 0, 1)
+    return (u + t * du) ** 2 + (v + t * dv) ** 2 <= 1
+  }
+  // Separating axes of a segment and a unit box.
+  return Math.abs(u + du / 2) <= 1 + Math.abs(du / 2) && Math.abs(v + dv / 2) <= 1 + Math.abs(dv / 2) &&
+    Math.abs(u * dv - v * du) <= Math.abs(du) + Math.abs(dv)
+}
+function clearOfRoutes(b: Obstacle) {
+  if (protectedSites.some(p => relative(b, p.x, p.z) <= 1) || relative(b, spawn.x, spawn.z) <= 1) return false
+  for (const { start, dx, dz } of climbs) if (intersects(b, start, dx, dz)) return false
+  const nearby = buckets.get(roadCellKey(cell(b.x), cell(b.z)))
+  return !nearby?.some(seg => intersects(b, seg, seg.dx, seg.dz))
+}
+function insert(grid: Grid, item: Obstacle) {
+  const { x, z, w, d, c, s } = item
+  const east = Math.abs(c) * w + Math.abs(s) * d, south = Math.abs(s) * w + Math.abs(c) * d
+  for (let i = cell(x - east); i <= cell(x + east); i++) {
+    for (let j = cell(z - south); j <= cell(z + south); j++) {
+      const key = roadCellKey(i, j)
       if (!grid.has(key)) grid.set(key, [])
       grid.get(key)!.push(item)
     }
   }
 }
-export function registerTrunks(trees: (Position & { scale: number })[]) {
+export interface Trunk extends Position {
+  scale: number; name?: string
+  sections?: readonly (Point & { low: number; high: number; radius: number })[]
+}
+export function registerTrunks(trees: readonly Trunk[]) {
   trunks.clear()
-  for (const tree of trees) insert(trunks, tree, tree.y - .25, tree.y + 3.8 * tree.scale, .30 * tree.scale)
+  // An empty registration tears down the entire generated world. A non-empty
+  // one must retain the creek and shore instances built before the forest.
+  if (!trees.length) {
+    scenery.clear()
+    roofSamples.clear()
+    syncStoryFixtures(false, true)
+  }
+  for (const tree of trees) {
+    if (tree.sections) {
+      for (const section of tree.sections) {
+        const r = Math.min(section.radius + .34, road(section.x, section.z).distance - .15)
+        if (r <= 0) continue
+        const b = volume(section, section.low - 1.55, section.high - .08, r)
+        if (clearOfRoutes(b)) insert(trunks, b)
+      }
+      continue
+    }
+    const size = tree.name === 'BambooClump' ? .76 : tree.name === 'SugiCedar' || tree.name === 'CoastalPine' ? .45 : .5
+    const r = Math.min(size * tree.scale, road(tree.x, tree.z).distance - .15)
+    if (r <= 0) continue
+    const b = volume(tree, tree.y - .25, tree.y + 3.8 * tree.scale, r)
+    if (clearOfRoutes(b)) insert(trunks, b)
+  }
+}
+export function clearForScatter(x: number, z: number) {
+  if (road(x, z).distance < 1.55 || deckMargin(x, z) < .7) return false
+  const p = { x, z }
+  return clearOfProps(x, z) && !protectedSites.some(site => distance(site, p) < 2.2) &&
+    !climbs.some(({ start, end }) => distance(start, p) < 2.2 || distance(end, p) < 2.2)
+}
+export function registerRock(site: Point, rx: number, rz: number, yaw: number, stone: StoneMesh, tea = false) {
+  const b = volume(site, stone.low - 1.55, stone.high - .08, rx + .26, rz + .26, yaw)
+  b.round = !tea
+  if (!clearOfRoutes(b) || deckMargin(b.x, b.z) <= Math.max(b.w, b.d)) return false
+  // The beach path from the ball court reaches the port west of the inn.
+  // It isn't part of the summit trail, but is a playable homecoming approach.
+  if (intersects(b, { x: buildings.court.x + 6, z: board.z }, 17, 0)) return false
+  // Include the hull radius across cell boundaries. Neither this box nor
+  // the route clearance ellipse supplies support or a collision normal.
+  b.round = false
+  b.w = rx + 1.2
+  b.d = rz + 1.2
+  b.stone = stone
+  insert(scenery, b)
+  return true
+}
+function stoneColumn(x: number, z: number) {
+  let top = -Infinity, normalY = 0
+  const items = scenery.get(roadCellKey(cell(x), cell(z)))
+  if (items) for (const b of items) {
+    const hit = b.stone!.column(x, z)
+    if (hit && hit.top > top) { top = hit.top; normalY = hit.normalY }
+  }
+  return { top, normalY }
+}
+export function stoneSurface(x: number, z: number) {
+  const hit = stoneColumn(x, z)
+  return hit.normalY >= .58 ? hit.top : -Infinity
+}
+export function safeFooting(x: number, y: number, z: number) {
+  if (y <= 0 || (waterSurfaceAt(x, z) ?? -Infinity) - y >= .35 || obstructed(x, y, z)) return false
+  const hit = stoneColumn(x, z), rock = hit.top === y
+  if (rock ? hit.normalY < .8 : y === terrainHeight(x, z) && terrainNormalY(x, z) < .72) return false
+  // Reject tips, unsupported lips and narrow gaps, even on flat triangles.
+  for (const [u, v] of rim) {
+    const px = x + .34 * u, pz = z + .34 * v
+    const floor = walkingSurface(px, pz)
+    if (Math.abs(floor - y) > (rock ? .21 : .34)) return false
+  }
+  return true
+}
+function rockContact(stone: StoneMesh, x: number, y: number, z: number) {
+  const hit = stone.column(x, z)
+  // Across a 26 cm sole, the steepest legal tread rises at most 37 cm.
+  // A higher step on the same mesh still catches the body above the ankles.
+  const low = hit && hit.normalY >= .58 && hit.top <= y + .18 ? Math.max(y + .08, hit.top + .37) : y + .08
+  return stone.contact(x, z, low, y + 1.55, .26)
 }
 function hits(items: Obstacle[] | undefined, x: number, y: number, z: number, from?: Point) {
-  if (!items) return false
+  if (!items) return
   for (const b of items) {
     if (y < b.low || y > b.high) continue
-    const dx = x - b.x, dz = z - b.z
-    if (b.d ? Math.abs(dx) > b.w || Math.abs(dz) > b.d : dx * dx + dz * dz > b.w * b.w) continue
-    // Allow escape after landing inside the footprint or standing up.
-    if (from) {
-      const u = from.x - b.x, v = from.z - b.z
-      if (b.d ? Math.max(Math.abs(dx) / b.w, Math.abs(dz) / b.d) > Math.max(Math.abs(u) / b.w, Math.abs(v) / b.d)
-        : dx * dx + dz * dz > u * u + v * v) continue
+    const q = relative(b, x, z)
+    if (q > 1) continue
+    if (b.stone) {
+      if (rockContact(b.stone, x, y, z)) return b
+      continue
     }
-    return true
+    if (b.span && y > b.high - .95 + Math.max(0, bridgeRise(x - b.x, b.span))) continue
+    if (b.house && y >= roofLevel(b.house, x, z) - .11) continue
+    // Allow escape after landing inside the footprint or standing up.
+    if (from && q > relative(b, from.x, from.z)) continue
+    return b
   }
-  return false
+}
+function obstacleAt(x: number, y: number, z: number, from?: Point) {
+  const key = roadCellKey(cell(x), cell(z))
+  return hits(fixtures.get(key), x, y, z, from) ?? hits(story.get(key), x, y, z, from) ??
+    hits(trunks.get(key), x, y, z, from) ?? hits(scenery.get(key), x, y, z, from)
 }
 export function overArch(x: number, z: number) {
   const dx = Math.abs(x - seaArch.x)
   return dx <= 8.25 && Math.abs(z - seaArch.z) <= 2.55 + .2 * dx
 }
 export function obstructed(x: number, y: number, z: number, from?: Point) {
-  const key = cell(x) * 256 + cell(z)
-  if (hits(trunks.get(key), x, y, z, from) || hits(fixtures.get(key), x, y, z, from)) return true
-  if (y >= 7.55 && y <= 13.2 && overArch(x, z)) return true
-  if (y < seaArch.clearance && seaArchPillars.some(p => Math.hypot(x - p.x, z - p.z) < p.radius)) return true
-  return blockers.some(b => {
-    const margin = (px: number, pz: number) => b === tower ? Math.hypot(px - b.x, pz - b.z) - 1.8 :
-      Math.max(Math.abs(px - b.x) - b.width / 2, Math.abs(pz - b.z) - b.depth / 2)
-    const next = margin(x, z)
-    if (next >= .24 || y >= roofLevel(b, x, z) - .11) return false
-    if (!from) return true
-    const previous = margin(from.x, from.z)
-    return next < previous || (next === previous && distance(b, { x, z }) <= distance(b, from))
-  })
+  return !!obstacleAt(x, y, z, from) || (y >= 7.55 && y <= 13.2 && overArch(x, z))
+}
+
+// Descending through a rail changes the active horizontal constraints even
+// without horizontal input. Resolve the nearest face, including nested posts.
+export function pushOut(x: number, y: number, z: number) {
+  const b = obstacleAt(x, y, z)
+  if (!b) return
+  const u = (x - b.x) * b.c - (z - b.z) * b.s, v = (x - b.x) * b.s + (z - b.z) * b.c
+  const horizontal = b.w - Math.abs(u) < b.d - Math.abs(v)
+  const len = Math.hypot(u, v)
+  let nx = horizontal ? Math.sign(u) || 1 : 0, nz = horizontal ? 0 : Math.sign(v) || 1
+  let depth = horizontal ? b.w - Math.abs(u) : b.d - Math.abs(v)
+  if (b.round) {
+    nx = len ? u / len : 1
+    nz = len ? v / len : 0
+    depth = b.w - len
+  }
+  const normal = b.stone ? rockContact(b.stone, x, y, z)! :
+    { nx: nx * b.c + nz * b.s, nz: nz * b.c - nx * b.s }
+  const attempt = (nx: number, nz: number, d: number) => {
+    const px = x + nx * d, pz = z + nz * d
+    if (!obstructed(px, y, pz)) return { x: px, z: pz, nx, nz }
+  }
+  if (!b.stone) {
+    const face = attempt(normal.nx, normal.nz, depth + .0001)
+    if (face) return face
+  }
+  // At a junction the closest face can lie inside another solid. Search
+  // outwards, then bisect the chosen direction back to the contact point.
+  const angle = Math.atan2(normal.nz, normal.nx)
+  for (let d = .02; d <= 16; d *= 1.6) for (let i = 0; i < 16; i++) {
+    const a = angle + i * Math.PI / 8
+    const dx = Math.cos(a), dz = Math.sin(a)
+    let point = attempt(dx, dz, d)
+    if (!point) continue
+    let lo = 0, hi = d
+    for (let j = 0; j < 12; j++) {
+      const t = (lo + hi) / 2, closer = attempt(dx, dz, t)
+      if (closer) { point = closer; hi = t }
+      else lo = t
+    }
+    return point
+  }
+}
+
+export function slideAlongObstacle(fromX: number, fromZ: number, toX: number, toZ: number, y: number) {
+  const from = { x: fromX, z: fromZ }, b = obstacleAt(toX, y, toZ, from)
+  if (!b) return
+  const inside = (x: number, z: number) => b.stone ? !!rockContact(b.stone, x, y, z) : relative(b, x, z) <= 1
+  if (inside(fromX, fromZ)) return
+  const dx = toX - fromX, dz = toZ - fromZ
+  // Keep the free part of this step. Find the entry face (not the nearest
+  // face at the end of the step, which can flip near a thin wall's corner).
+  let lo = 0, hi = 1
+  for (let i = 0; i < 12; i++) {
+    const t = (lo + hi) * .5
+    if (inside(fromX + dx * t, fromZ + dz * t)) hi = t
+    else lo = t
+  }
+  const px = fromX + dx * lo - b.x, pz = fromZ + dz * lo - b.z
+  const u = (px * b.c - pz * b.s) / b.w, v = (px * b.s + pz * b.c) / b.d
+  let a = u / b.w, h = v / b.d
+  if (!b.round) {
+    if (Math.abs(u) > Math.abs(v)) h = 0
+    else a = 0
+  }
+  const length = Math.hypot(a, h)
+  const { nx, nz } = b.stone ? rockContact(b.stone, fromX + dx * hi, y, fromZ + dz * hi)! :
+    { nx: (a * b.c + h * b.s) / length, nz: (h * b.c - a * b.s) / length }
+  const inward = Math.min(0, dx * nx + dz * nz) * (1 - lo)
+  const x = toX - inward * nx, z = toZ - inward * nz
+  if (!obstructed(x, y, z, from)) return { x, z, nx, nz }
 }
 
 // Sweep a hull capsule against each foot of the arch, leaving the opening free.
@@ -790,6 +994,13 @@ export function navigable(x: number, z: number, yaw = 0) {
     return Math.hypot(p.x - x - dx * t, p.z - z - dz * t)
   }
   if (seaArchPillars.some(p => hullDistance(p) < p.radius + 1.15) || fishingBerths.some(p => hullDistance(p) < 2.4)) return false
+  // Overlapping discs cover the entire 1.15 m hull capsule, including the
+  // space between adjacent probes. The half-spacing is 0.269 m.
+  for (let i = -4; i <= 4; i++) {
+    const px = x + i * .5375 * dx, pz = z + i * .5375 * dz
+    const items = scenery.get(roadCellKey(cell(px), cell(pz)))
+    if (items?.some(b => b.stone!.contact(px, pz, -.6, 1.6, 1.182))) return false
+  }
   for (const t of [-2.15, 0, 2.15]) {
     const px = x + t * dx, pz = z + t * dz
     if (docks.some(dock => onPier(dock, px, pz, 1.22)) || terrainHeight(px, pz) > -.8) return false
@@ -800,7 +1011,7 @@ export function navigable(x: number, z: number, yaw = 0) {
 export const board = anchor(-3, 52)
 export const trialSigns = { regatta: anchor(4, 54), skyglide: anchor(21, -156) }
 export const easels = [
-  { name: '汐见夏港', ...anchor(9, 53) }, { name: '紫阳花崖', ...anchor(160, -159) },
+  { name: '汐见夏港', ...anchor(9, 53) }, { name: '紫阳花崖', ...originalEasel },
   { name: '竹林水车', ...anchor(-117, -103) }, { name: '樱见汤岛', ...anchor(-250, 210) },
   { name: '红叶岚岛', ...anchor(250.5, 192.2) }, { name: '云顶神乐台', ...anchor(7, -156) },
 ]
@@ -823,7 +1034,7 @@ export const flowers = [anchor(-8, 46), anchor(103, -49), anchor(-116, -107), an
   ...point, id: 'flower-' + (i + 1), lift: [26, 39, 62, 68, 55, 64, 69, 52][i],
 }))
 export const winds = [
-  { ...anchor(161, -155), to: islands.autumn }, { ...anchor(-119, -104), to: islands.spring },
+  { ...anchor(153, -152), to: islands.autumn }, { ...anchor(-119, -104), to: islands.spring },
   { ...anchor(-297, 160), to: islands.main },
 ].map((point, i) => ({ ...point, id: 'chime-' + (i + 1) }))
 export const windSites = [...flowers, ...winds]
@@ -836,15 +1047,6 @@ export const benches = [
   { ...anchor(79, -228), yaw: Math.PI / 2, name: '雾海见晴台' },
   { ...anchor(30, -132), yaw: Math.PI, name: '木漏日' },
 ]
-for (const lamp of [breakwater, ...lanterns]) {
-  const scale = lamp === breakwater ? 1 : .9
-  insert(fixtures, lamp, lamp.y - .25, lamp.y + 3.24 * scale - .05, .71 * scale)
-}
-for (const seat of benches) {
-  const side = Math.abs(Math.sin(seat.yaw)) > .5
-  insert(fixtures, seat, seat.y - .22, seat.y + .98, side ? .48 : 1.02, side ? 1.02 : .48)
-}
-insert(fixtures, waterwheel, waterwheel.y - waterwheel.radius, waterwheel.y + waterwheel.radius, waterwheel.radius, .67)
 export const waystones = [
   { ...anchor(93, -53), text: '沿石垣往西走，过紫阳花坡再折向东，就能到见晴台。' },
   { ...anchor(-67, -179), text: '雾里跟着石灯笼走。金色的木漏日能晒干翅尖的露水。' },
@@ -853,7 +1055,7 @@ export const trailMarkers = [buildings.post, buildings.tea, lookout, buildings.m
   sunbeams[1], buildings.tower, buildings.bath, buildings.glass, buildings.court]
 export const signs = [
   { ...board, name: '汐见港', views: [0, 9, 1, 3, 7, 8, 4, 6], text: '松伯在青瓦屋檐下等你。绕到屋后，红旗就是试飞草坡。' },
-  { ...anchor(153, -155), name: '风铃坂岔口', views: [1, 2, 3, 5], text: '向西听水车，向南望茶田。' },
+  { ...anchor(fork.x, fork.z), name: '风铃坂岔口', views: [1, 2, 3, 5], text: '向西听水车，向南望茶田。' },
   { ...anchor(-61, -179), name: '杉并木入口', views: [5, 6, 4], text: '沿石灯笼走进雾林，日光下有歇脚的木椅。' },
   { ...anchor(-241, 127), name: '温泉前街', views: [7, 0, 6], text: '循着樱花石阶，去半山的桧木汤院。' },
   { ...anchor(279, 114), name: '琉璃海湾', views: [8, 0, 6], text: '沿溪过太鼓桥，古祠的晚钟就听得清了。' },
@@ -879,10 +1081,161 @@ export function region(point: Position) {
 }
 
 const protectedSites = [...Object.values(residentSites), braveMomo]
+const scatterExclusions = [...winds, ...signs, ...Object.values(trialSigns), ...easels, originalEasel, railEasel]
+export function clearOfProps(x: number, z: number) {
+  return !scatterExclusions.some(p => (p.x - x) ** 2 + (p.z - z) ** 2 < 2.5 ** 2)
+}
 const protectedProps = [...benches, ...waystones, ...signs, ...easels, ...windSites, ...sunbeams, ...lanterns,
   ...waysideSpouts, ...toriiAvenue, onsenSource,
   ...Object.values(trialSigns), breakwater, ...docks.map(dock => ({ x: dock.x, z: dock.start }))]
 export const teaSeat = anchor(buildings.bath.x + 3.9, buildings.bath.z - 1.2)
+export const camp = anchor(buildings.cave.x - 4.6, buildings.cave.z - 3.2)
+export const campLogs = [[-.64, .47, .43], [.68, .16, .51], [.14, -.91, .35]] as const
+export const fisheryRack = { ...anchor(buildings.fishery.x + 2, buildings.fishery.z + 4.5), yaw: -.16, scale: 1 }
+// Find a level patch of sand beside each landfall, off the boarding lane.
+export const harbors = docks.map(dock => {
+  let score = Infinity, site = anchor(dock.x + 6, dock.start)
+  for (let dx = 4.8; dx <= 12; dx += .5) for (let inland = 0; inland <= 6; inland += .5) {
+    const x = dock.x + dx, z = dock.start - dock.direction * inland
+    const pad = validateGrounding(x, z, 1.57, .22)
+    if (pad.minY < .35 || road(x, z).distance < 2.7 || distance({ x, z }, buildings.post) < 7.5) continue
+    const cost = pad.drop * 10 + Math.abs(dx - 6) * .27 + Math.abs(inland - 1) * .24
+    if (cost < score) {
+      score = cost
+      site = { x, z, y: pad.minY - .016 }
+    }
+  }
+  const rack = { ...site, yaw: dock.direction < 0 ? Math.PI - .15 : .15, scale: .83 }
+  const drift = anchor(dock.x - 5.1, dock.start - dock.direction * 1.65)
+  return { rack, drift, direction: dock.direction }
+})
+
+// Protect the actual climbing transect through each intermediate shelf, not
+// just the starting coordinate. The first level patch at the target is the exit.
+const climbs = cliffLedges.map(start => {
+  const ux = Math.sin(start.yaw), uz = -Math.cos(start.yaw)
+  let run = 3
+  for (; run < 24; run += .1) {
+    const x = start.x + run * ux, z = start.z + run * uz
+    if (ground(x, z) >= start.y + start.climbHeight - .35 && terrainNormalY(x, z) >= .73) break
+  }
+  const dx = run * ux, dz = run * uz
+  return { start, dx, dz, end: anchor(start.x + dx, start.z + dz) }
+})
+
+function offset(p: Position, x: number, z: number, yaw = 0): Position {
+  const c = Math.cos(yaw), s = Math.sin(yaw)
+  return { x: p.x + c * x + s * z, y: p.y, z: p.z - s * x + c * z }
+}
+function fixture(b: Obstacle, grid = fixtures) {
+  if (!clearOfRoutes(b)) throw new Error(`Fixture overlaps a route or resident at ${b.x}, ${b.z}`)
+  insert(grid, b)
+}
+function solid(p: Position, height: number, w: number, d = 0, yaw = 0, grid = fixtures) {
+  fixture(volume(p, p.y - .25, p.y + height, w, d, yaw), grid)
+}
+for (const house of blockers) {
+  const b = volume(house, -Infinity, Infinity, house.width / 2 + .24, house === tower ? 0 : house.depth / 2 + .24)
+  b.house = house
+  fixture(b)
+}
+for (const p of seaArchPillars) fixture(volume(p, -Infinity, seaArch.clearance, p.radius))
+for (const lamp of [breakwater, ...lanterns]) {
+  const scale = lamp === breakwater ? 1 : .9
+  solid(lamp, 3.24 * scale - .05, .71 * scale)
+}
+for (const seat of benches) solid(seat, .98, 1.02, .48, Math.PI - seat.yaw)
+fixture(volume(waterwheel, waterwheel.y - waterwheel.radius, waterwheel.y + waterwheel.radius, waterwheel.radius, .67))
+
+// North and east rails with one return bay at each end. Both trail entrances stay open.
+for (const [x, z, w, d] of [[0, -2.31, 4.56, .28], [4.28, 0, .28, 2.59],
+  [-4.28, -1.54, .28, 1.05], [3.21, 2.31, 1.35, .28]]) {
+  fixture(volume(offset(lookout, x, z), lookout.y - .2, lookout.y + 1.06, w, d))
+}
+for (const bridge of bridges) for (const side of [-1, 1]) {
+  const rail = volume(offset(bridge, 0, .958 * side), bridge.y - .44, bridge.y + .95 + 1.06, bridge.span / 2 + .31, .31)
+  rail.span = bridge.span
+  fixture(rail)
+}
+for (const gate of [{ ...buildings.gate, yaw: Math.PI / 2, scale: .85 },
+  { ...seaGate, y: -.22, yaw: -.58, scale: 1.38 }, ...toriiAvenue]) {
+  for (const side of [-1, 1]) {
+    const p = offset(gate, side * 2.62 * gate.scale, 0, gate.yaw)
+    solid(p, 6.6 * gate.scale, .46 * gate.scale + .26)
+  }
+}
+const grotto = offset(springSource, 0, -springSource.radius + .57, springSource.grottoYaw)
+for (const side of [-1, 1]) {
+  fixture(volume(offset(buildings.cave, side * 2.86, 0), buildings.cave.y - 1.2, buildings.cave.y + 4.65, 1.03, 1.76))
+  const p = offset(grotto, side * 2.86 * .81, 0, springSource.grottoYaw)
+  fixture(volume(p, p.y - 1.25, p.y + 3.65, .89, 1.43, springSource.grottoYaw))
+}
+solid(offset(buildings.shrine, -2.33, -.74), 2.63, 1.21, .94)
+solid(offset(buildings.shrine, 2.182, .782), 1.79, .96, 1.03)
+for (const [site, scale] of [[buildings.tower, 1.94], [buildings.shrine, 1]] as const) {
+  for (const x of [-1.71, 1.71]) for (const z of [-1.37, 1.37])
+    solid(offset(site, x * scale, z * scale), 4.66 * scale, .27 * scale + .26, .27 * scale + .26)
+}
+for (const p of [...signs, ...Object.values(trialSigns)]) solid(p, 2.4, 1.05, .38)
+function tripod(p: Position, yaw: number, grid: Grid) {
+  // The tray sits on the artist's right, well outside the canvas and legs.
+  solid(offset(p, 0, -.17, yaw), 2.12, 1.03, .86, yaw, grid)
+  solid(offset(p, .89, .36, yaw), 1.65, .59, .64, yaw, grid)
+}
+for (const p of easels) if (p !== easels[1]) tripod(p, 0, fixtures)
+for (const p of winds) for (const side of [-1, 1]) solid(offset(p, side * 1.33, 0), 3.35, .42, .57)
+for (const dock of docks) {
+  solid(offset(dock.bell, -.21 * dock.direction, 0), 2.65, .6, .39)
+  const length = Math.abs(dock.end - dock.start)
+  for (const side of [-1, 1]) {
+    const x = dock.x + side * 1.91
+    for (let run = 0; ; run = Math.min(length, run + 4)) {
+      const z = dock.start + dock.direction * run
+      solid({ x, y: DECK, z }, .88, .405)
+      if (run === length) break
+      const span = Math.min(4, length - run), mid = z + dock.direction * span / 2
+      if (side < 0 || Math.abs(mid - dock.berth.z) >= 3.5)
+        solid({ x, y: DECK, z: mid }, .71, .295, span / 2)
+    }
+  }
+}
+for (const p of waystones) solid(p, 1.48, .61)
+solid(flightHill, 4.27, .36)
+solid(camp, 1.36, .94)
+for (const rack of [fisheryRack, ...harbors.map(h => h.rack)])
+  solid(rack, 1.94 * rack.scale, 1.25 * rack.scale + .26, .53 * rack.scale + .26, rack.yaw)
+for (const site of hikerCamps) {
+  for (const [x, z, height] of campLogs) solid(offset(site, x, z, site.yaw), height + (x === .68 ? .55 : .02), .61)
+  solid(offset(site, -1.21, -.69, site.yaw), .86, .56)
+}
+const millSpout = anchor(bridges[0].x - 5.1, bridges[0].z - 3.2)
+for (const site of [...waysideSpouts, { ...millSpout, yaw: 0 }]) {
+  const small = waysideSpouts.includes(site)
+  const scale = small ? .77 : 1, shift = small ? .43 : 0
+  solid(offset(site, shift + .341 * scale, 0, site.yaw), .65 * scale, .75 * scale + .26)
+  solid(offset(site, shift - 1.37 * scale, 0, site.yaw), 1.76 * scale, .74 * scale + .26, .43, site.yaw)
+}
+function parasol(site: Position, scale: number, yaw: number, grid: Grid) {
+  solid(site, 4.88 * scale, .52 * scale + .26, 0, yaw, grid)
+  for (const side of [-1, 1])
+    solid(offset(site, side * 1.59 * scale, 0, yaw), .65 * scale, .46 * scale + .1, 1.8 * scale + .2, yaw, grid)
+}
+parasol(buildings.tea, 1, Math.PI / 2, fixtures)
+// The quest moves the easel and unlocks the second tea set. Re-index just
+// these two objects when the scene changes; headless play has both by default.
+let activeEasel: boolean | undefined, activeTea: boolean | undefined
+export function syncStoryFixtures(brave: boolean, teaVisible: boolean) {
+  if (activeEasel === brave && activeTea === teaVisible) return
+  activeEasel = brave
+  activeTea = teaVisible
+  story.clear()
+  // Interaction candidates retain this object and the camera reads it live.
+  Object.assign(easels[1], brave ? railEasel : originalEasel)
+  tripod(easels[1], brave ? -Math.PI / 2 : 0, story)
+  if (teaVisible) parasol(teaSeat, .84, -.6, story)
+}
+syncStoryFixtures(false, true)
+
 export function reserved(point: Point, id: Island) {
   const { x, z } = point
   if (id === 'main' && ((z > 35 && Math.abs(x) < 30) || (x > 26 && x < 110 && Math.abs(z - flagZ) < 11))) return true

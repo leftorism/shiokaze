@@ -4,6 +4,7 @@ from math import sin, cos, pi, tau
 from collections import defaultdict
 import os
 import runpy
+import sys
 import bpy
 import bmesh
 from mathutils import Vector, Euler
@@ -366,7 +367,7 @@ def timber_pier():
     for k,(a,b) in enumerate(zip(stations,stations[1:])):
         h=.163+.012*cos(k*1.17)
         box(q,('b57441','c48a56','dfa161','b97545','cd8e55')[k%5],
-            (0,-h/2,(a+b)/2),(3.66,h,b-a-.012),bevel=.017)
+            (0,-h/2-.006,(a+b)/2),(3.66,h,b-a-.012),bevel=.017)
         for s in (-1,1):
             lathe(q,'6c4436',(1.542*s,0,(a+b)/2),[(-.02,.032),(0,.031)],7,'round')
             if k%3==1:
@@ -377,7 +378,7 @@ def timber_pier():
         box(q,'6f4837',(s*1.55,-.289,0),(.316,.297,4))
         for sign in (-1,1):
             x,z=s*1.552,sign*1.414
-            lathe(q,'734730',(x,0,z),[(-3.2,.177),(-2,.199),(-.409,.208)],12,'round')
+            lathe(q,'734730',(x,0,z),[(-3.193,.177),(-2,.199),(-.409,.208)],12,'round')
             lathe(q,'445b50',(x,0,z),[(-3.2,.193),(-1.194,.214),(-.962,.219)],12,'round')
             for j in range(3):
                 loop_y(q,('65755a','b0915d','9c7548')[j],(x,-.948+.082*j,z),.212,.033,12)
@@ -392,55 +393,63 @@ def timber_pier():
 
 
 def lookout():
+    """Game north is -Z. Follow the cliff in one continuous run from NW to SE."""
     q=joint('CliffLookout')
-    # All bays share the same stations, including the two front corners.
-    # The clear deck, joists, tie beams, posts and shoes meet at real faces.
-    xs=[k*2.14 for k in range(-2,3)]
-    zs=[-2.31+j*1.54 for j in range(4)]
+    xs=[-4.28,-2.14,0,2.14,4.28]
+    zs=[-2.31,-.77,.77,2.31]
+    # Square-sawn joinery. No bevel modifier on small members or plank ends.
+    def timber(color,p,size):
+        box(q,color,p,size,bevel=0)
+
     for k in range(20):
-        z=(k-9.5)*.25
-        joint_x=xs[1+k%3]
-        for x1,x2 in ((-4.5,joint_x-.005),(joint_x+.005,4.5)):
-            box(q,('cb8953','d1985f','b97849','d59d69')[(k+int(x1))%4],
-                ((x1+x2)/2,-.096,z),(x2-x1,.192,.25 if k in (0,19) else .243),bevel=.014)
+        join=xs[1+(2*k)%3]
+        z0=-2.5+k*.25+(.004 if k else 0)
+        z1=-2.5+(k+1)*.25-(.004 if k<19 else 0)
+        for j,(a,b) in enumerate(((-4.5,join-.005),(join+.005,4.5))):
+            timber(('c98c58','d69f69','c58955','d1985f','ce9259')[(k+2*j)%5],
+                   ((a+b)/2,-.08,(z0+z1)/2),(b-a,.16,z1-z0))
 
-    def bay(x,z,length,side,count):
-        def rail(c,h,dy,width,run,t=0):
-            box(q,c,(x if side else x+t,h,z+t if side else z),
-                (width,dy,run) if side else (run,dy,width),bevel=.012)
-        for h,dy,w in ((.236,.108,.106),(.824,.108,.113),(.963,.17,.174)):
-            rail('b67642',h,dy,w,length-.22)
-        for j in range(count):
-            rail('ac673c',.53,.48,.069,.069,(length-.22)*((j+1)/(count+1)-.5))
+    # Each post is one continuous solid. A hipped end grain sheds rain.
+    path=[(xs[0],zs[1])]+[(x,zs[0]) for x in xs]+[(xs[-1],z) for z in zs[1:]]+[(xs[-2],zs[-1])]
+    for x,z in path:
+        loft(q,[c for c in ('75452e','a1643e','674735','455854','71857a') for _ in range(4)],
+             [[(x+u*r,y,z+v*r) for u,v in ((-1,-1),(1,-1),(1,1),(-1,1))]
+              for y,r in ((-.034,.11),(.98,.11),(1.033,.11),(1.095,.11),(1.143,.069))],'square')
 
-    for x in xs:
-        side=x in (xs[0],xs[-1])
-        for z in (zs if side else [zs[-1]]):
-            box(q,'895139',(x,.534,z),(.22,1.068,.22))
-            box(q,'545653',(x,1.128,z),(.279,.12,.279))
-        if side:
-            for z in zs[:-1]:
-                bay(x,z+.77,1.54,True,4)
-        if x!=xs[-1]:
-            bay(x+1.07,zs[-1],2.14,False,6)
-        # Inset the outer supports by 11 cm to keep the broad stone plinths
-        # inside the deck footprint.
-        if side:
-            x *= 4.17/4.28
-        box(q,'734332',(x,-.393,0),(.336,.402,4.95))
-        for z in (-1.93,.17):
-            box(q,'7e4b32',(x,-2.05,z),(.334,2.368,.34))
-            box(q,'566561',(x,-3.594,z),(.643,.412,.659),bevel=.051)
-            box(q,'98a38e',(x,-3.311,z),(.539,.154,.561))
-            # Plumb cut at the post, level cut at the soffit. Shorten the
-            # inshore braces so that they stop before the forward tie beam.
-            end=-.40 if z<0 else 2.17
-            loft(q,'935536',[[(x+dx,y,d) for y,d in
-                 ((-3.056,z+.17),(-2.64,z+.17),(-.594,end-.155),(-.594,end+.155))]
-                 for dx in (-.131,.131)],.014)
-    for z in (-1.93,.17):
-        box(q,'84472e',(0,-.73,z),(9,.272,.356))
+    for (x0,z0),(x1,z1) in zip(path,path[1:]):
+        side=x0==x1
+        x,z=(x0+x1)/2,(z0+z1)/2
+        length=abs(x1-x0)+abs(z1-z0)
+        half=length/2-.095  # tenon extends 15 mm past the post face
+        def at(t,y,w=0):
+            return (x+w,y,z+t) if side else (x+t,y,z+w)
+        # Extrude a broad eased top profile only along the run. Fan the buried
+        # end caps from the bottom corners to avoid tiny chamfer triangles.
+        profile=[(-.082,-.065),(.082,-.065),(.082,.031),(.037,.065),(-.037,.065),(-.082,.031)]
+        verts=[at(t,.92+dy,w) for t in (-half,half) for w,dy in profile]
+        faces=[(k,(k+1)%6,6+(k+1)%6,6+k) for k in range(6)]
+        faces += [tuple(j+i for i in f) for j in (0,6) for f in ((0,1,3),(1,2,3),(0,3,4),(0,4,5))]
+        cage(q,['995c36','995c36','c18550','e1a966','e1a966','c18550']*2,verts,faces,'square')
+        timber('a06239',at(0,.24),(.105,.095,2*half) if side else (2*half,.095,.105))
+        count=4 if side else 6
+        bottom,top=.2875-.012,.855+.012
+        for i in range(1,count+1):
+            t=(length-.22)*(i/(count+1)-.5)
+            timber(('b57343','b97b49','b27642')[i%3],at(t,(top+bottom)/2),(.088,top-bottom,.088))
 
+    # Ties and piers sit on the south bank. The braces travel north, their
+    # plumb and level cuts buried inside the posts and the soffit respectively.
+    for x in (-4.15,-2.14,0,2.14,4.15):
+        timber('805036',(x,-.369,0),(.336,.402,4.94))
+        for z,end in ((1.93,.43),(-.17,-2.16)):
+            timber('784930',(x,-2.035,z),(.354,2.414,.368))
+            timber('59665f',(x,-3.593,z),(.643,.414,.659))
+            timber('94a08c',(x,-3.308,z),(.533,.188,.551))
+            loft(q,'915638',[[(x+dx,y,d) for y,d in
+                 ((-3.036,z-.165),(-2.623,z-.165),(-.552,end+.165),(-.552,end-.165))]
+                 for dx in (-.13,.13)],'square')
+    for z in (1.93,-.17):
+        timber('84472e',(0,-.694,z),(8.96,.284,.396))
 
 
 def outcrop(q,p,w,h,d,phase,green=True):
@@ -1016,7 +1025,58 @@ def neighbors():
     os.replace(tmp_path, OUT/'neighbors.glb')
 
 
+def fitted_architecture():
+    """Apply the joinery pass to TaikoBridge while the architecture cages are editable."""
+    import tempfile
+    import shutil
+    kit = runpy.run_path(str(Path(__file__).with_name('kit_architecture.py')))
+
+    def fitted_bridge(part):
+        kit['bridge'](part)
+        # Each plank's bottom end extends 7 mm into a tapered joint.
+        # Leave the walking edges exactly on the sampled bridge curve.
+        joints = posts = ends = 0
+        for (_,bevel),(verts,_,_) in part.cages.items():
+            for i,(x,y,h) in enumerate(verts):
+                rise = kit['bridge_rise'](x)
+                if abs(abs(y)-1.1)<1e-5:
+                    if abs(h-rise+.182)<1e-5 and .001<abs(x)<4.999:
+                        # The low pair starts the first or last ring of a plank.
+                        first = i<4 or abs(verts[i-4][0]-x)<.01
+                        x += -.007 if first else .007
+                        joints += 1
+                elif abs(x)>4.999:
+                    # Recess beam and trim ends independently under the deck.
+                    depth = .006 if bevel==.035 else .012
+                    x *= (5-depth)/5
+                    ends += 1
+                elif bevel==.022 and abs(abs(abs(y)-.958)-.1035)<1e-5:
+                    # Rebate the main post on both stringer faces.
+                    y += (.006 if abs(y)<.958 else -.006)*(1 if y>0 else -1)
+                    if h-rise>1:
+                        h -= .007
+                        posts += 1
+                verts[i] = (x,y,h)
+
+        # Reject a changed cage layout before exporting any unrelated geometry.
+        assert (joints,posts,ends)==(28*4,14*4,10*8), (joints,posts,ends)
+
+    # The kit resolves its builders from its own run_path namespace. Preserve
+    # the remaining architecture, waterwheel clearance and animation checks.
+    build = kit['build']
+    build.__globals__['bridge'] = fitted_bridge
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp)/'architecture.glb'
+        build(path)
+        kit['verify'](path)
+        shutil.copyfile(path,OUT/path.name)
+
+
 if __name__ == '__main__':
-    landmarks()
-    neighbors()
+    if '--verify-bridge' in sys.argv:
+        fitted_architecture()
+    else:
+        landmarks()
+        if '--landmarks-only' not in sys.argv:
+            neighbors()
 

@@ -1,23 +1,29 @@
 import * as THREE from 'three'
 import { model, joint } from '../render/models'
-import type { Point } from '../world/islandTerrain'
 import { names, neighbors } from '../game/expedition'
-import type { Neighbor } from '../game/expedition'
-import { almanacNames, almanacNeighbors, type AlmanacNeighbor } from '../game/almanacAndRiddles'
+import type { Neighbor, Expedition } from '../game/expedition'
 import type { Rally } from '../game/activities'
 import type { PlayerPhysics } from '../player/playerPhysics'
-import { clamp, distance } from '../world/islandTerrain'
+import { clamp, distance, type Point } from '../world/archipelagoV2'
 
 export const residentModels: Record<Neighbor, string> = {
-  松伯: 'Songbo', 小浪: 'Xiaolang', 茶婶: 'Chashen', 阿澈: 'Ache', 墨墨: 'Momo', 云婆婆: 'Yun', 璃音: 'Liyin',
+  松伯: 'Songbo', 波波: 'Bobo', 小浪: 'Xiaolang', 茶婶: 'Chashen', 阿澈: 'Ache', 墨墨: 'Momo', 云婆婆: 'Yun', 璃音: 'Liyin',
 }
-export type Resident = Neighbor | AlmanacNeighbor
-export const residentNames: Resident[] = [...names, ...almanacNames]
-export const residentSites = { ...neighbors, ...almanacNeighbors }
+export type Resident = Neighbor
+export const residentNames = names
+export const residentSites = neighbors
 
-function islander(scene: THREE.Scene, name: Resident, library: 'neighbors' | 'expansion', id: string) {
-  const site = residentSites[name]
-  const root = model(library, id, scene), body = joint(root, id + 'Body'), head = joint(root, id + 'Head')
+function residentMesh(scene: THREE.Scene, name: Resident) {
+  const id = residentModels[name]
+  if (name !== '波波') return { root: model('neighbors', id, scene), id }
+  // Older asset bundles still name the otter Nami.
+  try { return { root: model('neighbors', id, scene), id } }
+  catch { return { root: model('expansion', 'Nami', scene), id: 'Nami' } }
+}
+
+function islander(scene: THREE.Scene, name: Resident, journey?: Expedition) {
+  const { root, id } = residentMesh(scene, name)
+  const body = joint(root, id + 'Body'), head = joint(root, id + 'Head')
   const arm = joint(root, id + 'ArmR'), restingHeight = head.position.y
   const crown = new THREE.Box3().setFromObject(head).max.y - restingHeight
   const bubble = document.createElement('span')
@@ -26,10 +32,11 @@ function islander(scene: THREE.Scene, name: Resident, library: 'neighbors' | 'ex
   document.getElementById('bubbles')!.append(bubble)
   const projection = new THREE.Vector3()
   return (player: PlayerPhysics, seconds: number, dt: number, camera: THREE.Camera, focus: Point, greeting: boolean, rally?: Rally) => {
+    const site = journey?.siteFor(name) ?? residentSites[name]
     const playing = name === '小浪' && rally
     const point = playing ? rally.dog : site
     const range = distance(player, point)
-    root.visible = distance(focus, point) < 65
+    root.visible = distance(focus, point) < 118
     bubble.hidden = true
     if (!root.visible) return
     const wave = Math.sin(seconds * 2.6 + site.x)
@@ -41,9 +48,9 @@ function islander(scene: THREE.Scene, name: Resident, library: 'neighbors' | 'ex
     const delta = yaw - root.rotation.y
     root.rotation.y += Math.atan2(Math.sin(delta), Math.cos(delta)) * (1 - Math.exp(-dt * 5))
     head.rotation.y = range < 10 ? Math.sin(delta) * .38 : .11 * wave
-    arm.rotation.z = name === '松伯' && (greeting || range > 5 && range < 23) ? 2.41 + .36 * Math.sin(seconds * 7) : 0
+    arm.rotation.z = name === '松伯' && (greeting || (range < 23 && (!journey?.hasMainChime || range > 5))) ? 2.41 + .36 * Math.sin(seconds * 7) : 0
     arm.rotation.x = playing ? -1.04 - Math.sin(rally.dogSwing * 10) * 1.46 : 0
-    if (range > 15 || Math.abs(player.y - point.y) > 6 || rally) return
+    if (range > 8 || Math.abs(player.y - point.y) > 6 || rally) return
     projection.copy(root.position)
     projection.y += head.position.y + Math.max(1.07, crown + .2) + wave * .08
     projection.project(camera)
@@ -56,11 +63,8 @@ function islander(scene: THREE.Scene, name: Resident, library: 'neighbors' | 'ex
   }
 }
 
-export function islanders(scene: THREE.Scene) {
-  const residents = [
-    ...names.map(name => islander(scene, name, 'neighbors', residentModels[name])),
-    ...almanacNames.map(name => islander(scene, name, 'expansion', almanacNeighbors[name].id)),
-  ]
+export function islanders(scene: THREE.Scene, journey?: Expedition) {
+  const residents = names.map(name => islander(scene, name, journey))
   let previous = 0
   return (player: PlayerPhysics, seconds: number, camera: THREE.Camera, focus: Point, greeting: boolean, rally?: Rally) => {
     camera.updateMatrixWorld()

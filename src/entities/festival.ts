@@ -1,10 +1,30 @@
 import * as THREE from 'three'
-import { buildings } from '../world/islandLayout'
-import { islandIds, islands, smooth } from '../world/islandTerrain'
-import { batch, beam, group, oval, seeded } from '../world/model'
-import { aura } from './trinkets'
+import { buildings, islandIds, islands, smooth } from '../world/archipelagoV2'
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
+import { beam, group, oval, seeded } from '../world/model'
 
-export interface Performance { full: boolean; time: number; duration: number }
+// Shared soft halo for the chime, wind seeds and shuttle.
+let glow: THREE.CanvasTexture | undefined
+export function aura(color: number, radius: number) {
+  if (!glow) {
+    const canvas = document.createElement('canvas')
+    canvas.width = canvas.height = 64
+    const ctx = canvas.getContext('2d')!
+    const light = ctx.createRadialGradient(32, 32, 0, 32, 32, 32)
+    light.addColorStop(0, '#fff')
+    light.addColorStop(.4, '#ffffff66')
+    light.addColorStop(1, '#ffffff00')
+    ctx.fillStyle = light
+    ctx.fillRect(0, 0, 64, 64)
+    glow = new THREE.CanvasTexture(canvas)
+  }
+  const halo = new THREE.Sprite(new THREE.SpriteMaterial({ map: glow, color, transparent: true,
+    opacity: .8, depthWrite: false, blending: THREE.AdditiveBlending }))
+  halo.scale.setScalar(radius * 2)
+  return halo
+}
+
+export interface Performance { full: boolean; voices?: number; time: number; duration: number }
 
 export function festival(scene: THREE.Scene) {
   const { x, y, z } = buildings.tower
@@ -15,9 +35,18 @@ export function festival(scene: THREE.Scene) {
     banner.add(ribbon)
     return ribbon.geometry.getAttribute('position')
   })
-  const reed = group(scene, x, y + 5.55, z + 1.57)
-  oval(reed, 0xffb137, 0, 0, 0, .21, .87, .13)
-  reed.add(aura(0xffbe4e, 2))
+  const chime = group(scene, x, y + 7.9, z + 1.57)
+  beam(chime, 0xc63424, [0, 0, 0], [0, -3.8, 0], .045)
+  const bell = new THREE.Mesh(new THREE.LatheGeometry(
+    [[.06, .98], [.45, .9], [.76, .52], [.88, -.2], [.94, -.39], [1, -.48]].map(([r, h]) => new THREE.Vector2(r, h)), 32),
+    new THREE.MeshStandardMaterial({ color: 0x7acaca, metalness: .24, roughness: .24, side: THREE.DoubleSide }))
+  bell.position.y = -1.9
+  chime.add(bell)
+  oval(chime, 0xffb137, 0, -2.54, 0, .22, .27, .22)
+  const tag = new THREE.Mesh(new THREE.PlaneGeometry(.42, 1.38), new THREE.MeshStandardMaterial({ color: 0xe24429, side: THREE.DoubleSide }))
+  tag.position.y = -3.82
+  chime.add(tag)
+  bell.add(aura(0xffbe4e, 1.7))
   const circles = islandIds.map((id, index) => {
     const island = islands[id]
     const ring = new THREE.Mesh(new THREE.RingGeometry(.975, 1, 96), new THREE.MeshBasicMaterial({ color: [0xffed8c,0xffb7d1,0xff894b,0xbaffee][index], transparent: true, depthWrite: false, side: THREE.DoubleSide }))
@@ -42,16 +71,42 @@ export function festival(scene: THREE.Scene) {
     const angle = index * Math.PI * 2 / 9
     beam(seed, 0xfff7ba, [0, .16, 0], [.31 * Math.sin(angle), .34, .31 * Math.cos(angle)], .022)
   }
-  batch(seed, false)
-  const floaters = Array.from({ length: 32 }, () => {
-    const head = seed.clone()
-    scene.add(head)
-    head.add(aura(0xffb622, .78))
-    return head
+  seed.updateMatrixWorld()
+  const parts = seed.children.map(child => {
+    const mesh = child as THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>
+    const geometry = mesh.geometry.clone().applyMatrix4(mesh.matrixWorld)
+    const colors = new THREE.Float32BufferAttribute(new Float32Array(geometry.attributes.position.count * 3), 3)
+    const color = mesh.material.uniforms.tint.value
+    for (let i = 0; i < colors.count; i++) colors.setXYZ(i, color.r, color.g, color.b)
+    return geometry.setAttribute('color', colors)
   })
+  const seeds = new THREE.InstancedMesh(mergeGeometries(parts), new THREE.MeshBasicMaterial({ vertexColors: true }), 32)
+  parts.forEach(g => g.dispose())
+  const halos = new THREE.InstancedMesh(new THREE.PlaneGeometry(1.56, 1.56), new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+    uniforms: { glow: { value: glow }, tint: { value: new THREE.Color(0xffb622) } },
+    vertexShader: `varying vec2 coords;
+      void main(){
+        coords=uv;
+        vec4 center=modelViewMatrix*instanceMatrix*vec4(0.,0.,0.,1.);
+        center.xy+=position.xy*length(instanceMatrix[0].xyz);
+        gl_Position=projectionMatrix*center;
+      }`,
+    fragmentShader: `uniform sampler2D glow; uniform vec3 tint; varying vec2 coords;
+      void main(){gl_FragColor=vec4(tint, .8*texture2D(glow,coords).a); }`,
+  }), seeds.count)
+  seeds.name = 'FestivalSeeds'
+  halos.name = 'FestivalHalos'
+  halos.instanceMatrix = seeds.instanceMatrix
+  seeds.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
+  seeds.boundingSphere = halos.boundingSphere = new THREE.Sphere(new THREE.Vector3(x, y + 48, z), 78)
+  scene.add(seeds, halos)
   return (seconds: number, installed: boolean, show?: Performance) => {
     const time = show?.time ?? 0
-    reed.visible = installed && (!show || time > 1.28)
+    chime.visible = installed && (!show || time > 1.28)
+    const voices = show?.voices ?? 1
+    chime.rotation.z = Math.sin(seconds * 2.1) * (show ? .15 + voices * .025 : .06)
+    tag.rotation.y = Math.sin(seconds * 3) * .85
     const wind = show?.full ? smooth(1.15, 3, time) * (1 - smooth(show.duration - 2, show.duration, time)) : 0
     pennants.forEach((vertices, number) => {
       for (let index = 0; index < vertices.count; index++) {
@@ -66,22 +121,26 @@ export function festival(scene: THREE.Scene) {
     circles.forEach((ring, index) => {
       const phase = ((time + 4 - index * .49) % 4) / 4
       ring.visible = wind > 0
-      ring.scale.setScalar(9 + phase * (index ? 56 : 91))
+      ring.scale.setScalar(9 + phase * (index ? 127 : 238))
       ring.material.opacity = wind * Math.sin(phase * Math.PI)
     })
     rain.visible = wind > 0
-    floaters.forEach((head, index) => {
-      head.visible = rain.visible
-      if (!head.visible) return
+    seeds.visible = halos.visible = rain.visible
+    if (!rain.visible) return 0
+    for (let index = 0; index < seeds.count; index++) {
       const { angle, speed, phase } = petals[index]
       const radius = 4 + index * 1.6
       const bearing = angle + time * .39 * speed
-      head.position.set(x + Math.cos(bearing) * radius, y + (12 + radius * 1.54) * (1 - (phase + time * .11 * speed) % 1), z + Math.sin(bearing) * radius)
-      head.rotation.set(.35 * Math.sin(bearing), angle, .64 * Math.cos(bearing))
-      head.scale.setScalar(wind * (.37 + .03 * radius))
-    })
-    if (!rain.visible) return 0
+      transform.position.set(x + Math.cos(bearing) * radius, y + (12 + radius * 1.54) * (1 - (phase + time * .11 * speed) % 1), z + Math.sin(bearing) * radius)
+      transform.rotation.set(.35 * Math.sin(bearing), angle, .64 * Math.cos(bearing))
+      transform.scale.setScalar(wind * (.37 + .03 * radius))
+      transform.updateMatrix()
+      seeds.setMatrixAt(index, transform.matrix)
+    }
+    seeds.instanceMatrix.needsUpdate = true
+    rain.count = Math.min(petals.length, 540 + 180 * voices)
     petals.forEach(({ angle, radius, phase, speed }, index) => {
+      if (index >= rain.count) return
       const polar = angle + speed * time * .23
       const fall = (phase + time * .137 * speed) % 1
       const size = (.08 + radius * .008) * wind

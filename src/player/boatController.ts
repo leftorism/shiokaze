@@ -1,8 +1,6 @@
-import { arch, docks, fishingBerths, onPier, seaGate } from '../world/islandLayout'
-import type { Dock } from '../world/islandLayout'
-import { clamp, distance, islandIds, LIMIT, shore } from '../world/islandTerrain'
-import type { Point } from '../world/islandTerrain'
+import { clamp, distance, docks, LIMIT, navigable, type Dock, type Point } from '../world/archipelagoV2'
 
+export { navigable }
 export const boatDeck = .84
 export const heading = (yaw: number) => ({ x: Math.sin(yaw), z: -Math.cos(yaw) })
 export function cameraAxes(yaw: number, forward: number, right: number) {
@@ -11,28 +9,15 @@ export function cameraAxes(yaw: number, forward: number, right: number) {
     z: (-Math.cos(yaw) * forward + Math.sin(yaw) * right) / scale }
 }
 
-export function navigable(x: number, z: number, yaw = 0) {
-  if (Math.max(Math.abs(x), Math.abs(z)) > LIMIT - 3 || docks.some(dock => onPier(dock, x, z, 1.22))) return false
-  const along = heading(yaw)
-  for (const berth of fishingBerths) {
-    const offset = clamp((berth.x - x) * along.x + (berth.z - z) * along.z, -2.15, 2.15)
-    if (Math.hypot(berth.x - x - offset * along.x, berth.z - z - offset * along.z) < 2.4) return false
-  }
-  for (const side of [-1, 1]) {
-    const bowX = x + side * along.x * 2.15, bowZ = z + side * along.z * 2.15
-    if (docks.some(dock => onPier(dock, bowX, bowZ, .54))) return false
-    if (islandIds.some(id => shore(id, bowX, bowZ) > -.67)) return false
-  }
-  if (islandIds.some(id => shore(id, x, z) > -2.8)) return false
-  return distance({ x, z }, arch) > 7 && distance({ x, z }, seaGate) > 6.6
-}
-
 export class BoatController {
   x = 0
   z = 0
   yaw = 0
   speed = 0
   underway = false
+  rowingTime = 0
+  get sailing() { return this.underway && this.speed >= 6.5 && this.rowingTime + 1e-9 >= .55 }
+  get rowing() { return this.underway && !this.sailing && Math.abs(this.speed) > .12 }
   wake: Point[] = []
 
   constructor() { this.call(docks[0]) }
@@ -48,6 +33,7 @@ export class BoatController {
 
   board(player: Point & { y: number }) {
     if (this.underway || distance(this, player) > 4.5 || Math.abs(player.y - boatDeck) > 2.6) return false
+    this.rowingTime = 0
     this.underway = true
     return true
   }
@@ -71,9 +57,12 @@ export class BoatController {
       else if (Math.abs(dz) > .0001 && navigable(this.x, nextZ, this.yaw)) this.z = nextZ
       else { this.speed *= .5; break }
     }
+    if (Math.abs(this.speed) > .12) this.rowingTime += dt
     if (!this.wake.length || distance(this.wake[0], this) > .65) {
       this.wake.unshift({ x: this.x, z: this.z })
       this.wake.length = Math.min(19, this.wake.length)
     }
   }
 }
+
+export { BoatController as PostSkiff }

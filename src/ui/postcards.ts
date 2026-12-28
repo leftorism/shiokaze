@@ -1,4 +1,4 @@
-import { easels } from '../world/islandLayout'
+import { easels } from '../world/archipelagoV2'
 
 const poems = ['白帆折起一角夏天。', '雨停在蓝色的花心。', '一溪绿荫，转了又转。', '一瓣春天，落进热汤。', '晚山红，风有琉璃声。', '云走得慢，铃声先到家。']
 const washes = [
@@ -49,5 +49,5 @@ export function painting(index: number) {
 
 export function postcard(index: number, complete: boolean) {
   return `<figure class="stamp ${complete ? 'painted' : 'blank'}">${complete ? painting(index) + '<i>汐風</i>' : `<div>0${index + 1}</div>`}
-    <figcaption>${easels[index].name}<small>${complete ? poems[index] : '等一阵好风'}</small></figcaption></figure>`
+    <figcaption>${complete ? easels[index].name : '留给下一站'}<small>${complete ? poems[index] : ''}</small></figcaption></figure>`
 }

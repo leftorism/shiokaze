@@ -1,11 +1,10 @@
-import { breakwater, buildings, DECK, docks, flowers, inWarmth, obstructed, spawn, walkingSurface, winds, windSites } from '../world/islandLayout'
-import { clamp, distance, FOG_LINE, islandAt, LIMIT, shore } from '../world/islandTerrain'
-import type { Point, Position } from '../world/islandTerrain'
+import { breakwater, buildings, clamp, DECK, distance, docks, flowers, FOG_LINE, inWarmth, LIMIT,
+  obstructed, overArch, smooth, spawn, steps, walkingSurface, winds, windSites, type Point, type Position } from '../world/archipelagoV2'
 import { BoatController, boatDeck, cameraAxes, heading } from './boatController'
 
 export const COYOTE = .13, BUFFER = .12, HOLD = .245, STEP = 1 / 120
 export interface Controls {
-  forward: number; right: number; yaw: number; run: boolean
+  forward: number; right: number; yaw: number; run: boolean; dive?: boolean
   jump: boolean; pressed: boolean; instantSpin?: boolean; interact: boolean; flute: boolean
 }
 export const idle = (): Controls => ({ forward: 0, right: 0, yaw: 0, run: false, jump: false, pressed: false, interact: false, flute: false })
@@ -16,45 +15,48 @@ export class PlayerPhysics {
   x = spawn.x
   y = spawn.y
   z = spawn.z
-  yaw = 0
+  yaw = spawn.yaw
   vx = 0
   vy = 0
   vz = 0
   mode: Mode = 'walk'
   capacity = 1
   fluff = 1
-  silver = 0
+  tools = { sailboat: false, fishingRod: false, hagoita: false, reedFlute: false }
   dew = 0
   spin = 0
   speed = 0
+  glideDistance = 0
   held = 0
   coyote = 0
   buffer = 0
   pendingSpin = false
   song = 0
-  songAt = { ...spawn }
+  songAt: Position = { ...spawn }
   draft = ''
   lastFlower = ''
   boat = new BoatController()
   awake = new Set<string>()
   private coast = 0
-  private reefPermit = false
-  private highLaunch = false
-  private liftedHigh = false
+  readonly wallNormal = { nx: 0, nz: 0 }
+  get mantleRemaining() { return this.mantle }
   private steepEscapeAvailable = true
   millBoost = false
   grounded = 0
+  lastSafePosition: Position = { x: spawn.x, y: spawn.y, z: spawn.z }
   private wingGrace = 0
   private autoGlide = false
   private approach?: Point
   private mantle = 0
 
-  constructor(at = spawn, readonly floor = walkingSurface) {
+  constructor(at: Position & { yaw?: number } = spawn, readonly floor = walkingSurface) {
     this.x = at.x
     this.y = at.y
     this.z = at.z
     if (at.y > Math.max(0, floor(at.x, at.z)) + .06) this.mode = 'air'
-    this.reefPermit = this.mode === 'walk' && shore('reef', at.x, at.z) > 2 && at.y >= 20
+    this.yaw = at.yaw ?? spawn.yaw
+    if (this.mode === 'walk' && at.y > 0 && this.gentle(at.x, at.z))
+      this.lastSafePosition = { x: at.x, y: at.y, z: at.z }
   }
 
   get available() { return Math.max(0, this.capacity - Math.floor(this.dew)) }
@@ -89,10 +91,6 @@ export class PlayerPhysics {
       Number(east === center) + Number(west === center) + Number(south === center) + Number(north === center) === 3
   }
 
-  private resetLaunch() {
-    this.highLaunch = this.liftedHigh = this.reefPermit = false
-  }
-
   private escapeSlope() {
     const dx = this.floor(this.x - .09, this.z) - this.floor(this.x + .09, this.z)
     const dz = this.floor(this.x, this.z - .09) - this.floor(this.x, this.z + .09)
@@ -106,6 +104,7 @@ export class PlayerPhysics {
   }
 
   playFlute() {
+    if (!this.tools.reedFlute) return 0
     this.song = 1.6
     this.songAt = { x: this.x, y: this.y + .8, z: this.z }
     const before = this.awake.size
@@ -114,13 +113,13 @@ export class PlayerPhysics {
   }
 
   boardBoat() {
-    if (!this.boat.board(this)) return false
+    if (!this.tools.sailboat || !this.boat.board(this)) return false
+    this.song = 0
     this.placeOnBoat()
     return true
   }
 
   private placeOnBoat() {
-    this.resetLaunch()
     this.steepEscapeAvailable = true
     this.draft = ''
     this.mode = 'boat'
@@ -186,7 +185,6 @@ export class PlayerPhysics {
       this.fluff = this.available
     }
     const source = flowers.find(site => site.id === this.draft)!
-    if (this.y >= 23.5) this.liftedHigh = true
     if (this.y > source.y + this.flowerLift(source) || distance(this, source) > 3.5) { this.draft = ''; return }
     this.vy = Math.min(20, Math.sqrt(Math.max(0, source.y + this.flowerLift(source) - this.y) * 44) + 3)
   }
@@ -198,7 +196,7 @@ export class PlayerPhysics {
     }
     // Ease around the last buoy toward the pier. Any steering, dive or
     // jump immediately hands the wing back to the pilot.
-    if (input.right || input.forward || input.pressed) this.approach = undefined
+    if (input.right || input.forward || input.pressed || (input.dive ?? input.run)) this.approach = undefined
     if (this.approach) {
       const target = this.approach
       const turn = Math.atan2(target.x - this.x, this.z - target.z) - this.yaw
@@ -212,12 +210,15 @@ export class PlayerPhysics {
       return
     }
     this.yaw += input.right * dt * 1.85
-    const dive = Math.max(input.forward, 0), pull = Math.max(-input.forward, 0)
-    const target = dive ? 24 : pull ? 7 : 13
-    const lift = pull * clamp((this.speed - 10) * .74, 0, 6.8)
-    this.speed += (target - this.speed) * dt * (pull ? 1.1 : .82)
-    const sink = 2.25 - this.silver * .25 + dive * 8.2 + pull * 1.1
-    this.vy += (-sink + lift - this.vy) * (1 - Math.exp(-dt * (pull ? 5.5 : 4)))
+    // S bleeds off the surplus from a dive. At cruise speed there is
+    // insufficient energy to climb, even with repeated flare inputs.
+    const pull = clamp(-input.forward, 0, 1)
+    const dive = !pull && (input.dive ?? input.run)
+    const target = dive ? 24.5 : pull ? 8.3 : 13.6
+    const surplus = Math.max(0, this.speed - 13.6)
+    this.speed += (target - this.speed) * (1 - Math.exp(-dt * (pull ? .94 : 1.55)))
+    const vertical = dive ? -10.6 : -2.12 + pull * (Math.min(10, surplus * 1.55) - .65)
+    this.vy += (vertical - this.vy) * (1 - Math.exp(-dt * (pull ? 9 : 4.8)))
     const direction = heading(this.yaw)
     this.vx = direction.x * this.speed
     this.vz = direction.z * this.speed
@@ -225,10 +226,10 @@ export class PlayerPhysics {
       const range = distance(this, ring)
       const turn = Math.atan2(ring.x - this.x, this.z - ring.z) - this.yaw
       const error = Math.atan2(Math.sin(turn), Math.cos(turn))
-      if (Math.abs(error) < .54 && range < 34) {
-        this.yaw += error * dt * (input.right ? .6 : 1.48)
+      if (Math.abs(error) < .68 && range < 52) {
+        this.yaw += error * dt * (input.right ? .12 : .16)
         const glide = (ring.y - .8 - this.y) * this.speed / Math.max(3, range)
-        this.vy += (clamp(glide, -9, 5) - this.vy) * dt * 17
+        this.vy += (clamp(glide, -16, 6) - this.vy) * (1 - Math.exp(-dt * 24))
       }
       return
     }
@@ -238,21 +239,28 @@ export class PlayerPhysics {
       const dx = (wind.to.x - wind.x) / length, dz = (wind.to.z - wind.z) / length
       const along = (this.x - wind.x) * dx + (this.z - wind.z) * dz
       const lateral = (this.x - wind.x) * dz - (this.z - wind.z) * dx
-      if (along < -3 || along > length - 6 || Math.abs(lateral) > 4 || Math.abs(this.y - wind.y) > 8) continue
+      const strength = smooth(-5, 6, along) * smooth(length, length - 23, along)
+        * smooth(7, 2, Math.abs(lateral)) * smooth(16, 7, Math.abs(this.y - wind.y))
+      if (!strength) continue
       if (!input.right) {
         const turn = Math.atan2(dx, -dz) - this.yaw
-        this.yaw += Math.atan2(Math.sin(turn), Math.cos(turn)) * dt * 6.5
-        this.vx -= lateral * dz * 2
-        this.vz += lateral * dx * 2
+        this.yaw += Math.atan2(Math.sin(turn), Math.cos(turn)) * dt * 6.5 * strength
+        this.vx -= lateral * dz * 2 * strength
+        this.vz += lateral * dx * 2 * strength
       }
-      this.vx += dx * 16
-      this.vz += dz * 16
-      this.vy = Math.max(this.vy, .15)
-      if (this.y >= 23.5) this.highLaunch = true
+      this.vx += dx * 16 * strength
+      this.vz += dz * 16 * strength
+      if (!dive && !pull) {
+        const ahead = this.floor(this.x + dx * 14, this.z + dz * 14)
+        const clearance = Math.max(wind.y + 4, ahead + 5) - this.y
+        this.vy += (clamp(clearance, 0, 9) - this.vy) * (1 - Math.exp(-dt * 14 * strength))
+      }
     }
   }
 
   step(dt: number, input: Controls, ring?: Position) {
+    const startX = this.x, startZ = this.z
+    if (this.mode !== 'glide') this.glideDistance = 0
     this.wingGrace = Math.max(0, this.wingGrace - dt)
     if (input.pressed || this.mode !== 'glide' || ring || input.instantSpin) {
       this.autoGlide = false
@@ -274,7 +282,7 @@ export class PlayerPhysics {
     }
     if (input.interact) {
       const dock = docks.find(site => near(this, site.bell, 2.45))
-      if (dock) this.boat.call(dock)
+      if (dock && this.tools.sailboat) this.boat.call(dock)
       else if (this.boardBoat()) return
       else if (windSites.some(site => near(this, site, 6))) this.playFlute()
     }
@@ -283,8 +291,6 @@ export class PlayerPhysics {
     const walking = this.mode === 'walk' && this.y <= under + .08
     const swimming = this.mode === 'swim'
     const stable = walking && this.gentle(this.x, this.z)
-    if (swimming || (walking && this.y < 10)) this.resetLaunch()
-    const launching = walking && this.y >= 23.5 && islandAt(this.x, this.z)
     const wasLifting = !!this.draft
     this.updraft()
     const lifting = wasLifting || !!this.draft
@@ -313,7 +319,7 @@ export class PlayerPhysics {
       this.pendingSpin = this.autoGlide = false
       this.wingGrace = this.coyote = 0
       this.fluff--
-      this.vy = 10.6 * (1 + .12 * this.silver)
+      this.vy = 10.6
       this.spin = .42
       this.mode = 'air'
       this.buffer = 0
@@ -321,11 +327,12 @@ export class PlayerPhysics {
     if (!input.jump) { this.held = 0; this.pendingSpin = false }
     if (!this.draft && !this.coast && (this.held >= HOLD || (this.mode === 'glide' && (this.wingGrace > 0 || this.autoGlide))) && (this.mode === 'glide' || (this.mode === 'air' && this.vy <= 1))) {
       this.fly(dt, input, ring)
-      if (this.liftedHigh || (under >= 23.5 && this.y >= 23.5 && shore('reef', this.x, this.z) < 0 && islandAt(this.x, this.z))) this.highLaunch = true
     } else {
       if (this.mode === 'glide') this.mode = 'air'
       const pace = swimming ? 3.5 : input.run ? 8.6 : 5.8
-      const ease = this.coast > 0 ? 0 : 1 - Math.exp(-dt * (walking ? 20 : 7))
+      const reverse = move.x * this.vx + move.z * this.vz < -.01
+      const drag = walking || this.mode === 'climb' ? 20 : swimming || reverse ? 7 : 1.35
+      const ease = this.coast > 0 ? 0 : 1 - Math.exp(-dt * drag)
       this.vx += (move.x * pace - this.vx) * ease
       this.vz += (move.z * pace - this.vz) * ease
       if (moving && !this.coast) this.yaw = Math.atan2(move.x, -move.z)
@@ -334,13 +341,8 @@ export class PlayerPhysics {
     }
     const nextX = clamp(this.x + this.vx * dt, -LIMIT, LIMIT)
     const nextZ = clamp(this.z + this.vz * dt, -LIMIT, LIMIT)
-    const rim = shore('reef', nextX, nextZ)
-    if (rim < -1) this.reefPermit = false
-    if (rim >= -.25 && this.highLaunch && this.mode === 'glide' && this.y >= 19.5) this.reefPermit = true
-    const blocked = (x: number, z: number) => (!this.reefPermit && shore('reef', x, z) >= -.25) || obstructed(x, this.y, z, this)
+    const blocked = (x: number, z: number) => obstructed(x, this.y, z, this)
     const target = floorAt(nextX, nextZ)
-    if (this.reefPermit && rim >= 0 && this.y >= 19 && this.y < 20 && target >= this.y &&
-        (this.mode === 'glide' || this.mode === 'air')) this.y = 20
     const travel = Math.hypot(this.vx, this.vz) * dt
     const stepUp = travel * .92 + 1e-6
     // A cross-slope shuffle must not bypass the cost of climbing.
@@ -352,13 +354,24 @@ export class PlayerPhysics {
     const ahead = floorAt(this.x + move.x * .55, this.z + move.z * .55)
     // The glazed lantern has no handholds. Jump to its rim instead.
     const lamp = this.floor === walkingSurface && distance({ x: nextX, z: nextZ }, breakwater) < .91
+    // The training wall has a continuous collision ramp under its stone
+    // treads. Follow its real rise while gripping, without vaulting above it.
+    const stairGrip = this.floor === walkingSurface && Math.abs(nextX - steps[0].x) < 1.7 &&
+      this.z <= steps[0].z + .04 && this.z > steps[steps.length - 1].z && move.z < -.2 &&
+      (walking || this.mode === 'climb') && uphill && Math.abs(this.y - under) < .1
     const grabbing = !lamp && moving && !blocked(nextX, nextZ) && !this.draft && this.fluff > 0 && this.vy <= 0 &&
-      (wall || (this.mode === 'climb' && ahead > this.y + .1) || (input.run && ahead > this.y + .65))
+      (stairGrip || wall || (this.mode === 'climb' && ahead > this.y + .1) || (input.run && ahead > this.y + .65))
     if (grabbing) {
+      const nx = floorAt(nextX - .19, nextZ) - floorAt(nextX + .19, nextZ)
+      const nz = floorAt(nextX, nextZ - .19) - floorAt(nextX, nextZ + .19)
+      const norm = Math.hypot(nx, nz)
+      this.wallNormal.nx = norm ? nx / norm : -move.x
+      this.wallNormal.nz = norm ? nz / norm : -move.z
       this.mode = 'climb'
-      this.fluff = Math.max(0, this.fluff - dt * (this.y < 35 ? .87 : this.y < FOG_LINE ? 1.06 : 1.32))
+      const rise = stairGrip ? Math.max(0, target - this.y) : dt * 4.6
+      this.fluff = Math.max(0, this.fluff - rise / 4.6 * (this.y < 35 ? .87 : this.y < FOG_LINE ? 1.06 : 1.32))
       this.vy = 0
-      this.y += dt * 4.6 * (1 + this.silver * .22)
+      this.y += rise
       this.mantle = 0
     } else if (this.mode === 'climb') {
       this.mode = 'air'
@@ -375,26 +388,33 @@ export class PlayerPhysics {
       if (!blocked(nextX, this.z) && floorAt(nextX, this.z) <= this.y + 1e-6) this.x = nextX
       if (!blocked(this.x, nextZ) && floorAt(this.x, nextZ) <= this.y + 1e-6) this.z = nextZ
     }
-    const floor = this.floor(this.x, this.z)
+    if (this.mode === 'glide') this.glideDistance += Math.hypot(this.x - startX, this.z - startZ)
+    const arch = this.floor === walkingSurface && overArch(this.x, this.z)
+    const floor = arch && this.y >= 13.2 ? 13.21 : this.floor(this.x, this.z)
+    if (arch && this.y < 7.55 && this.y + this.vy * dt >= 7.55) this.vy = 0
     this.y += this.vy * dt
     const snap = (walking || this.mantle > 0) ? Math.max(.14, travel * 1.15) : 0
     if (!grabbing && this.vy <= 0 && this.y <= Math.max(0, floor) + snap) {
       this.y = Math.max(0, floor)
       this.vy = 0
       this.mode = floor < 0 ? 'swim' : 'walk'
-      this.liftedHigh = false
-      if (this.y < 10) this.resetLaunch()
       this.pendingSpin = false
       if (this.approach) {
         this.approach = undefined
         this.vx = this.vz = 0
       }
       this.grounded = floor >= 0 && this.gentle(this.x, this.z) ? this.grounded + dt : 0
-      if (this.settled) this.fluff = Math.min(this.available, this.fluff + dt * 5)
+      if (this.settled) {
+        this.fluff = Math.min(this.available, this.fluff + dt * 5)
+        if (floor > 0) {
+          this.lastSafePosition.x = this.x
+          this.lastSafePosition.y = this.y
+          this.lastSafePosition.z = this.z
+        }
+      }
     } else {
       this.grounded = 0
       if (!grabbing && this.mode !== 'glide') this.mode = 'air'
-      if (launching && launching !== 'reef' && !this.draft && !grabbing) this.highLaunch = true
     }
   }
 }

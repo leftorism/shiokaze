@@ -5,145 +5,274 @@ import { seaBreeze } from '../world/breeze'
 import { buildings, bridges, docks, lookout, onPier } from '../world/islandLayout'
 import type { Position } from '../world/islandTerrain'
 import { clamp, distance, road, smooth } from '../world/islandTerrain'
-import { GhibliComposer } from './ghibliComposer'
-import type { MusicContextState } from './ghibliComposer'
+import { GhibliComposer, themeFor } from './ghibliComposer'
+import type { MusicContextState, MusicTheme } from './ghibliComposer'
 
 export function attenuation(listener: Position, source: Position, range: number) {
   return 1 - smooth(1, range, Math.hypot(listener.x - source.x, listener.y - source.y, listener.z - source.z))
 }
 
 type Zone = 'harbor' | 'garden' | 'summit'
-type MusicScene = Pick<MusicContextState, 'island' | 'area' | 'minigame' | 'resting'> & { movementFrozen?: boolean }
-type Cue = 'flute' | 'spin' | 'pinecone' | 'glass' | 'rally' | 'ring' | 'fruit' | 'paper' | 'stamp'
+export type MusicScene = Pick<MusicContextState, 'island' | 'area' | 'minigame' | 'resting'> & {
+  movementFrozen?: boolean
+  speaking?: boolean
+  menu?: boolean
+  throttle?: number
+  footTiming?: 'auto' | 'frames'
+  oarTiming?: 'auto' | 'frames'
+}
+type AcousticWorld = {
+  buildings: Pick<typeof buildings, 'post' | 'mill' | 'court' | 'shrine'>
+  bridges: typeof bridges
+  docks: typeof docks
+  lookout: typeof lookout
+  road: typeof road
+  waterfallTiers?: { pool: Position }[]
+}
+type Cue = 'flute' | 'spin' | 'rally' | 'ring' | 'fruit' | 'paper' | 'stamp'
 const musicLevel = .72
-type Stop = (until?: number) => void
+const amplitude = (db: number) => 10 ** (db / 20)
+export const TARGET_LUFS = -18
+type Stop = (at?: number) => void
+type Stream = 'surf' | 'wind' | 'falls' | 'wake' | 'sail' | 'wings'
+const footsteps = {
+  wood: [420, .106], stone: [1380, .071], grass: [2280, .142],
+  sand: [1020, .175], water: [680, .207], rock: [840, .094],
+} as const
+export type FootSurface = keyof typeof footsteps
 const scale = [0, 2, 4, 7, 9]
 const pitch = (degree: number) => 146.83 * 2 ** (Math.floor(degree / 5) + scale[(degree % 5 + 5) % 5] / 12)
 const chords = [[0, 3, 7, 9], [-1, 2, 5, 8], [-3, 0, 4, 6], [-2, 1, 5, 7]]
 const tune = [7, 9, 10, 12, 11, 9, 8, 5, 6, 8, 9, 12, 14, 13, 10, 9, 7, 6, 5]
 
+// A side chain on the stereo programme, before the user's volume control.
+// Approximate K weighting, 400 ms blocks and a sliding gated average. Correct
+// the score slowly, never amplify a quiet paddle or chase dialogue ducking.
+function loudnessControl(audio: AudioContext, programme: AudioNode, trim: GainNode) {
+  if (!audio.createAnalyser || !audio.createChannelSplitter) return
+  const shelf = audio.createBiquadFilter(), highpass = audio.createBiquadFilter()
+  shelf.type = 'highshelf'
+  shelf.frequency.value = 1682
+  shelf.gain.value = 4
+  highpass.type = 'highpass'
+  highpass.frequency.value = 38
+  highpass.Q.value = -6
+  const split = audio.createChannelSplitter(2)
+  programme.connect(shelf).connect(highpass).connect(split)
+  const meters = [0, 1].map(channel => {
+    const meter = audio.createAnalyser()
+    meter.fftSize = Math.min(32768, 2 ** Math.ceil(Math.log2(.4 * audio.sampleRate)))
+    split.connect(meter, channel)
+    return meter
+  })
+  const samples = new Float32Array(meters[0].fftSize)
+  const n = Math.min(samples.length, Math.round(.4 * audio.sampleRate))
+  const history: number[] = []
+  let next = 0, adjustAt = 0, trimDb = 0
+  return (now: number, hold: boolean) => {
+    if (hold) {
+      history.length = 0
+      next = now + .5
+      return
+    }
+    if (now < next) return
+    next = now + .1
+    let sum = 0
+    for (const meter of meters) {
+      meter.getFloatTimeDomainData(samples)
+      for (let i = samples.length - n; i < samples.length; i++) sum += samples[i] ** 2
+    }
+    const energy = sum / n
+    if (energy < 10 ** ((-70 + .691) / 10)) return
+    history.push(energy)
+    if (history.length > 100) history.shift()
+    if (history.length < 25 || now < adjustAt) return
+    adjustAt = now + 1
+    const gate = history.reduce((a, b) => a + b, 0) / history.length / 10
+    const audible = history.filter(e => e >= gate)
+    const lufs = -.691 + 10 * Math.log10(audible.reduce((a, b) => a + b, 0) / audible.length)
+    const error = TARGET_LUFS - lufs
+    if (Math.abs(error) < .5) return
+    trimDb = clamp(trimDb + clamp(error * .15, -1, 1), -6, 18)
+    trim.gain.setTargetAtTime(amplitude(trimDb), now, 1.4)
+  }
+}
+
 export class Soundscape {
   private context?: AudioContext
-  private backgrounded = false
   private master!: GainNode
-  private effects?: GainNode
-  get sfxBus() {
-    if (!this.effects && this.context) {
-      this.effects = this.context.createGain()
-      this.effects.connect(this.master)
-    }
-    return this.effects
-  }
-  private music!: GainNode
-  private ambientBus!: GainNode
-  private ambientPaused = false
+  private volume!: GainNode
+  private musicBus!: GainNode
+  private ambienceBus!: GainNode
+  private foleyBus!: GainNode
+  private voiceBus!: GainNode
+  private uiBus!: GainNode
+  private cinematicBus!: GainNode
+  private meter?: ReturnType<typeof loudnessControl>
   private composer?: GhibliComposer
   private noise!: AudioBuffer
-  private surf!: GainNode
-  private wind!: GainNode
-  private waterfall!: GainNode
-  private voices = new Map<Stop, GainNode>()
-  private loops = new Set<Stop>()
-  private draining = new Map<Stop, GainNode | undefined>()
+  private water!: AudioBuffer
+  private voices = new Map<Stop, { bus: GainNode; start: number }>()
+  private loops = new Map<Stream, { gain: GainNode; stop: Stop }>()
+  private tails = new Map<Stop, GainNode>()
   private ambientAt = [0, 0, 0, 0]
   private openingBus?: GainNode
+  private ensemble?: GainNode
+  private backgrounded = false
+  private menu = false
+  private speaking = false
+  private frozen = false
+  private zone: Zone = 'harbor'
+  private area = ''
+  private region?: { island?: string | null; area: string }
+  private pending?: { theme: MusicTheme; since: number }
+  private foot = 0
+  private lastAutoFoot = -Infinity
+  private nextDip = 0
+  private frameDips = false
+  private rowing = false
+  private note = 0
+  private flying = false
+  private keys = new Set<string>()
+  private input?: AbortController
+
+  constructor(private readonly world: AcousticWorld = { buildings, bridges, docks, lookout, road }) {}
+  get sfxBus(): GainNode | undefined { return this.silent ? undefined : this.foleyBus }
   get musicTheme() { return this.composer?.getActiveTheme() ?? null }
   get arrangedTheme() { return this.composer?.arrangedTheme ?? null }
   get musicNotes() { return this.composer?.scheduled ?? 0 }
   get scheduled() { return this.voices.size + this.musicNotes }
   get ensembleVoices() {
-    return [...this.voices.values()].filter(bus => bus === this.ensemble).length
+    return [...this.voices.values()].filter(v => v.bus === this.ensemble).length
   }
-  private zone: Zone = 'harbor'
-  private area = ''
-  private foot = 0
-  private note = 0
-  private ensemble?: GainNode
-  private flying = false
-
   get state() { return this.context?.state ?? 'locked' }
+  private get silent() { return this.menu || this.backgrounded }
+
   unlock(journey: Expedition) {
     if (!window.AudioContext) return
     if (!this.context) {
       const audio = this.context = new window.AudioContext()
       this.master = audio.createGain()
-      this.master.gain.value = 0
-      const compressor = audio.createDynamicsCompressor()
-      this.master.connect(compressor).connect(audio.destination)
-      this.music = audio.createGain()
-      this.music.gain.value = musicLevel
-      this.music.connect(this.master)
-      this.ambientBus = audio.createGain()
-      this.ambientBus.connect(this.master)
-      this.composer = new GhibliComposer(audio, this.music)
+      const bus = () => {
+        const node = audio.createGain()
+        node.connect(this.master)
+        return node
+      }
+      this.musicBus = bus()
+      this.musicBus.gain.value = musicLevel
+      this.ambienceBus = bus()
+      this.foleyBus = bus()
+      this.voiceBus = bus()
+      this.uiBus = bus()
+      this.cinematicBus = bus()
+      const limiter = audio.createDynamicsCompressor()
+      limiter.threshold.value = -3
+      limiter.knee.value = 12
+      limiter.ratio.value = 4
+      limiter.attack.value = .003
+      limiter.release.value = .26
+      this.volume = audio.createGain()
+      this.volume.gain.value = 0
+      this.master.connect(limiter).connect(this.volume).connect(audio.destination)
+      const trim = audio.createGain()
+      trim.connect(this.musicBus)
+      this.meter = loudnessControl(audio, limiter, trim)
+      this.composer = new GhibliComposer(audio, trim)
       this.noise = audio.createBuffer(1, audio.sampleRate * 3, audio.sampleRate)
       const samples = this.noise.getChannelData(0)
       for (let index = 0; index < samples.length; index++) samples[index] = Math.random() * 2 - 1
+      // Slow irregular wave groups keep the bow washing gently at anchor.
+      // The envelope never exceeds unity, including the small hull slaps.
+      this.water = audio.createBuffer(1, audio.sampleRate * 11, audio.sampleRate)
+      const water = this.water.getChannelData(0)
+      let ripple = 0
+      for (let i = 0; i < water.length; i++) {
+        const t = i / audio.sampleRate
+        if (Math.random() < 2.1 / audio.sampleRate) ripple = Math.random()
+        ripple *= 1 - 6 / audio.sampleRate
+        const swell = .53 + .15 * Math.sin(t * 1.7) + .1 * Math.sin(t * 4.63) + .22 * ripple
+        water[i] = (Math.random() * 2 - 1) * swell
+      }
       this.adjust(journey)
     }
-    this.setBackground(false)
+    if (this.backgrounded) {
+      this.backgrounded = false
+      if (!this.menu) this.restore()
+    }
+    this.syncContext()
+    this.bindControls()
   }
-  private setBackground(hidden: boolean) {
-    this.backgrounded = hidden
+
+  // Fallback for callers that don't supply throttle in the scene.
+  private bindControls() {
+    if (this.input || this.silent || !window.addEventListener) return
+    this.input = new AbortController()
+    const { signal } = this.input
+    window.addEventListener('keydown', e => {
+      if (!this.silent && (e.code === 'KeyW' || e.code === 'KeyS')) this.keys.add(e.code)
+    }, { signal })
+    window.addEventListener('keyup', e => this.keys.delete(e.code), { signal })
+    window.addEventListener('blur', () => this.keys.clear(), { signal })
+  }
+  private syncContext() {
     const audio = this.context
     if (!audio) return
-    const transition = hidden ? audio.state === 'running' && audio.suspend() : audio.state === 'suspended' && audio.resume()
+    const silent = this.silent
+    const transition = silent ? audio.state === 'running' && audio.suspend() : audio.state === 'suspended' && audio.resume()
     if (transition) void transition.then(() => {
-      if (this.backgrounded !== hidden) this.setBackground(this.backgrounded)
+      if (silent !== this.silent) this.syncContext()
     }).catch(() => {})
   }
   adjust(journey: Expedition) {
-    if (this.context) this.master.gain.setTargetAtTime(journey.muted ? 0 : journey.volume, this.context.currentTime, .045)
+    if (this.context) this.volume.gain.setTargetAtTime(journey.muted ? 0 : journey.volume, this.context.currentTime, .045)
   }
   trackAnglingCue = (source: OscillatorNode, start: number, envelope: GainNode) => {
-    this.track(source, start, this.sfxBus, envelope)
+    this.track(source, start, this.foleyBus, [envelope])
   }
-  private track(source: AudioScheduledSourceNode, start: number, bus: GainNode | undefined, ...nodes: AudioNode[]) {
+  private track(source: AudioScheduledSourceNode, start: number, bus: GainNode, nodes: AudioNode[], stream?: Stream) {
     const release = () => {
       source.onended = null
       source.disconnect()
       for (const node of nodes) node.disconnect()
       this.voices.delete(stop)
-      this.loops.delete(stop)
-      if (this.draining.delete(stop)) {
-        if (bus && ![...this.draining.values()].includes(bus)) bus.disconnect()
-        if (this.backgrounded && !this.draining.size) this.setBackground(true)
-      }
+      if (stream) this.loops.delete(stream)
+      if (this.tails.delete(stop) && ![...this.tails.values()].includes(bus)) bus.disconnect()
     }
-    const stop: Stop = until => {
-      if (until && start < this.context!.currentTime) {
-        this.voices.delete(stop)
-        this.loops.delete(stop)
-        this.draining.set(stop, bus)
-        source.stop(until)
-        return
-      }
+    const stop = (at?: number) => {
+      if (at !== undefined) { source.stop(at); return }
       source.stop()
       release()
     }
     source.onended = release
-    if (bus) this.voices.set(stop, bus)
-    else this.loops.add(stop)
+    if (!stream) this.voices.set(stop, { bus, start })
+    return stop
   }
-  private breath(frequency: number, type: BiquadFilterType, length?: number, amount = 0) {
+  private breath(frequency: number, type: BiquadFilterType, length: number, amount: number, bus = this.foleyBus, stream?: Stream) {
     const audio = this.context!, noise = audio.createBufferSource(), filter = audio.createBiquadFilter(), gain = audio.createGain()
     filter.type = type
     filter.frequency.value = frequency
-    noise.buffer = this.noise
-    noise.loop = !length
+    filter.Q.value = .65
+    noise.buffer = stream === 'wake' ? this.water : this.noise
+    noise.loop = !!stream
     gain.gain.value = 0
-    noise.connect(filter).connect(gain).connect(length ? this.master : this.ambientBus)
+    noise.connect(filter).connect(gain).connect(bus)
     const now = audio.currentTime
-    this.track(noise, now, length ? this.master : undefined, filter, gain)
+    const stop = this.track(noise, now, bus, [filter, gain], stream)
     noise.start(now, Math.random() * 2)
-    if (length) {
+    if (stream) this.loops.set(stream, { gain, stop })
+    else {
+      gain.gain.setValueAtTime(0, now)
       gain.gain.linearRampToValueAtTime(amount, now + length * .14)
       gain.gain.exponentialRampToValueAtTime(.0001, now + length)
       noise.stop(now + length)
     }
     return gain
   }
-  private tone(frequency: number, delay: number, duration: number, level: number, type: OscillatorType = 'sine', bend = 1, output = this.master) {
+  private stream(key: Stream, hz: number, type: BiquadFilterType, level: number, fade: number, bus = this.ambienceBus) {
+    const gain = this.loops.get(key)?.gain ?? this.breath(hz, type, 0, 0, bus, key)
+    gain.gain.setTargetAtTime(level, this.context!.currentTime, fade)
+  }
+  private tone(frequency: number, delay: number, duration: number, level: number, type: OscillatorType = 'sine', bend = 1, output = this.foleyBus) {
     const audio = this.context!, sound = audio.createOscillator(), gain = audio.createGain()
     const start = audio.currentTime + delay, attack = Math.min(.06, duration * .09)
     sound.type = type
@@ -153,7 +282,7 @@ export class Soundscape {
     gain.gain.linearRampToValueAtTime(level, start + attack)
     gain.gain.exponentialRampToValueAtTime(.00004, start + duration)
     sound.connect(gain).connect(output)
-    this.track(sound, start, output, gain)
+    this.track(sound, start, output, [gain])
     sound.start(start)
     sound.stop(start + duration + .01)
   }
@@ -171,105 +300,184 @@ export class Soundscape {
     this.zone = /云顶|神乐|杉并木/.test(area) ? 'summit' : /渔港|海峡|夏滨|灯台/.test(area) ? 'harbor' : 'garden'
   }
   private landscape(player: PlayerPhysics, now: number, gust: number) {
+    const { buildings, waterfallTiers } = this.world
     const places = [buildings.post, buildings.mill, buildings.court, buildings.shrine]
-    const falls = attenuation(player, { x: -68, y: 31, z: -30 }, 32)
-    this.waterfall.gain.setTargetAtTime(falls * .18, now, .36)
+    const falls = waterfallTiers
+      ? Math.max(0, ...waterfallTiers.map(({ pool }) => attenuation(player, pool, 44)))
+      : attenuation(player, { x: buildings.mill.x + 4, y: buildings.mill.y, z: buildings.mill.z + 7 }, 32)
+    this.stream('falls', 1550, 'lowpass', falls * .085, .36)
+    this.stream('wind', 495, 'bandpass', .012 + gust * .023 + (this.zone === 'summit' ? .025 : 0), .46)
+    this.stream('surf', 740, 'lowpass', this.zone === 'harbor' ? .053 + .018 * Math.sin(now * .87) : .006, .88)
     if (this.ensemble || this.openingBus) return
+    const bus = this.ambienceBus
     places.forEach((at, index) => {
       if (now < this.ambientAt[index]) return
       const amp = attenuation(player, at, [32, 25, 35, 49][index])
       if (amp < .01) return
       this.ambientAt[index] = now + [3.6 - gust, 2.21, 1.48, 11.4][index]
       if (index === 0) {
-        this.tone(1460, 0, 1.38, amp * gust * .106)
-        this.tone(2196, .123, 1.36, amp * gust * .056)
+        this.tone(1460, 0, 1.38, amp * gust * .054, 'sine', 1, bus)
+        this.tone(2196, .123, 1.36, amp * gust * .026, 'sine', 1, bus)
       } else if (index === 1) {
-        this.tone(174, 0, .58, amp * .043, 'triangle', .63)
-        this.breath(730, 'bandpass', .34, amp * .085)
+        this.tone(174, 0, .58, amp * .035, 'triangle', .63, bus)
+        this.breath(730, 'bandpass', .34, amp * .048, bus)
       } else if (index === 2) {
-        this.tone(417, 0, .103, amp * .081, 'triangle', 1.72)
-        this.breath(1980, 'bandpass', .067, amp * .139)
+        this.tone(417, 0, .103, amp * .056, 'triangle', 1.72, bus)
+        this.breath(1980, 'bandpass', .067, amp * .043, bus)
       } else {
-        for (const [f, level] of [[176, .126], [352.8, .053], [493, .021]]) this.tone(f, 0, 7, amp * level)
+        for (const [f, level] of [[176, .081], [352.8, .035], [493, .017]]) this.tone(f, 0, 7, amp * level, 'sine', 1, bus)
       }
     })
   }
 
   callBell(listener: Position, at: Position) {
-    if (!this.context || this.backgrounded) return
+    if (!this.context || this.silent) return
     const gain = attenuation(listener, at, 14)
-    for (const [f, level] of [[702, .22], [1429, .077], [1931, .055]]) this.tone(f, 0, 2.25, gain * level)
+    for (const [f, level] of [[702, .106], [1429, .046], [1931, .031]]) this.tone(f, 0, 2.25, gain * level)
   }
 
+  private balance(fade: number) {
+    const cinematic = this.ensemble || this.openingBus
+    const music = musicLevel * (cinematic ? .18 : 1) * (this.speaking ? amplitude(-4.5) : 1)
+    this.musicBus.gain.setTargetAtTime(music, this.context!.currentTime, fade)
+  }
+  private dialogue(active: boolean) {
+    if (this.speaking === active) return
+    this.speaking = active
+    const fade = active ? .12 : .5
+    this.ambienceBus.gain.setTargetAtTime(active ? amplitude(-2) : 1, this.context!.currentTime, fade)
+    this.balance(fade)
+  }
   private foregroundBus() {
-    const audio = this.context!
-    this.music.gain.setTargetAtTime(musicLevel * .18, audio.currentTime, .06)
-    const bus = audio.createGain()
-    bus.connect(this.master)
+    const bus = this.context!.createGain()
+    bus.connect(this.cinematicBus)
     return bus
   }
 
   opening(elapsed: number) {
-    if (!this.context || this.backgrounded || this.openingBus || this.ensemble || elapsed >= 6) return
+    if (!this.context || this.silent || this.openingBus || this.ensemble || elapsed >= 6) return
     const bus = this.openingBus = this.foregroundBus()
+    this.balance(.06)
     // Leave the top note unanswered while the summit fills the frame.
     for (const [at, degree] of [[.15, 8], [.59, 10], [1.14, 11], [1.83, 13], [2.52, 14]]) {
       if (elapsed <= at + .1) this.pluck(degree, Math.max(0, at - elapsed), 'summit', bus, 1.45)
     }
   }
 
+  private selectRegion(scene: MusicScene, now: number) {
+    const next = { island: scene.island, area: scene.area ?? (scene.island ? '' : this.area) }
+    const theme = themeFor(next)
+    if (!this.region || theme === themeFor(this.region)) {
+      this.region = next
+      this.pending = undefined
+    } else if (theme !== this.pending?.theme) {
+      this.pending = { theme, since: now }
+    } else if (now >= this.pending.since + 2.4) {
+      this.region = next
+      this.pending = undefined
+    }
+    return this.region
+  }
+
   update(player: PlayerPhysics, paused: boolean, seconds: number, scene: MusicScene = {}) {
     const audio = this.context
     if (!audio || !this.composer || this.backgrounded) return
+    const modal = (id: string) => typeof document === 'undefined' ? undefined :
+      (document.getElementById(id) as HTMLDialogElement | null)?.open
+    const speaking = scene.speaking ?? (paused && (modal('conversation') ?? this.speaking))
+    const menu = scene.menu ?? (paused && (modal('menu') ?? !speaking))
+    if (menu !== this.menu) {
+      this.menu = menu
+      if (menu) this.silence()
+      else this.restore()
+      this.syncContext()
+    }
+    if (this.silent) return
+    if (!this.input) this.bindControls()
+    this.dialogue(speaking)
+    this.frozen = !!(paused || speaking || this.ensemble || this.openingBus || scene.resting || scene.movementFrozen)
     this.score(scene.area ?? this.area, player.mode)
-    const exclusive = !!this.ensemble || !!this.openingBus
+    const now = audio.currentTime
     this.composer.setContextState({
-      island: scene.island, area: this.area, minigame: scene.minigame, resting: scene.resting,
-      mode: player.mode, speed: player.speed, paused,
+      ...this.selectRegion(scene, now), minigame: scene.minigame, resting: scene.resting,
+      mode: player.mode, speed: player.speed, paused: false,
     })
-    if (paused !== this.ambientPaused) {
-      this.ambientPaused = paused
-      this.ambientBus.gain.setTargetAtTime(paused ? 0 : 1, audio.currentTime, .025)
+    if (audio.state !== 'running') return
+    this.composer.tick(now)
+    this.meter?.(now, !!(speaking || this.ensemble || this.openingBus || scene.resting))
+    this.landscape(player, now, seaBreeze(seconds).gust)
+    this.sailing(player, scene, now)
+    if (this.flying && !this.frozen) {
+      this.stream('wings', 630, 'bandpass', .04 * clamp((player.speed - 8) / 16, .24, 1), .24, this.foleyBus)
+    } else this.loops.get('wings')?.stop()
+    if (this.frozen || player.riding || now < this.foot || scene.footTiming === 'frames') return
+    const speed = Math.hypot(player.vx, player.vz)
+    if (speed < .9 && player.mode !== 'climb') return
+    if (player.mode !== 'swim' && player.mode !== 'walk' && player.mode !== 'climb') return
+    const { docks, bridges, lookout, road } = this.world
+    const wood = docks.some(dock => onPier(dock, player.x, player.z)) || bridges.some(site =>
+      Math.abs(site.z - player.z) <= 1 && Math.abs(site.x - player.x) <= site.span / 2) || distance(player, lookout) < 4
+    const material = player.mode === 'swim' ? 'water' : player.mode === 'climb' ? 'rock' : wood ? 'wood' :
+      road(player.x, player.z).stairs ? 'stone' : player.y <= 2.4 ? 'sand' : 'grass'
+    this.playFoot(material, speed)
+    this.lastAutoFoot = now
+    this.foot = now + (player.mode === 'swim' ? .48 : clamp(1.64 / speed, .19, .42))
+  }
+  private sailing(player: PlayerPhysics, scene: MusicScene, now: number) {
+    this.rowing = false
+    if (!player.riding) {
+      this.loops.get('wake')?.stop()
+      this.loops.get('sail')?.stop()
+      this.nextDip = 0
+      return
     }
-    if (paused || audio.state !== 'running') return
-    this.composer.tick(audio.currentTime)
-    if (!this.loops.size) {
-      this.surf = this.breath(740, 'lowpass')
-      this.wind = this.breath(495, 'bandpass')
-      this.waterfall = this.breath(1900, 'lowpass')
+    const speed = Math.abs(player.boat.speed)
+    const wake = .008 + .024 * smooth(0, 14, speed)
+    this.stream('wake', 570, 'lowpass', wake, .24, this.foleyBus)
+    if (player.boat.sailing) {
+      this.stream('sail', 960, 'bandpass', .004 + .006 * smooth(6.5, 14, speed), .5, this.foleyBus)
+      return
     }
-    const now = audio.currentTime, dive = this.flying ? clamp((player.speed - 8) / 16, .24, 1) : 0
-    const { gust } = seaBreeze(seconds)
-    this.landscape(player, now, gust)
-    this.wind.gain.setTargetAtTime(.012 + gust * .023 + .16 * dive + .06 * Number(this.zone === 'summit'), now, .46)
-    this.surf.gain.setTargetAtTime(this.zone === 'harbor' ? .076 + .035 * Math.sin(now * .87) : .006, now, .88)
-    if (exclusive || scene.resting || scene.movementFrozen || now < this.foot) return
-    const speed = player.riding ? Math.abs(player.boat.speed) : Math.hypot(player.vx, player.vz)
-    if (speed < .9) return
-    if (player.riding || player.mode === 'swim') {
-      this.breath(1200, 'lowpass', .52, .32)
-      this.tone(221, .08, .215, .056, 'sine', .47)
-      this.foot = now + (player.riding ? .68 : .48)
-    } else if (player.mode === 'walk' || player.mode === 'climb') {
-      const wood = docks.some(dock => onPier(dock, player.x, player.z)) || bridges.some(site => Math.abs(site.z - player.z) <= 1 && Math.abs(site.x - player.x) <= site.span / 2) || distance(player, lookout) < 4
-      const stone = road(player.x, player.z).stairs || player.mode === 'climb'
-      this.breath(wood ? 610 : stone ? 2100 : 3400, 'bandpass', wood ? .08 : stone ? .066 : .155, .132)
-      this.tone(wood ? 203 : stone ? 120 : 85, 0, .127, wood ? .106 : .048, 'sine', 1.51)
-      this.foot = now + clamp(1.64 / speed, .19, .42)
-    }
+    this.loops.get('sail')?.stop()
+    const throttle = scene.throttle ?? (Number(this.keys.has('KeyW')) - Number(this.keys.has('KeyS')))
+    this.frameDips = scene.oarTiming === 'frames'
+    this.rowing = !this.frozen && (this.frameDips ? player.boat.rowing : !!throttle)
+    if (this.rowing && scene.oarTiming !== 'frames' && now >= this.nextDip) this.onOarDip()
+  }
+  onOarDip = () => {
+    const audio = this.context
+    if (!audio || this.silent || this.speaking || !this.rowing || this.frozen || audio.currentTime < this.nextDip) return
+    this.breath(610 + 120 * Math.random(), 'lowpass', .43, .068)
+    this.nextDip = audio.currentTime + (this.frameDips ? .35 : 1.35)
+  }
+  private playFoot(surface: FootSurface, speed: number, side?: 'L' | 'R') {
+    const [center, duration] = footsteps[surface]
+    const frequency = center * (.91 + .18 * Math.random())
+    const peak = .045 + .01 * clamp(Math.abs(speed) / 8.6, 0, 1)
+    this.breath(frequency, surface === 'water' || surface === 'sand' ? 'lowpass' : 'bandpass',
+      duration * (side === 'L' ? .97 : side === 'R' ? 1.03 : 1), peak)
+  }
+  stepFoot = (surface: FootSurface, side?: 'L' | 'R', speed = 5.8) => {
+    const audio = this.context
+    if (!audio || this.silent || this.speaking || this.frozen || this.ensemble || this.openingBus || this.loops.has('wake')) return
+    // Leave a grace window for the next animation frame. Do not double a
+    // contact which arrived in the same frame as a legacy automatic step.
+    this.foot = audio.currentTime + .62
+    if (audio.currentTime - this.lastAutoFoot >= .09) this.playFoot(surface, speed, side)
   }
   speak(name: keyof typeof neighborsBook, text: string) {
-    if (!this.context || this.backgrounded) return
+    if (!this.context || this.silent || !text) return
+    this.dialogue(true)
+    for (const [stop, v] of this.voices) if (v.bus === this.voiceBus) stop()
     const base = neighborsBook[name].pitch
-    for (let index = 0; index < 5; index++) {
-      const tone = base * (1 + text.charCodeAt(index % text.length) % 6 / 16)
-      this.tone(tone, index * .109, .16, .086, 'triangle', index % 2 ? .91 : 1.13)
-      this.tone(tone * 2, index * .109, .085, .034)
+    for (let i = 0; i < (text.length > 12 ? 3 : 2); i++) {
+      const pitch = base * (.94 + text.charCodeAt(i % text.length) % 7 * .018)
+      this.tone(pitch, i * .165, .23, .052, 'sine', i % 2 ? .96 : 1.04, this.voiceBus)
     }
   }
   firework(listener: Position, source: Position) {
-    const bus = this.sfxBus
-    if (!bus || this.backgrounded) return
+    const bus = this.cinematicBus
+    if (!bus || this.silent) return
     const range = Math.hypot(listener.x - source.x, listener.y - source.y, listener.z - source.z)
     const delay = range / 343, power = .155 / (1 + (range / 170) ** 2)
     // Stagger the low thump and quieter, longer reflections from the surrounding cliffs.
@@ -279,37 +487,39 @@ export class Soundscape {
     }
   }
   cue(cue: Cue) {
-    if (!this.context || this.backgrounded) return
+    if (!this.context || this.silent) return
     switch (cue) {
       case 'rally':
-        this.breath(2040, 'bandpass', .067, .37)
-        this.tone(346, 0, .182, .29, 'sine', 1.63)
-        this.tone(754, 0, .091, .14, 'triangle')
+        this.breath(2040, 'bandpass', .067, .069)
+        this.tone(346, 0, .182, .089, 'sine', 1.63)
+        this.tone(754, 0, .091, .051, 'triangle')
         break
       case 'spin':
-        this.breath(1900, 'bandpass', .33, .226)
+        this.breath(1900, 'bandpass', .33, .061)
         this.tone(612, 0, .31, .085, 'sine', .44)
         break
       case 'stamp':
-        this.breath(940, 'bandpass', .085, .22)
-        this.tone(168, .012, .14, .12, 'sine', 1.55, this.sfxBus)
+        this.breath(940, 'bandpass', .085, .065, this.uiBus)
+        this.tone(168, .012, .14, .06, 'sine', 1.55, this.uiBus)
         break
-      case 'paper': this.breath(2700, 'bandpass', .24, .175); break
+      case 'paper': this.breath(2700, 'bandpass', .24, .048, this.uiBus); break
       case 'flute': {
         const frequency = pitch(10 + this.note++ % 5)
         this.breath(1260, 'bandpass', .48, .055)
-        for (const partial of [1,2,3]) this.tone(frequency * partial, 0, 1.34, .157 / partial ** 2, 'sine', .965)
+        for (const partial of [1,2,3]) this.tone(frequency * partial, 0, 1.34, .095 / partial ** 2, 'sine', .965)
         break
       }
       default: {
-        const notes = { pinecone: [7,10], glass: [10,14,17], ring: [7,10,12], fruit: [5,7,9,12,15] }[cue]
-        notes.forEach((note, index) => this.pluck(note, index * .073, cue === 'pinecone' ? 'garden' : 'summit', this.master, 1.27))
+        const notes = cue === 'ring' ? [7,10,12] : [5,7,9,12,15]
+        notes.forEach((note, index) => this.pluck(note, index * .073, 'summit', this.uiBus, .87))
       }
     }
   }
-  perform(full: boolean) {
-    if (!this.context || this.backgrounded || this.ensemble || this.openingBus) return
+  perform(full: boolean, voices = 7) {
+    if (!this.context || this.silent || this.ensemble || this.openingBus) return
     const bus = this.ensemble = this.foregroundBus()
+    const layers = clamp(Math.floor(voices), 1, 7)
+    this.balance(.06)
     if (full) this.pluck(12, .94, 'summit', bus)
     const start = full ? 1.45 : .36
     tune.slice(0, full ? tune.length : 12).forEach((degree, index) => {
@@ -318,47 +528,71 @@ export class Soundscape {
       this.pluck(degree, delay + .04, 'summit', bus, .73)
       if (!full) return
       const chord = chords[Math.floor(index / 4) % chords.length]
-      this.pluck(chord[index % 4], delay, 'garden', bus, 1.35)
-      this.pluck(chord[(index + 2) % 4], delay + .275, 'harbor', bus)
-      if (index % 4 === 0) for (const note of chord) this.tone(pitch(note - 5), delay, 3.8, .068, 'triangle', 1, bus)
+      if (layers >= 2) this.pluck(chord[index % 4], delay, 'garden', bus, 1.35)
+      if (layers >= 3) this.pluck(chord[(index + 2) % 4], delay + .275, 'harbor', bus)
+      if (layers >= 4 && index % 4 === 0) this.tone(pitch(chord[0] - 5), delay, 3.8, .068, 'triangle', 1, bus)
+      if (layers >= 5 && index % 4 === 0) for (const note of chord.slice(1))
+        this.tone(pitch(note - 5), delay, 3.8, .052, 'triangle', 1, bus)
+      if (layers >= 6 && index % 2 === 0) this.tone(pitch(chord[2]), delay + .14, 1.1, .038, 'sine', 1, bus)
+      if (layers >= 7 && index % 4 === 3) this.pluck(degree + 5, delay + .275, 'summit', bus, .38)
     })
     if (full) for (const note of [0,3,7,10,15]) this.pluck(note, 12 + note * .035, 'summit', bus, 1.25)
   }
   end(all = false) {
     const bus = this.ensemble ?? this.openingBus
     const now = this.context?.currentTime ?? 0
-    const until = !all && this.context?.state === 'running' ? now + .025 : undefined
-    if (bus && until) {
+    const keepTail = !all && this.context?.state === 'running'
+    if (bus && keepTail && bus === this.openingBus) {
       bus.gain.setValueAtTime(bus.gain.value, now)
-      bus.gain.linearRampToValueAtTime(0, until)
+      bus.gain.linearRampToValueAtTime(0, now + .025)
+    }
+    for (const [stop, v] of this.voices) {
+      if (!all && v.bus !== bus) continue
+      if (bus && keepTail && v.start < now) {
+        // Only the opening can be skipped with a short fade. Summit partials
+        // retain their original release envelopes and scheduled stop times.
+        this.voices.delete(stop)
+        this.tails.set(stop, bus)
+        if (bus === this.openingBus) stop(now + .025)
+      } else stop()
     }
     if (all) {
       this.composer?.stopAll()
-      if (!this.backgrounded) for (const stop of this.draining.keys()) stop()
-      for (const stop of this.loops) stop()
+      for (const stop of this.tails.keys()) stop()
+      for (const loop of this.loops.values()) loop.stop()
       this.ambientAt.fill(0)
-      this.foot = 0
+      this.foot = this.nextDip = 0
+      this.lastAutoFoot = -Infinity
+      this.region = this.pending = undefined
+      this.frozen = this.rowing = false
+      this.input?.abort()
+      this.input = undefined
+      this.keys.clear()
+      this.meter?.(now, true)
     }
-    for (const [stop, output] of this.voices) {
-      if (all || output === bus) stop(until)
-    }
-    if (this.context && (this.ensemble || this.openingBus)) {
-      this.music.gain.setTargetAtTime(musicLevel, this.context.currentTime, .42)
-    }
-    if (bus && ![...this.draining.values()].includes(bus)) bus.disconnect()
+    if (bus && ![...this.tails.values()].includes(bus)) bus.disconnect()
     this.ensemble = this.openingBus = undefined
+    if (all && this.speaking) this.dialogue(false)
+    else if (bus) this.balance(.5)
+  }
+  private silence() {
+    const now = this.context!.currentTime
+    this.end(true)
+    for (const bus of [this.master, this.musicBus, this.ambienceBus]) {
+      bus.gain.cancelScheduledValues(now)
+      bus.gain.setValueAtTime(0, now)
+    }
+  }
+  private restore() {
+    const now = this.context!.currentTime
+    this.master.gain.setTargetAtTime(1, now, .025)
+    this.ambienceBus.gain.setTargetAtTime(1, now, .12)
+    this.balance(.12)
   }
   background() {
     if (this.backgrounded || !this.context) return
     this.backgrounded = true
-    this.end()
-    if (this.context.state === 'running') {
-      const now = this.context.currentTime
-      this.ambientPaused = true
-      this.ambientBus.gain.setTargetAtTime(0, now, .005)
-      for (const stop of this.loops) stop(now + .025)
-    }
-    this.end(true)
-    if (!this.draining.size) this.setBackground(true)
+    this.silence()
+    this.syncContext()
   }
 }

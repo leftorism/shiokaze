@@ -1,19 +1,22 @@
 import * as THREE from 'three'
 import type { PlayerPhysics } from '../player/playerPhysics'
-import { rings } from '../game/activities'
+import { rings, paddleAngle } from '../game/activities'
 import type { Minigame } from '../game/activities'
 import { group } from '../world/model'
 import { createGLBPropsFactory } from '../world/glbSceneUpgrade'
 import { model } from '../render/models'
-import { buildings } from '../world/islandLayout'
-import { aura } from './trinkets'
+import { buildings } from '../world/archipelagoV2'
+import { aura } from './festival'
 
-export function summerGames(scene: THREE.Scene, avatar: THREE.Group, factory = createGLBPropsFactory(model)) {
+export function summerGames(scene: THREE.Scene, avatarSocket: THREE.Object3D, factory = createGLBPropsFactory(model)) {
   const court = group(scene), playerBat = factory.create('HagoitaPaddle'), dogBat = factory.create('HagoitaPaddle')
   const ball = factory.create('Shuttlecock')
-  avatar.add(playerBat)
   court.add(dogBat, ball)
-  playerBat.position.set(-.52, .88, .16)
+  avatarSocket.add(playerBat)
+  playerBat.visible = false
+  playerBat.position.set(0, 0, 0)
+  const swing = new THREE.Quaternion(), axis = new THREE.Vector3(0, 0, 1)
+  const face = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI / 2)
   ball.add(aura(0xffdd8e, .49))
   const mark = new THREE.Mesh(new THREE.RingGeometry(.83, 1, 48), new THREE.MeshBasicMaterial({ color: 0xfff7ad, side: THREE.DoubleSide }))
   mark.rotation.x = -Math.PI / 2
@@ -38,7 +41,9 @@ export function summerGames(scene: THREE.Scene, avatar: THREE.Group, factory = c
       mark.position.set(game.target.x, buildings.court.y + .08, game.target.z)
       mark.scale.setScalar((game.canHit(player) ? 1.24 : .98) + Math.sin(seconds * 9) * .08)
       mark.material.color.setHex(game.canHit(player) ? 0x36ffc1 : game.incoming ? 0xfff388 : 0xfff8ee)
-      playerBat.rotation.x = .42 + Math.sin(game.swing * 10) * 1.58
+      // Cancel the wrist's twist while keeping the handle exactly at HandToolR.
+      avatarSocket.getWorldQuaternion(playerBat.quaternion).invert()
+        .multiply(swing.setFromAxisAngle(axis, paddleAngle(game.swing))).multiply(face)
       dogBat.position.set(game.dog.x + .37, game.dog.y + .85, game.dog.z + .55)
       dogBat.rotation.set(.44 + Math.sin(game.dogSwing * 10) * 1.57, Math.PI / 2, 0, 'YXZ')
     }

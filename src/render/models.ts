@@ -1,5 +1,6 @@
 import * as THREE from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
+import { clone as cloneSkeleton } from 'three/addons/utils/SkeletonUtils.js'
 import { gouache } from './pixelRenderer'
 
 export const libraries = [
@@ -12,7 +13,7 @@ export const houseModels = {
   ryokan: 'OnsenRyokan', glass: 'GlassWorkshop',
 } as const
 const houses = new Set<string>(Object.values(houseModels))
-const structures = new Set([...houses, 'Lighthouse', 'TaikoBridge', 'Waterwheel', 'Torii', 'Belfry', 'FishingSkiff'])
+const structures = new Set([...houses, 'Lighthouse', 'TaikoBridge', 'Waterwheel', 'MillAqueduct', 'SeaArch', 'Torii', 'Belfry', 'FishingSkiff'])
 let originals = new Map<Library, THREE.Group>()
 
 export function joint(root: THREE.Object3D, name: string) {
@@ -72,6 +73,13 @@ export async function loadModels(read?: (name: Library) => ArrayBuffer | Promise
     try {
       const gltf = read ? await loader.parseAsync(await read(name), '') :
         await loader.loadAsync(`${import.meta.env.BASE_URL}models/${name}.glb`)
+      // GLTFLoader keeps clips outside the scene. Attach them to their own
+      // asset so each cloned skiff / mill can bind an independent mixer.
+      for (const clip of gltf.animations) {
+        const target = THREE.PropertyBinding.parseTrackName(clip.tracks[0].name).nodeName
+        const asset = gltf.scene.children.find(child => child.getObjectByName(target))
+        asset?.animations.push(clip)
+      }
       return [name, paintModel(gltf.scene, name)] as const
     } catch (cause) {
       throw new Error(`无法加载 ${name}.glb`, { cause })
@@ -83,7 +91,7 @@ export async function loadModels(read?: (name: Library) => ArrayBuffer | Promise
 export function model(library: Library, name: string, parent?: THREE.Object3D) {
   const source = originals.get(library)
   if (!source) throw new Error(`${library}.glb 尚未加载`)
-  const root = joint(source, name).clone()
+  const root = cloneSkeleton(joint(source, name))
   parent?.add(root)
   return root
 }

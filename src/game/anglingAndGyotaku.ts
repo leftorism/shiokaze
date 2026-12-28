@@ -1,18 +1,19 @@
 import * as THREE from 'three'
 import { heading } from '../player/boatController'
 import type { Mode } from '../player/playerPhysics'
-import { arch, bridgeDeck, docks, onPier, seaGate } from '../world/islandLayout'
-import { clamp, distance, islandIds, LIMIT, mix, shore, smooth, terrainHeight, terraces } from '../world/islandTerrain'
-import type { Island, Point, Position } from '../world/islandTerrain'
+import { arch, bridgeDeck, docks, onPier, seaGate, seaArchPillars, clamp, distance, islandIds, LIMIT,
+  mix, shore, smooth, terrainHeight, terraces, waterfallTiers, type Island, type Point, type Position } from '../world/archipelagoV2'
 
 export type AnglingMood = 'day' | 'sunset' | 'night'
 /** Pass PlayerPhysics directly, or supply a small snapshot. Yaw zero faces north (−Z). */
 export interface Angler extends Position {
   yaw: number
+  song?: number
   mode?: Mode
   boat?: { speed: number }
   onBoat?: boolean
   boatSpeed?: number
+  tools?: { fishingRod: boolean }
 }
 
 export const GYOTAKU_SPECIES = [
@@ -20,9 +21,9 @@ export const GYOTAKU_SPECIES = [
     note: '银线一闪，像谁把一枚小匙落进了海里。', ink: '#244d60', wash: '#83b9b2', accent: '#deaa49' },
   { id: 'tai', name: '鸟居绯彩鲷', minCm: 23, maxCm: 72, hint: '海上朱鸟居 · 白石拱门',
     note: '两颊的朱砂，和鸟居上晒暖的漆一个颜色。', ink: '#913e3b', wash: '#ed8875', accent: '#dfae46' },
-  { id: 'yamame', name: '竹溪山女鱼', minCm: 10, maxCm: 29, hint: '竹溪水车 · 太鼓桥下清潭',
+  { id: 'yamame', name: '竹溪山女鱼', minCm: 10, maxCm: 29, hint: '竹溪 · 三级瀑布清潭',
     note: '每转一圈水车，背上就多跳过一粒碎光。', ink: '#2e5553', wash: '#8da98c', accent: '#d27551' },
-  { id: 'koi', name: '落樱花瓣鲤', minCm: 32, maxCm: 88, hint: '樱见汤岛 · 落樱岸',
+  { id: 'koi', name: '落樱花瓣鲤', minCm: 32, maxCm: 88, hint: '樱见汤岛 · 落樱暖湾',
     note: '花瓣都漂远了，还有三片逆着潮水往回游。', ink: '#893f52', wash: '#edabb2', accent: '#c54b40' },
   { id: 'ayu', name: '岚山金香鱼', minCm: 13, maxCm: 32, hint: '红叶岚岛 · 枫影浅湾',
     note: '鳃边一笔藤黄，趁着秋天还没来就画好了。', ink: '#755027', wash: '#d5a64f', accent: '#b54f27' },
@@ -39,12 +40,11 @@ export const GYOTAKU_SPECIES = [
 ] as const
 export type GyotakuSpecies = typeof GYOTAKU_SPECIES[number]
 export type GyotakuId = GyotakuSpecies['id']
-export type GyotakuRecords = Partial<Record<GyotakuId, { maxCm: number; count: number }>>
-export const GYOTAKU_MILESTONES = [
-  { kinds: 4, pinecones: 4, title: '听水初印' },
-  { kinds: 8, pinecones: 8, title: '四岛巡潮人' },
-  { kinds: 10, pinecones: 10, title: '十景放流名人' },
-] as const
+export type GyotakuRecords = Partial<Record<GyotakuId, { maxCm: number; count: number; offshore?: boolean }>>
+// These species occur only beyond the home island's fishing grounds.
+const outerPrints: GyotakuId[] = ['tai', 'koi', 'ayu', 'ribbon', 'seahorse', 'dragon']
+export const islandPrintCount = (records: GyotakuRecords) =>
+  outerPrints.filter(id => records[id]).length + Number(!!records.jelly?.offshore)
 
 const isMap = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -64,6 +64,7 @@ export function restoreGyotakuRecords(input: unknown): GyotakuRecords {
     if (typeof cm !== 'number' || !Number.isFinite(cm) || cm < minCm * .5 || cm > maxCm * 2.5) continue
     const count = isMap(entry) ? entry.count : 1
     records[id] = { maxCm: cm, count: typeof count === 'number' && Number.isSafeInteger(count) && count > 0 ? count : 1 }
+    if (id === 'jelly' && isMap(entry) && entry.offshore === true) records[id]!.offshore = true
   }
   return records
 }
@@ -81,18 +82,16 @@ export interface GyotakuCatch {
   maxCm: number
   first: boolean
   newBest: boolean
-  reward?: typeof GYOTAKU_MILESTONES[number]
 }
 
-/** Mutates just the album. Credit reward.pinecones once, on the catch event. */
-export function recordGyotaku(records: GyotakuRecords, species: GyotakuSpecies, cm: number): GyotakuCatch {
+export function recordGyotaku(records: GyotakuRecords, species: GyotakuSpecies, cm: number, spot?: AnglingSpot): GyotakuCatch {
   if (!Number.isFinite(cm) || cm <= 0) throw new RangeError('Invalid gyotaku length')
   const previous = records[species.id]
   const maxCm = Math.max(previous?.maxCm ?? 0, cm)
   records[species.id] = { maxCm, count: (previous?.count ?? 0) + 1 }
-  const kinds = gyotakuCount(records)
-  return { species, cm, maxCm, first: !previous, newBest: !previous || cm > previous.maxCm,
-    reward: previous ? undefined : GYOTAKU_MILESTONES.find(level => level.kinds === kinds) }
+  if (species.id === 'jelly' && (previous?.offshore || (spot && (spot.island !== 'main' ||
+      spot.area === 'arch' || spot.area === 'torii')))) records.jelly!.offshore = true
+  return { species, cm, maxCm, first: !previous, newBest: !previous || cm > previous.maxCm }
 }
 
 export type AnglingArea = 'pool' | 'harbor' | 'torii' | 'arch' | 'north' | 'spring' | 'autumn' | 'reef' | 'strait' | 'coast'
@@ -106,8 +105,6 @@ export type AnglingTarget = AnglingSpot & Position
 const [poolX, poolZ, poolFloor, poolRX, poolRZ] = terraces.pool
 const inPool = (x: number, z: number) => ((x - poolX) / poolRX) ** 2 + ((z - poolZ) / poolRZ) ** 2 <= 1
 
-// Beyond the shore mesh terrainHeight can be a flat −3. Use the signed coastline
-// distance, not the mesh's skirt height, to distinguish deep water.
 function offshore(point: Point) {
   let island: Island = 'main', metres = Infinity
   for (const id of islandIds) {
@@ -120,20 +117,22 @@ function offshore(point: Point) {
 export function anglingWaterAt(point: Point, onBoat = false, mood: AnglingMood = 'day'): AnglingTarget | null {
   const { x, z } = point
   if (!Number.isFinite(x) || !Number.isFinite(z) || Math.max(Math.abs(x), Math.abs(z)) > LIMIT) return null
-  if (inPool(x, z)) {
+  const basin = waterfallTiers.find(({ pool }) => distance(point, pool) <= 2.6)
+  if (basin || inPool(x, z)) {
     if (onBoat || bridgeDeck(x, z) !== undefined) return null
-    return { x, z, y: poolFloor + .08, island: 'main', area: 'pool', onBoat, mood }
+    return { x, z, y: basin?.pool.y ?? poolFloor, island: 'main', area: 'pool', onBoat, mood }
   }
+  if (seaArchPillars.some(p => distance(point, p) <= p.radius)) return null
   if (terrainHeight(x, z) >= -.35 || docks.some(dock => onPier(dock, x, z, .12))) return null
   const { island, metres } = offshore(point)
   let area: AnglingArea
   if (distance(point, seaGate) <= 18) area = 'torii'
   else if (distance(point, arch) <= 16) area = 'arch'
   else if (island === 'reef' && metres <= 27) area = 'reef'
-  else if (island === 'main' && z < -95 && metres <= 22) area = 'north'
-  else if (island === 'main' && Math.abs(x) <= 15 && z >= 67 && z <= docks[0].end + 8) area = 'harbor'
+  else if (island === 'main' && z < -250 && metres <= 27) area = 'north'
+  else if (island === 'main' && Math.abs(x) <= 40 && z >= 58 && z <= docks[0].end + 8) area = 'harbor'
+  else if ((island === 'spring' || island === 'autumn') && metres <= 24) area = island
   else if (metres > 21 || (onBoat && metres >= 8)) area = 'strait'
-  else if (island === 'spring' || island === 'autumn') area = island
   else area = 'coast'
   return { x, z, y: 0, island: area === 'strait' ? null : island, area, onBoat, mood }
 }
@@ -144,16 +143,17 @@ const stopped = (player: Angler) => Math.abs(player.boat?.speed ?? player.boatSp
 const canStand = (player: Angler) => aboard(player) ? stopped(player) : !player.mode || player.mode === 'walk'
 
 export function findCastTarget(player: Angler, mood: AnglingMood = 'day'): AnglingTarget | null {
-  if (!canStand(player)) return null
+  if (player.tools?.fishingRod === false || !canStand(player)) return null
   const forward = heading(player.yaw)
-  let pool: AnglingTarget | null = null
+  let pool: AnglingTarget | null = null, nearest = Infinity
   for (let range = 7.5; range >= 2.5; range -= .25) {
     const point = { x: player.x + forward.x * range, z: player.z + forward.z * range }
     const target = anglingWaterAt(point, aboard(player), mood)
-    if (!target) continue
+    if (!target || Math.abs(target.y - player.y) > 5) continue
     if (target.area !== 'pool') return target
     // Aim inside the little pool rather than placing the float on the far lip.
-    if (!pool || distance(target, { x: poolX, z: poolZ }) < distance(pool, { x: poolX, z: poolZ })) pool = target
+    const d = Math.min(distance(target, { x: poolX, z: poolZ }), ...waterfallTiers.map(t => distance(target, t.pool)))
+    if (d < nearest) { nearest = d; pool = target }
   }
   return pool
 }
@@ -188,12 +188,12 @@ export function pickGyotakuSpecies(spot: AnglingSpot, records: GyotakuRecords = 
   return pool[Math.min(pool.length - 1, Math.floor(roll(random) * pool.length))]
 }
 
-export const ANGLING_TIMING = { cast: .56, minWait: 1.2, maxWait: 3.2, nibble: .2, hook: .95, release: 1.8 } as const
+export const ANGLING_TIMING = { cast: .56, minWait: 1.2, maxWait: 3.2, nibble: .2, hook: .95, rise: .52, splash: 1.48, release: 1.8 } as const
 const timing = ANGLING_TIMING
 // A sum of 57 frames at 60 Hz can fall a few ulps short of .95 seconds.
 // Use the same boundary for phase queries, edge-triggered cues and expiry.
 const reached = (seconds: number, threshold: number) => seconds + 1e-9 >= threshold
-export type AnglingPhase = 'idle' | 'casting' | 'waiting' | 'nibbling' | 'biting' | 'catch'
+export type AnglingPhase = 'idle' | 'casting' | 'waiting' | 'nibbling' | 'biting' | 'lifting' | 'catch' | 'returning'
 export type AnglingEvent =
   | { type: 'blocked' | 'cast' | 'land' | 'nibble' | 'bite' | 'miss' | 'release'; message: string }
   | { type: 'catch'; message: string; catch: GyotakuCatch }
@@ -230,20 +230,24 @@ export class AnglingController {
   get phase(): AnglingPhase {
     const cast = this.current
     if (!cast) return 'idle'
-    if (cast.caught) return 'catch'
+    if (cast.caught) {
+      const age = cast.elapsed - cast.caught.at
+      return !reached(age, timing.rise) ? 'lifting' : reached(age, .96) ? 'returning' : 'catch'
+    }
     if (!reached(cast.elapsed, timing.cast)) return 'casting'
     if (reached(cast.elapsed, cast.biteAt)) return 'biting'
     return cast.nibbles.some(at => reached(cast.elapsed, at) && !reached(cast.elapsed, at + timing.nibble)) ? 'nibbling' : 'waiting'
   }
 
   cast(player: Angler, mood: AnglingMood = 'day') {
-    if (this.current) return false
+    if (this.current || player.tools?.fishingRod === false) return false
     const target = findCastTarget(player, mood)
     if (!target) {
       this.emit({ type: 'blocked', message: aboard(player) && !stopped(player)
         ? '等小帆船停稳，再把浮标送出去吧。' : '站稳脚，朝着开阔的水面试试吧。' })
       return false
     }
+    if (player.song !== undefined) player.song = 0
     const wait = mix(timing.minWait, timing.maxWait, roll(this.random))
     const nibbles = (roll(this.random) < .5 ? [.64] : [.32, .72]).map(t => timing.cast + wait * t)
     const { x, y, z } = player
@@ -256,8 +260,9 @@ export class AnglingController {
     const cast = this.current
     if (!cast) return
     this.current = null
-    this.emit(cast.caught ? { type: 'release', message: '拓好了，游回去吧。' }
-      : { type: 'miss', message: '鱼儿吐泡泡游走啦' })
+    if (!cast.caught) this.emit({ type: 'miss', message: '鱼儿吐泡泡游走啦' })
+    else if (reached(cast.elapsed - cast.caught.at, timing.splash))
+      this.emit({ type: 'release', message: '拓好了，游回去吧。' })
   }
 
   reel() {
@@ -266,11 +271,10 @@ export class AnglingController {
     if (this.phase !== 'biting') { this.cancel(); return }
     const species = pickGyotakuSpecies(cast.target, this.records, this.random)
     const cm = Math.round(mix(species.minCm, species.maxCm, roll(this.random)) * 10) / 10
-    const result = recordGyotaku(this.records, species, cm)
+    const result = recordGyotaku(this.records, species, cm, cast.target)
     cast.caught = { ...result, at: cast.elapsed }
     const label = result.first ? '新鱼拓' : result.newBest ? '刷新最长纪录' : '又见面啦'
-    const prize = result.reward ? ` · ${result.reward.title} ＋${result.reward.pinecones} 松果` : ''
-    this.emit({ type: 'catch', catch: result, message: `${label} · ${species.name} ${cm.toFixed(1)} cm${prize}` })
+    this.emit({ type: 'catch', catch: result, message: `${label} · ${species.name} ${cm.toFixed(1)} cm` })
     return result
   }
 
@@ -281,6 +285,7 @@ export class AnglingController {
 
   /** Call before passing jump/interact to PlayerPhysics. True consumes this keydown. */
   handleKey(code: string, player: Angler, mood: AnglingMood = 'day', repeat = false) {
+    if (player.tools?.fishingRod === false) return false
     if (code !== 'KeyF' && !(this.current && (code === 'Space' || code === 'KeyE'))) return false
     if (repeat) return this.active
     if (!this.current) return this.cast(player, mood)
@@ -420,17 +425,19 @@ function makeSpecimen({ id, ink, wash, accent }: GyotakuSpecies) {
   return model
 }
 
-export function createAnglingRig(scene: THREE.Scene) {
+export function createAnglingRig(scene: THREE.Scene, rodTip?: THREE.Object3D) {
   const root = new THREE.Group()
   root.name = '竹竿 · 十景闲钓'
   root.visible = false
   scene.add(root)
-  const rod = makeBamboo(), bobber = makeBobber(), mark = biteMark()
+  // Standalone previews supply no avatar. In game the wrist owns the only rod.
+  const rod = rodTip ? undefined : makeBamboo(), bobber = makeBobber(), mark = biteMark()
   const stroke = new THREE.BufferAttribute(new Float32Array(25 * 3), 3).setUsage(THREE.DynamicDrawUsage)
   const line = new THREE.Line(new THREE.BufferGeometry().setAttribute('position', stroke),
     new THREE.LineBasicMaterial({ color: '#fffbe0', transparent: true, opacity: .81, depthWrite: false }))
   line.frustumCulled = false
-  root.add(rod, bobber, mark, line)
+  if (rod) root.add(rod)
+  root.add(bobber, mark, line)
 
   const ripples = Array.from({ length: 4 }, () => {
     const ring = new THREE.Mesh(new THREE.RingGeometry(.961, 1, 56),
@@ -466,11 +473,13 @@ export function createAnglingRig(scene: THREE.Scene) {
     const peckAge = elapsed - nibbleAt
     const dip = Math.sin(Math.PI * clamp(peckAge / timing.nibble, 0, 1))
     const pull = smooth(0, .24, lift)
-    const angle = .36 + 1.34 * (1 - smooth(0, .58, flight)) + .78 * pull - .18 * smooth(1.1, 1.65, lift)
-      + .024 * Math.sin(4 * elapsed) - .054 * dip - (caught ? 0 : .11 * smooth(0, .1, biteAge))
-    rod.position.set(player.x + .24 * dx - .29 * dz, player.y + .91, player.z + .24 * dz + .29 * dx)
-    rod.rotation.set(angle - Math.PI / 2, -yaw, 0, 'YXZ')
-    tip.set(0, 2.31, 0).applyQuaternion(rod.quaternion).add(rod.position)
+    if (rod) {
+      const angle = .36 + 1.34 * (1 - smooth(0, .58, flight)) + .78 * pull - .18 * smooth(1.1, 1.65, lift)
+        + .024 * Math.sin(4 * elapsed) - .054 * dip - (caught ? 0 : .11 * smooth(0, .1, biteAge))
+      rod.position.set(player.x + .24 * dx - .29 * dz, player.y + .91, player.z + .24 * dz + .29 * dx)
+      rod.rotation.set(angle - Math.PI / 2, -yaw, 0, 'YXZ')
+      tip.set(0, 2.31, 0).applyQuaternion(rod.quaternion).add(rod.position)
+    } else rodTip!.getWorldPosition(tip)
 
     const sink = .49 * smooth(0, .105, biteAge)
     const bobY = target.y + .061 + .036 * Math.sin(elapsed * 4.5) - .126 * dip - sink
@@ -496,7 +505,7 @@ export function createAnglingRig(scene: THREE.Scene) {
     mark.position.set(player.x, player.y + 2.16 + .1 * Math.sin(13 * biteAge), player.z)
     mark.scale.setScalar(1 + .33 * (1 - smooth(0, .22, biteAge)))
 
-    const returnAt = timing.release - .32
+    const returnAt = timing.splash
     const splashAge = caught ? (lift >= returnAt ? lift - returnAt : lift) : biteAge
     const ripple = (index: number, age: number, life: number, radius: number) => {
       const ring = ripples[index]
@@ -535,7 +544,7 @@ export function createAnglingRig(scene: THREE.Scene) {
       root.add(fish)
     }
     fish.visible = true
-    const rise = clamp(lift / .52, 0, 1), fall = clamp((lift - .96) / (returnAt - .96), 0, 1)
+    const rise = clamp(lift / timing.rise, 0, 1), fall = clamp((lift - .96) / (returnAt - .96), 0, 1)
     const height = (1 - (1 - rise) ** 2) * (1 - fall * fall)
     const travel = smooth(0, .51, lift) * (1 - smooth(.96, returnAt, lift))
     fish.position.set(mix(target.x, player.x + dx * 1.55, travel),
@@ -704,11 +713,6 @@ export function renderGyotakuSVG(id: GyotakuId, record: { maxCm: number; count: 
 
 export function renderGyotakuGalleryHTML(input: GyotakuRecords) {
   const records = restoreGyotakuRecords(input), kinds = gyotakuCount(records)
-  const badges = GYOTAKU_MILESTONES.map(level => {
-    const earned = kinds >= level.kinds
-    return `<span data-earned="${earned}" style="border:1px solid currentColor;border-radius:3px;padding:4px 7px;color:${earned ? '#a33123' : '#736957'}">
-      ${earned ? '✓' : level.kinds + ' 景'}　${level.title} · ${level.pinecones} 松果</span>`
-  }).join('')
   const prints = GYOTAKU_SPECIES.map(({ id, hint }, index) => {
     const record = records[id]
     if (record) return `<article data-gyotaku="${id}" style="box-shadow:0 3px 8px #58380c20">${renderGyotakuSVG(id, record)}</article>`
@@ -721,7 +725,6 @@ export function renderGyotakuGalleryHTML(input: GyotakuRecords) {
       <strong style="font-size:1.24em;letter-spacing:.1em">魚拓 · 十景放流帖</strong><span>已拓 ${kinds} / 10 景</span>
     </header>
     <p style="font-size:.88em">朝水面按 F 抛竿，等「！」出现再按 F、空格或 E。只留一纸拓印，送它回水里。</p>
-    <div style="display:flex;gap:6px;flex-wrap:wrap;font-size:.81em;margin-bottom:14px">${badges}</div>
     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:14px">${prints}</div>
   </section>`
 }
@@ -762,8 +765,10 @@ export function playAnglingCue(bus: AudioNode, type: AnglingEvent['type'], track
 
 /** Optional single mount. Use handleKey(event.code, player, mood, event.repeat)
  * before gameplay controls and step(dt, player) once per unpaused frame.
- * Persist controller.records alongside the host's pinecone balance on 'catch'. */
-export function createAnglingSystem(scene: THREE.Scene, options: AnglingOptions & { effectsBus?: AudioNode; trackCue?: TrackCue } = {}) {
+ * Persist controller.records on 'catch'. */
+export function createAnglingSystem(scene: THREE.Scene, options: AnglingOptions & {
+  effectsBus?: AudioNode; trackCue?: TrackCue; rodTip?: THREE.Object3D
+} = {}) {
   const controller = new AnglingController({
     ...options,
     onEvent(event) {
@@ -771,7 +776,7 @@ export function createAnglingSystem(scene: THREE.Scene, options: AnglingOptions 
       if (options.effectsBus) playAnglingCue(options.effectsBus, event.type, options.trackCue)
     },
   })
-  const rig = createAnglingRig(scene)
+  const rig = createAnglingRig(scene, options.rodTip)
   return {
     controller, rig,
     handleKey: controller.handleKey.bind(controller),

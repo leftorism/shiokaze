@@ -1,96 +1,116 @@
-import { afterAll, beforeAll, expect, vi } from 'vitest'
-import * as THREE from 'three'
+import { afterAll, beforeAll, beforeEach, expect, vi } from 'vitest'
+import { JSDOM } from 'jsdom'
+import type { PixelRenderer } from '../src/render/pixelRenderer'
 import { Expedition } from '../src/game/expedition'
+import type { Position } from '../src/world/archipelagoV2'
+import { Soundscape } from '../src/audio/soundscape'
+import { CameraRig } from '../src/player/cameraRig'
+import { createAudioBackend } from './audioHarness'
+import html from '../index.html?raw'
 
-// Run the real main.ts bindings and fixed-step loop without a GPU or browser.
-// Only the rendering backends, frame scheduling and DOM surface are stand-ins.
-let focused: Control | undefined
-class Control extends EventTarget {
-  style = {}
-  dataset: Record<string, string> = {}
-  getContext() { return null }
-  open = false
-  hidden = false
-  innerHTML = ''
-  children: Control[] = []
-  attributes = new Map<string, string>()
-  classList = { add() {}, remove() {}, toggle() {}, contains: () => false }
-  onclick?: () => void
-  click() { this.onclick?.() }
-  inert = false
-  focus() { focused = this }
-  blur() { if (focused === this) focused = undefined }
-  contains(target: Control): boolean { return this === target || this.children.some(child => child.contains(target)) }
-  getBoundingClientRect() { return { left: 0, top: 0, width: 1280, height: 720 } }
-  remove() {}
-  setAttribute(k: string, v: string) { this.attributes.set(k, v) }
-  getAttribute(k: string) { return this.attributes.get(k) }
-  showModal() { this.open = true }
-  close() { this.open = false; this.dispatchEvent(new Event('close')) }
-  append(...children: Control[]) { this.children.push(...children) }
-  replaceChildren() { this.children = [] }
-  querySelectorAll(selector: string) { return selector === 'nav button' ? tabs.slice(0, this.innerHTML.includes('纪念贺卡') ? 9 : 8) : this.children }
-  querySelector(selector: string) {
-    if (selector === '#wear') return null
-    return selector === 'button' ? this.children[0] : control(selector)
-  }
+export let journey: Expedition
+export let rig: CameraRig
+export let sound: Soundscape
+export let avatar: ReturnType<typeof import('../src/player/sugarGliderAvatar').sugarGliderAvatar>
+export let fishing: ReturnType<typeof import('../src/game/anglingAndGyotaku').createAnglingSystem>
+export let world: ReturnType<typeof import('../src/world/worldBuilder').buildWorld>
+export const backend = createAudioBackend()
+export const draw = vi.fn<PixelRenderer['draw']>()
+export const state = () => JSON.parse(window.render_game_to_text())
+export const control = (id: string) => document.getElementById(id)!
+export function advance(ms = 25) {
+  if (backend.audio?.state === 'running') backend.audio.advance(backend.audio.currentTime + ms / 1000)
+  window.advanceTime(ms)
 }
-const tabs = Array.from({length:9}, () => new Control())
-const nodes = new Map<string, Control>()
-function control(id: string) {
-  if (!nodes.has(id)) nodes.set(id, new Control())
-  return nodes.get(id)!
+export function send(code: string, type = 'keydown') {
+  const target = document.activeElement ?? document.body
+  return target.dispatchEvent(new KeyboardEvent(type, { code, bubbles: true, cancelable: true }))
 }
-const browser = new EventTarget()
-const drawWorld = vi.fn()
-let journey: Expedition
-const state = () => JSON.parse(window.render_game_to_text())
-const advance = (ms = 25) => window.advanceTime(ms)
-function send(code: string, type = 'keydown') {
-  return browser.dispatchEvent(Object.assign(new Event(type, {cancelable:true}), {code}))
-}
-function tap(code: string, ms = 25) {
+export function tap(code: string, ms = 25) {
   send(code)
   advance(ms)
   send(code, 'keyup')
 }
+export function release(...keys: string[]) {
+  for (const key of keys) send(key, 'keyup')
+}
+// Set up a distant checkpoint. All movement from it uses the game's fixed-step loop.
+export function standAt({ x, y, z }: Position, yaw = 0) {
+  const p = journey.player
+  p.boat.underway = false
+  Object.assign(p, { x, y, z, yaw, mode: 'walk', grounded: 0, vx: 0, vy: 0, vz: 0, draft: '', song: 0 })
+  rig.yaw = yaw
+  advance(150)
+}
+export function visibility(hidden: boolean) {
+  Object.defineProperty(document, 'hidden', { configurable: true, value: hidden })
+  document.dispatchEvent(new Event('visibilitychange'))
+}
 
 export function useSession() {
   beforeAll(async () => {
-    vi.stubGlobal('window', Object.assign(browser, { setTimeout: () => 0 }))
-    vi.stubGlobal('innerWidth', 1280)
-    vi.stubGlobal('innerHeight', 720)
-    vi.stubGlobal('requestAnimationFrame', () => 0)
-    const values = new Map<string, string>()
-    vi.stubGlobal('localStorage', {
-      getItem: (k: string) => values.get(k) ?? null, setItem: (k: string, v: string) => values.set(k, v),
-      removeItem: (k: string) => values.delete(k),
+    // Load the actual DOM, GLBs, scene, actor rigs, activities and audio graph.
+    // jsdom has no native modal stack, canvas rendering or Web Audio device.
+    const { window: page } = new JSDOM(html, { url: 'http://localhost/', pretendToBeVisual: true })
+    for (const key of ['window', 'document', 'localStorage', 'innerWidth', 'innerHeight', 'Event', 'KeyboardEvent',
+      'HTMLCanvasElement', 'HTMLDialogElement', 'AbortController'] as const) vi.stubGlobal(key, page[key])
+    Object.assign(page, { AudioContext: backend.Audio })
+    Object.assign(HTMLDialogElement.prototype, {
+      showModal(this: HTMLDialogElement) { this.open = true },
+      close(this: HTMLDialogElement) {
+        this.open = false
+        this.blur()
+        ;(this.querySelector(':focus') as HTMLElement | null)?.blur()
+        this.dispatchEvent(new Event('close'))
+      },
     })
-    vi.stubGlobal('HTMLButtonElement', Control)
-    vi.stubGlobal('document', Object.assign(new EventTarget(), {
-      body: control('body'), getElementById: control, createElement: () => new Control(),
-    }))
-    Object.defineProperty(document, 'activeElement', { get: () => focused })
-    const score = vi.spyOn(Expedition.prototype, 'updateScore')
-    const models = await import('../src/render/models')
-    vi.spyOn(models, 'loadModels').mockResolvedValue() // GLBs loaded by models.setup.mjs
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      createRadialGradient: () => ({ addColorStop() {} }), fillRect() {},
+    } as unknown as CanvasRenderingContext2D)
+    vi.stubGlobal('requestAnimationFrame', () => 0)
     const pixel = await import('../src/render/pixelRenderer')
     vi.doMock('../src/render/pixelRenderer', () => ({ ...pixel, PixelRenderer: class {
-      renderer = { domElement: control('game') }
       style = 0
       resize(index = this.style) { this.style = index }
-      draw() {}
-    }}))
-    vi.doMock('../src/world/worldBuilder', () => ({ buildWorld: () => ({ scene:new THREE.Scene(), update:drawWorld }) }))
-    vi.doMock('../src/entities/trinkets', () => ({ souvenirs: () => vi.fn() }))
-    vi.doMock('../src/entities/summer', () => ({ summerGames: () => vi.fn() }))
-    vi.doMock('../src/entities/festival', () => ({ festival: () => vi.fn() }))
+      draw = draw
+    } }))
+    const models = await import('../src/render/models')
+    vi.spyOn(models, 'loadModels').mockResolvedValue() // Preloaded by models.setup.mjs.
+    const build = vi.spyOn(await import('../src/world/worldBuilder'), 'buildWorld')
+    const glider = vi.spyOn(await import('../src/player/sugarGliderAvatar'), 'sugarGliderAvatar')
+    const angling = vi.spyOn(await import('../src/game/anglingAndGyotaku'), 'createAnglingSystem')
+    const score = vi.spyOn(Expedition.prototype, 'updateScore')
+    const opening = vi.spyOn(CameraRig.prototype, 'opening')
+    const mix = vi.spyOn(Soundscape.prototype, 'update')
     await import('../src/main')
+    world = build.mock.results[0].value
+    avatar = glider.mock.results[0].value
+    fishing = angling.mock.results[0].value
     journey = score.mock.instances[0] as Expedition
-    expect(state().opening).toBe(0)
+    sound = mix.mock.instances[0] as Soundscape
+    rig = opening.mock.instances[0] as CameraRig
+    expect(build).toHaveBeenCalledWith({ onOarDip: sound.onOarDip })
+    expect(state()).toMatchObject({ opening: 0, seconds: 0, camera: { view: 'opening' } })
+    expect(control('loading').hidden).toBe(true)
     advance(6000)
     expect(state().camera.view).toBe('follow')
+  }, 30000)
+  beforeEach(() => {
+    window.dispatchEvent(new Event('blur'))
+    if (document.hidden) visibility(false)
+    if (state().opening < 6) tap('Space')
+    if (state().dialogue || state().journalOpen || state().rest || rig.view || state().performance ||
+        state().minigame || fishing.controller.active) tap('Escape')
+    if (!control('menu').hasAttribute('open')) tap('Escape')
+    control('newJourney').click()
+    control('resetSave').click()
+    tap('Space', 0)
+    expect(state()).toMatchObject({ onboarding: 'meet_songbo', action: '与松伯交谈', opening: 6 })
   })
-  afterAll(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
+  afterAll(() => {
+    sound?.end(true)
+    window.close()
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
 }
-export { advance, browser, control, drawWorld, focused, journey, send, state, tabs, tap }

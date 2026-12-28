@@ -1,0 +1,654 @@
+import * as THREE from 'three'
+import { clone } from 'three/addons/utils/SkeletonUtils.js'
+import { joint, model } from '../render/models'
+import { seaBreeze } from '../world/breeze'
+import { wrist as rallyGrip } from '../game/activities'
+import type { PlayerPhysics } from './playerPhysics'
+
+export type Outfit = 'hat'
+type Side = 'L' | 'R'
+type Contact = (side: Side, speed: number) => void
+export interface SugarGliderOptions {
+  onFootstep?: Contact
+  /** Optional, unmodified GLTFLoader scene or Hefeng armature. */
+  source?: THREE.Object3D
+}
+export interface GliderPose {
+  seated?: boolean
+  wallNormal?: { nx: number; nz: number }
+  mantle?: number | boolean
+  /** Normalized pilot inputs. With no input, infer from vertical velocity. */
+  dive?: number
+  flare?: number
+  smile?: number
+  flute?: boolean
+  swing?: number
+  fishing?: { cast?: number; lift?: number; tension?: number }
+  paddlePhase?: number
+  grips?: Record<Side, THREE.Vector3>
+  rally?: boolean
+}
+type Motion = Pick<PlayerPhysics, 'x' | 'y' | 'z' | 'yaw' | 'vy' | 'mode'> &
+  Partial<Pick<PlayerPhysics, 'vx' | 'vz' | 'speed' | 'spin' | 'song' | 'shadowY' | 'floor' | 'riding'>> &
+  { boat?: { speed: number; sailing?: boolean; rowing?: boolean } }
+
+const { sin, cos, PI, exp, hypot, sqrt, min, max, abs } = Math
+const tau = 2 * PI
+const rad = PI / 180
+const clamp = (x: number, low = 0, high = 1) => min(high, max(low, x))
+const mix = (a: number, b: number, t: number) => a + (b - a) * t
+function smooth(x: number, a = 0, b = 1) {
+  const t = clamp((x - a) / (b - a))
+  return t * t * (3 - 2 * t)
+}
+const wrap = (a: number) => Math.atan2(sin(a), cos(a))
+const V = THREE.Vector3, Q = THREE.Quaternion
+const up = new V(0, 1, 0)
+const idleCurl = [-.093, .085, .314, .34, .35, .34, .35]
+const runningCurl = [-.12, .155, .282, .331, .267, .212, .16]
+// Absolute headings describe a curl around the seated haunch. Small negative
+// proximal pitches lower the brush to the floor before the tip turns forward.
+const seatYaw = [1.10, 1.64, 2.17, 2.63, 3.11, 3.58, 3.95]
+const seatPitch = [-.218, -.133, .005, .018, .026, .055, .144]
+
+// Exact critically damped step, including velocity. Changing the target halfway
+// through a transition (notably a cancelled glide) never resets the spring.
+class Spring {
+  x = 0
+  velocity = 0
+  advance(target: number, dt: number, frequency = 24) {
+    const error = this.x - target
+    const impulse = this.velocity + error * frequency
+    const falloff = exp(-frequency * dt)
+    this.x = target + (error + impulse * dt) * falloff
+    this.velocity = (this.velocity - frequency * impulse * dt) * falloff
+    return this.x
+  }
+}
+
+// The library's gouache material normally handles instancing only. Keep its
+// shared time, fog and shadow uniforms, but skin both positions and normals.
+function skinPaint(paint: THREE.Material) {
+  if (!(paint instanceof THREE.ShaderMaterial) || paint.vertexShader.includes('skinning_vertex')) return paint
+  const material = new THREE.ShaderMaterial({
+    uniforms: paint.uniforms, defines: paint.defines, vertexColors: paint.vertexColors, side: paint.side,
+    name: 'HefengPigment', fragmentShader: paint.fragmentShader,
+    vertexShader: '#include <skinning_pars_vertex>\n' + paint.vertexShader
+      .replace('vec4 local=vec4(position,1.);', [
+        '#include <beginnormal_vertex>', '#include <skinbase_vertex>', '#include <skinnormal_vertex>',
+        '#include <begin_vertex>', '#include <skinning_vertex>', 'vec4 local=vec4(transformed,1.);',
+      ].join('\n')).replace('vec3 normalObject=normal;', 'vec3 normalObject=objectNormal;'),
+  })
+  return material
+}
+
+function instance(source?: THREE.Object3D) {
+  const template = source ? joint(source, 'Hefeng') : model('hefeng', 'Hefeng')
+  // model() returns an Object3D.clone() whose skeleton still references the
+  // library's bones. Relink this disposable template before SkeletonUtils.clone.
+  if (!source) template.traverse(node => {
+    if (node instanceof THREE.SkinnedMesh) {
+      const skin = node.skeleton.clone()
+      skin.bones = skin.bones.map(b => joint(template, b.name) as THREE.Bone)
+      node.skeleton = skin
+    }
+  })
+  const animal = clone(template)
+  animal.updateMatrixWorld(true)
+  const bones: Record<string, THREE.Bone> = {}
+  const rest: Record<string, THREE.Vector3> = {}
+  const meshes: THREE.SkinnedMesh[] = []
+  animal.traverse(node => {
+    if (node instanceof THREE.Bone) {
+      bones[node.name] = node
+      rest[node.name] = new V().setFromMatrixPosition(node.matrixWorld)
+    } else if (node instanceof THREE.SkinnedMesh) meshes.push(node)
+  })
+  if (!meshes.length || !bones.Pelvis) throw new Error('Hefeng 需要 v2 蒙皮模型')
+  // Blender aims each bone's local Y down its link. Rebase the clone once
+  // into parallel game axes for analytic IK. Bind positions never move.
+  for (const b of Object.values(bones)) {
+    b.quaternion.identity()
+    b.position.copy(rest[b.name])
+    if (b.parent instanceof THREE.Bone) b.position.sub(rest[b.parent.name])
+  }
+  animal.updateMatrixWorld(true)
+  const skeleton = new THREE.Skeleton(meshes[0].skeleton.bones)
+  const paints = new Map<THREE.Material, THREE.Material>()
+  function material(m: THREE.Material) {
+    if (!paints.has(m)) paints.set(m, skinPaint(m))
+    return paints.get(m)!
+  }
+  for (const mesh of meshes) {
+    mesh.bind(skeleton, mesh.matrixWorld)
+    mesh.material = Array.isArray(mesh.material) ? mesh.material.map(material) : material(mesh.material)
+    mesh.frustumCulled = false
+  }
+  return { animal, bones, rest, skeleton, paints }
+}
+
+// Two rigid links with a continuous pole plane. The forearm and hand rotations
+// below are relative to their parents, so the socket inherits no elbow twist.
+function chain(a: THREE.Bone, b: THREE.Bone, c: THREE.Bone) {
+  const l1 = b.position.length(), l2 = c.position.length()
+  const first = b.position.clone().normalize(), second = c.position.clone().normalize()
+  const axis = new V(), hinge = new V(), lower = new V(), plane = new V()
+  const qa = new Q(), qb = new Q()
+  return (target: THREE.Vector3, pole: THREE.Vector3, end: THREE.Quaternion) => {
+    const d = clamp(target.length(), abs(l1 - l2) + .001, l1 + l2 - .0001)
+    axis.copy(target).normalize()
+    const along = (l1 * l1 - l2 * l2 + d * d) / (2 * d)
+    plane.copy(pole).addScaledVector(axis, -axis.dot(pole)).normalize()
+    hinge.copy(axis).multiplyScalar(along).addScaledVector(plane, sqrt(max(0, l1 * l1 - along * along)))
+    lower.copy(axis).multiplyScalar(d).sub(hinge)
+    qa.setFromUnitVectors(first, hinge.normalize())
+    qb.setFromUnitVectors(second, lower.normalize())
+    a.quaternion.copy(qa)
+    b.quaternion.copy(qa).invert().multiply(qb)
+    c.quaternion.copy(qb).invert().multiply(end)
+  }
+}
+
+function ribbon(parent: THREE.Group, sign: number) {
+  const count = 32, lifetime = .24
+  const positions = new THREE.BufferAttribute(new Float32Array(count * 6), 3).setUsage(THREE.DynamicDrawUsage)
+  const colors = new THREE.BufferAttribute(new Float32Array(count * 8), 4).setUsage(THREE.DynamicDrawUsage)
+  const geometry = new THREE.BufferGeometry()
+  const triangles: number[] = []
+  const points = Array.from({ length: count }, () => ({ p: new V(), time: -Infinity }))
+  let cursor = 0, last = -Infinity
+  for (let i = 2; i < count * 2; i += 2) triangles.push(i - 2, i - 1, i, i, i - 1, i + 1)
+  geometry.setIndex(triangles)
+  geometry.setAttribute('position', positions)
+  geometry.setAttribute('color', colors)
+  const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({
+    transparent: true, side: THREE.DoubleSide, vertexColors: true, depthWrite: false, forceSinglePass: true,
+  }))
+  mesh.frustumCulled = mesh.visible = false
+  mesh.name = 'Wingtip' + (sign > 0 ? 'L' : 'R')
+  parent.add(mesh)
+  const axis = new V(), local = new V(), inverse = new THREE.Matrix4()
+  return (wrist: THREE.Bone, t: number, opacity: number, reset: boolean) => {
+    if (reset || opacity < .003 || t - last > lifetime) {
+      for (const p of points) p.time = -Infinity
+      mesh.visible = false
+      last = -Infinity
+      if (opacity < .003) return
+    }
+    if (t - last >= 1 / 125) {
+      cursor = (cursor + 1) % count
+      last = t
+    }
+    const head = points[cursor]
+    head.p.set(0, 0, -.035).applyMatrix4(wrist.matrixWorld)
+    head.time = t
+    inverse.copy(parent.matrixWorld).invert()
+    axis.set(sign, .28, 0).transformDirection(wrist.matrixWorld).transformDirection(inverse)
+    let used = 0
+    for (; used < count; used++) {
+      const sample = points[(cursor - used + count) % count]
+      const age = (t - sample.time) / lifetime
+      if (age > 1) break
+      local.copy(sample.p).applyMatrix4(inverse)
+      const width = .012 * (1 - age) * (.53 + .47 * sin(PI * age))
+      for (let j = 0; j < 2; j++) {
+        const i = used * 2 + j, w = (j * 2 - 1) * width
+        positions.setXYZ(i, local.x + w * axis.x, local.y + w * axis.y, local.z + w * axis.z)
+        colors.setXYZW(i, .89, 1, .98, opacity * (1 - age) ** 1.65 * (j ? .82 : .4))
+      }
+    }
+    geometry.setDrawRange(0, max(0, used - 1) * 6)
+    mesh.visible = used > 1
+    positions.needsUpdate = colors.needsUpdate = true
+  }
+}
+
+function contactShadow(parent: THREE.Group, foot: boolean) {
+  const geometry = new THREE.RingGeometry(.0001, 1, 24, 5)
+  geometry.rotateX(-PI / 2)
+  const vertices = geometry.getAttribute('position')
+  const color = new THREE.BufferAttribute(new Float32Array(vertices.count * 4), 4)
+  for (let i = 0; i < vertices.count; i++) {
+    const radius = hypot(vertices.getX(i), vertices.getZ(i))
+    color.setXYZW(i, 1, 1, 1, (1 - radius * radius) ** 2)
+  }
+  geometry.setAttribute('color', color)
+  const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({
+    color: 0x183145, vertexColors: true, transparent: true, depthWrite: false,
+    polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2,
+  }))
+  mesh.name = foot ? 'PawShadow' : 'BodyShadow'
+  parent.add(mesh)
+  const normal = up.clone(), local = new V(), inverse = new Q()
+  return (p: THREE.Vector3, ground: number, surface: THREE.Vector3, dt: number, height: number) => {
+    normal.lerp(surface, 1 - exp(-24 * dt)).normalize()
+    local.copy(p)
+    local.y = ground + .018
+    parent.worldToLocal(local)
+    mesh.position.copy(local)
+    mesh.quaternion.setFromUnitVectors(up, normal).premultiply(inverse.copy(parent.quaternion).invert())
+    const scale = foot ? .216 : .68 + min(.24, height * .029)
+    mesh.scale.set(scale, 1, scale * (foot ? 1.14 : .92))
+    mesh.material.opacity = (foot ? .51 : .38) * exp(-height * (foot ? 7 : .32))
+    mesh.visible = mesh.material.opacity > .002
+  }
+}
+
+function accessories(hat: THREE.Object3D) {
+  hat.visible = false
+  return function setOutfits(worn: ReadonlySet<Outfit> | boolean) {
+    hat.visible = typeof worn === 'boolean' ? worn : worn.has('hat')
+  }
+}
+
+// A flexible bamboo rod in socket coordinates. The tip can also anchor a line.
+function fishingRod(socket: THREE.Bone) {
+  const geometry = new THREE.CylinderGeometry(.005, .017, 1.44, 6, 14).translate(0, .6, 0)
+  const vertices = geometry.getAttribute('position')
+  const original = vertices.clone()
+  const rod = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ color: 0xb66733 }))
+  rod.name = 'FishingRod'
+  const tip = new THREE.Object3D()
+  tip.name = 'RodTip'
+  rod.add(tip)
+  socket.add(rod)
+  rod.visible = false
+  return (amount: number, cast: number, lift: number, tension: number) => {
+    rod.visible = amount > .002
+    if (!rod.visible) return
+    rod.scale.setScalar(amount)
+    rod.rotation.x = .83 - lift * .84 + cast * .88
+    const bend = .98 * tension + .22 * cast
+    for (let i = 0; i < vertices.count; i++) {
+      const y = original.getY(i), u = max(0, y / 1.32)
+      vertices.setY(i, y - .22 * bend * bend * u ** 4)
+      vertices.setZ(i, original.getZ(i) + .53 * bend * u ** 3)
+    }
+    vertices.needsUpdate = true
+    tip.position.set(0, 1.32 - .22 * bend * bend, .53 * bend)
+  }
+}
+
+/** One half-cycle per travelled step. The first part is planted, with equal
+ * and opposite ground velocity. The return arc has zero lift at contact. */
+function footprint(phase: number, step: number) {
+  const u = (phase % 2 + 2) % 2, reach = min(.285, step * .264)
+  const stance = 2 * reach / step
+  if (u <= stance) return { forward: reach - u * step, lift: 0 }
+  const t = (u - stance) / (2 - stance)
+  return { forward: reach * (2 * smooth(t) - 1), lift: sin(PI * t) ** 2 }
+}
+
+export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOptions | Contact = {}) {
+  const config = typeof options === 'function' ? { onFootstep: options } : options
+  const { animal, bones: b, rest, skeleton, paints } = instance(config.source)
+  const root = new THREE.Group()
+  root.name = 'HefengPlayer'
+  root.add(animal)
+  scene.add(root)
+  const pelvis = b.Pelvis, spine = b.Spine, chest = b.Chest, head = b.Head
+  const tail = Array.from({ length: 7 }, (_, i) => b['Tail' + (i + 1)])
+  const hat = joint(animal, 'Hat'), flute = joint(animal, 'Flute')
+  const setOutfits = accessories(hat)
+  const toolSocket = b.HandToolR, rod = fishingRod(toolSocket)
+  const bodyShadow = contactShadow(root, false)
+  const limbs = (['L', 'R'] as const).map(side => {
+    const s = side === 'L' ? 1 : -1
+    const shoulder = b['Shoulder' + side], upper = b['UpperArm' + side], wrist = b['Wrist' + side]
+    const thigh = b['Thigh' + side], ankle = b['Ankle' + side], foot = b['Foot' + side]
+    return {
+      side, s, shoulder, upper, wrist, thigh, ankle, foot,
+      armIK: chain(upper, b['Forearm' + side], wrist),
+      legIK: chain(thigh, b['Shin' + side], ankle),
+      mid: b['PatagiumMid' + side], edge: b['PatagiumEdge' + side],
+      trail: ribbon(root, s), shadow: contactShadow(root, true),
+    }
+  })
+  const rig = {
+    torso: pelvis, pelvis, spine, chest, head, tail, bones: b, flute,
+    armL: b.UpperArmL, armR: b.UpperArmR, legs: [b.ThighL, b.ThighR],
+    wristL: b.WristL, wristR: b.WristR, wings: [joint(animal, 'PatagiumL'), joint(animal, 'PatagiumR')],
+    cape: b.PatagiumMidL, // existing camera/debug inspector's surface handle
+  }
+  const springs = new Map<string, Spring>()
+  let dt = 0
+  function damp(key: string, target: number, rate = 26) {
+    let spring = springs.get(key)
+    if (!spring) { spring = new Spring(); springs.set(key, spring) }
+    return spring.advance(target, dt, rate)
+  }
+  const state = { phase: .5, bank: 0, wing: 0, pressure: 0, speed: 0, impact: 0, rollout: 0, spinRate: 0 }
+  let prev: { t: number; x: number; y: number; z: number; yaw: number; vy: number; mode: string; speed: number } | undefined
+  let heading = 0, opening = 0, climbPhase = 0, paddle = 0, spinAngle = 0
+  let takeoff = Infinity, landing = Infinity, strength = 0, coast = false, summit = Infinity
+  let blinkAt = 2.31, blinkIndex = 0, started = 0
+  const normal = up.clone(), groundPoint = new V(), sample = new V()
+  const target = new V(), pole = new V(), aux = new V(), pivot = new V()
+  const invBody = new Q(), shoulderFrame = new Q(), orientation = new Q(), end = new Q()
+  const parentTail = new Q(), seatedTail = new Q()
+  const rotation = new THREE.Euler()
+  const angles = (x: number, y: number, z: number) => orientation.setFromEuler(rotation.set(x, y, z, 'YXZ'))
+  const contacts: Side[] = []
+  flute.visible = false
+
+  function update(p: Motion, seconds: number, seat: boolean | GliderPose = false, controls: GliderPose = {}) {
+    const pose = typeof seat === 'boolean' ? controls : seat
+    const seated = typeof seat === 'boolean' ? seat || pose.seated : pose.seated
+    const elapsed = prev ? seconds - prev.t : 0
+    dt = prev ? clamp(elapsed, 0, .1) : 1 / 60
+    const wind = seaBreeze(seconds)
+    if (!prev) { heading = p.yaw; started = seconds }
+    const time = seconds - started
+    const walk = p.mode === 'walk' && !seated, glide = p.mode === 'glide'
+    const airborne = p.mode === 'air', climbing = p.mode === 'climb'
+    const boat = p.mode === 'boat' || !!p.riding
+    const dx = prev ? p.x - prev.x : 0, dz = prev ? p.z - prev.z : 0
+    const distance = hypot(dx, dz)
+    const discontinuity = elapsed < 0 || elapsed > .32 || distance > max(.8, 32 * elapsed)
+    const travel = elapsed > 0 && walk && prev?.mode === 'walk' && !discontinuity ? distance : 0
+    const speed = travel > 1e-6 ? travel / elapsed : 0
+    const airspeed = max(hypot(p.vx ?? 0, p.vz ?? 0), glide ? p.speed ?? 0 : 0,
+      elapsed > 0 && !discontinuity ? distance / elapsed : 0)
+    const yawRate = elapsed > 0 && !discontinuity && prev ? wrap(p.yaw - prev.yaw) / elapsed : 0
+    const wall = pose.wallNormal
+    const facing = climbing && wall && hypot(wall.nx, wall.nz) > .001 ? Math.atan2(-wall.nx, wall.nz) : p.yaw
+    heading += wrap(facing - heading) * (1 - exp(-dt * (glide ? 34 : 15)))
+    const look = damp('look', clamp(wrap(facing - heading) + yawRate * .09, -.62, .62), 37)
+    const turn = damp('turn', clamp(yawRate / 1.85, -1, 1), 21)
+    const moving = damp('steps', smooth(speed, .015, 1.6), 32)
+    const running = damp('run', smooth(speed, 5.92, 8), 24)
+    const step = mix(.91, 1.32, smooth(speed, 5.92, 8))
+    const oldPhase = state.phase
+    state.phase += travel / step
+    contacts.length = 0
+    for (let n = Math.floor(oldPhase) + 1; n <= state.phase; n++) contacts.push(n % 2 ? 'R' : 'L')
+    state.phase %= 2
+    state.speed = speed
+    const gait = PI * state.phase
+    // Use the same grip and kick phases as the IK below. Frame timing disables
+    // the mixer's periodic fallback for these surfaces as well as walking.
+    let contactSpeed = speed
+    if (elapsed > 0 && prev && climbing && !discontinuity) {
+      const stride = hypot(distance, p.y - prev.y)
+      const before = climbPhase
+      climbPhase += stride * PI / .77
+      if (prev.mode === 'climb' && stride <= max(.8, 32 * elapsed)) {
+        contactSpeed = stride / elapsed
+        for (let n = Math.floor(before / PI + .5) + 1; n <= climbPhase / PI + .5; n++)
+          contacts.push(n % 2 ? 'R' : 'L')
+      }
+    }
+    if (elapsed > 0 && prev?.mode === 'swim' && p.mode === 'swim' && !discontinuity && distance > .001) {
+      contactSpeed = distance / elapsed
+      for (const { side, s } of limbs) {
+        const kick = time * 7 + s - PI / 2
+        if (Math.floor(kick / tau) > Math.floor((kick - elapsed * 7) / tau)) contacts.push(side)
+      }
+    }
+    const handOver = sin(climbPhase)
+    if (prev?.mode === 'climb' && airborne && p.vy > 0) summit = 0
+    if (prev?.mode === 'walk' && airborne && p.vy > 0) takeoff = 0
+    if (walk && prev && (prev.mode === 'air' || prev.mode === 'glide')) {
+      landing = 0
+      strength = clamp(-prev.vy / 12, .12, 1)
+      coast = prev.mode === 'glide' && prev.speed > 11
+    }
+    takeoff += dt
+    landing += dt
+    summit += dt
+    const coil = smooth(takeoff, 0, .046) * (1 - smooth(takeoff, .046, .08))
+    const kick = smooth(takeoff, .06, .114) * (1 - smooth(takeoff, .114, .3))
+    const shock = smooth(landing, 0, .064) * (1 - smooth(landing, .064, .21 + .16 * strength)) * strength
+    const rollOut = coast ? smooth(landing, 0, .047) * (1 - smooth(landing, .115, .28)) : 0
+    const bound = max(running, rollOut * moving)
+    state.impact = shock
+    state.rollout = rollOut
+    const sit = damp('seat', seated ? 1 : 0)
+    const climb = damp('climb', climbing ? 1 : 0)
+    const mantle = damp('mantle', pose.mantle === undefined ? 1 - smooth(summit, .07, .245) : clamp(+pose.mantle), 38)
+    const swim = damp('swim', p.mode === 'swim' ? 1 : 0)
+    const ride = damp('boat', boat ? 1 : 0)
+    const sail = damp('sail', boat && p.boat?.sailing ? 1 : 0)
+    const row = boat && p.boat?.rowing ? max(0, ride - sail) : 0
+    paddle += dt * (3.48 + .19 * abs(p.boat?.speed ?? 0))
+    const stroke = pose.paddlePhase ?? paddle
+    const canHoldFlute = !glide && !boat && !pose.rally && !pose.fishing
+    const playing = damp('flute', canHoldFlute && (pose.flute ?? ((p.song ?? 0) > .78)) ? 1 : 0, 32)
+    const song = canHoldFlute ? playing : 0
+    const smile = damp('smile', clamp(pose.smile ?? song * .7))
+    const swing = damp('swing', clamp(pose.swing ?? 0), 42)
+    const fish = damp('fish', pose.fishing ? 1 : 0)
+    const cast = damp('cast', clamp(pose.fishing?.cast ?? 0), 38)
+    const lift = damp('lift', clamp(pose.fishing?.lift ?? 0))
+    const tension = damp('tension', clamp(pose.fishing?.tension ?? 0))
+    const spin = damp('spin', (p.spin ?? 0) > 0 ? 1 : 0, 29)
+    state.spinRate += (((p.spin ?? 0) > 0 ? 17 : 0) - state.spinRate) * (1 - exp(-dt * 13))
+    spinAngle = (spinAngle + state.spinRate * dt) % tau
+    const jump = damp('jump', airborne ? 1 : 0, 30) * (1 - mantle)
+    // Pressure is the last phase in and first phase out. Progress is
+    // reversible, including when takeoff/landing interrupt the 240 ms sweep.
+    opening = clamp(opening + (glide ? dt : -dt) / .24)
+    const shoulders = damp('shoulders', smooth(opening, 0, .65), 65)
+    const wing = damp('wings', smooth(opening, .06, .83), 65)
+    const spread = damp('hind', smooth(opening, .22, .92), 65)
+    const pressure = damp('pressure', smooth(opening, .37, 1), 65)
+    const diving = damp('dive', glide && !pose.flare ? clamp(pose.dive ?? smooth(-p.vy, 3.4, 9.5)) : 0, 21)
+    const dive = pose.flare ? 0 : diving
+    const flare = damp('flare', glide ? clamp(pose.flare ?? smooth(p.vy, -.55, 3.2)) : 0, 21)
+    const bank = damp('bank', glide ? clamp(yawRate * .32, -34 * rad, 34 * rad) : 0, 18)
+    state.wing = wing
+    state.pressure = pressure
+    state.bank = bank
+
+    const ground = p.shadowY ?? p.floor?.(p.x, p.z) ?? p.y
+    const surface = (x: number, z: number) => boat || !p.floor ? ground : max(0, p.floor(x, z))
+    const slopeX = (surface(p.x + .15, p.z) - surface(p.x - .15, p.z)) / .3
+    const slopeZ = (surface(p.x, p.z + .15) - surface(p.x, p.z - .15)) / .3
+    if (hypot(slopeX, slopeZ) < 1.4) normal.set(-slopeX, 1, -slopeZ).normalize()
+    else normal.copy(up)
+    const hill = damp('hill', walk ? clamp(normal.z * cos(heading) - normal.x * sin(heading), -.75, .75) : 0)
+    const breath = sin(2.83 * time)
+    const bob = sin(gait) ** 2 * (.043 + .062 * bound) * moving
+    const height = .495 + bob - .098 * bound - .239 * sit - .117 * ride - .17 * shock
+      - .082 * coil + .07 * kick + .082 * wing - .066 * abs(hill) - .058 * spin
+    const pitch = .116 * moving + .911 * bound + hill * .36 + .31 * climb + .69 * mantle
+      + 1.375 * shoulders + .245 * dive - 18 * rad * flare + .25 * jump + .17 * spin
+      + .16 * shock + .18 * rollOut * (1 - bound) + .67 * swim + .135 * row * cos(stroke)
+      - .215 * lift - .143 * tension + .13 * cast
+    const lean = bank + .044 * moving * cos(gait) + .09 * turn * (1 - wing) + .09 * sail
+    root.position.set(p.x, p.y - .53 * swim, p.z)
+    root.rotation.y = PI - heading
+    pelvis.position.set(.021 * moving * cos(gait), height, .126 * sit + .111 * mantle + .085 * climb)
+    pelvis.rotation.set(pitch, -.095 * turn * (1 - wing), lean, 'ZXY')
+    invBody.copy(pelvis.quaternion).invert()
+    spine.rotation.set(.044 * shock + .011 * breath, -.13 * turn + .21 * sin(spinAngle) * spin, -.046 * moving * cos(gait))
+    chest.position.y = .21 + .008 * breath + .014 * shoulders
+    chest.scale.set(1 + .015 * breath, 1 + .009 * breath, 1 + .024 * breath)
+    chest.rotation.set(-.071 * flare, -.18 * look + .35 * spin + .36 * sail + .23 * row * sin(stroke)
+      - .53 * swing - .22 * cast, .056 * bank - .087 * climb * handOver)
+    head.rotation.set(-.82 * pitch + .024 * sin(time * 2.17) - .12 * climb + .117 * dive + .085 * song,
+      -.76 * look - .27 * sail + .079 * sin(time * 1.64) * (1 - max(moving, wing, song)), -.42 * lean - .084 * smile)
+    b.Satchel.rotation.set(.04 * breath + .065 * moving * sin(2 * gait), 0, -.086 * turn)
+    b.Chime.rotation.set(.086 * sin(time * 5.7) + .16 * moving * cos(2 * gait) + .28 * wing, 0, -.37 * bank + .12 * sin(time * 4))
+    rod(fish, cast, lift, tension)
+    flute.visible = song > .03
+    b.FluteGrip.scale.setScalar(max(.001, song))
+    if (time > blinkAt + .16) {
+      blinkAt = time + 2.47 + 1.29 * sin(++blinkIndex * 2.399)
+    }
+    const blink = smooth(time - blinkAt, 0, .052) * (1 - smooth(time - blinkAt, .065, .157))
+    parentTail.identity()
+    for (let i = 0; i < 7; i++) {
+      const w = i / 6, wave = time * 3.55 - i * .865
+      const resting = mix(idleCurl[i], runningCurl[i], bound) * (1 - wing)
+      const whip = spinAngle - i * .72
+      tail[i].rotation.set(
+        (i ? 0 : -pitch - .38 * kick - .26 * flare + .39 * shock + .11 * dive)
+          + resting + (.029 + .05 * wing) * sin(wave) * (1 - .89 * dive)
+          + .205 * spin * sin(whip) + .066 * shock * (1 - w) + .045 * bound * sin(gait * 2 - i * .54),
+        (-.218 * (i < 3 ? 1 : -.22) * (1 - wing) * (1 - bound))
+          - bank * (.237 - .135 * w) + (.038 + .041 * w) * cos(wave) * (1 - .8 * dive)
+          + .232 * spin * cos(whip),
+        .064 * sin(wave) * w + .225 * spin * sin(whip + 1.5), 'XYZ')
+      seatedTail.copy(angles(seatPitch[i] + .044 * w * sin(wave), seatYaw[i] + .07 * w * cos(wave), 0))
+      tail[i].quaternion.slerp(parentTail.invert().multiply(seatedTail), sit)
+      parentTail.copy(seatedTail)
+    }
+
+    const flutter = wind.gust * .005 + smooth(airspeed, 6, 21) * .008
+    const opacity = damp('trail', glide ? smooth(airspeed, 7, 19) * .61 + abs(bank) * .46 : 0, 20)
+    const strideWave = cos(gait)
+    for (const { side, s, shoulder } of limbs) {
+      const earTwitch = sin(15 * time + s) * smooth(sin(2.52 * time + 1.5 * s), .78, 1)
+      b['Ear' + side].rotation.set(-.51 * wing - .61 * dive - .32 * coil - .24 * jump - .18 * bound
+        + .065 * sin(4 * time + s) + sail * .13 * sin(8 * time + s), .046 * s * breath, s * (.067 * wind.gust + .113 * earTwitch))
+      const closed = max(blink, smile)
+      const lid = b['Eyelid' + side], lower = b['LowerLid' + side]
+      lid.scale.y = 1 - .982 * max(closed, .58 * dive)
+      lower.scale.y = 1 - .978 * max(closed, .32 * dive)
+      // The glints retract with their lids under the cheek surface. Only
+      // the curved lash remains visible at the apex of a smile or blink.
+      lid.position.z = lower.position.z = rest[lid.name].z - rest.Head.z - .207 * smooth(closed, .74, .965)
+      b['Smile' + side].scale.setScalar(max(.001, smooth(closed, .66, .955)))
+      shoulder.rotation.z = s * (.112 * shoulders - .09 * wing) + .105 * bank
+    }
+    root.updateMatrixWorld(true)
+    for (const limb of limbs) {
+      const { side, s, thigh, shoulder, upper, mid, edge } = limb
+      const stepPhase = state.phase + (side === 'L' ? 0 : 1)
+      const paw = footprint(stepPhase, step)
+      const fore = footprint(stepPhase + .88, step)
+      const grab = handOver * s
+      const inside = max(0, -bank * s), outside = max(0, bank * s)
+      // Root-space contacts are transformed back into pelvic coordinates.
+      // Solve Y on the local ground, even when the pelvis pitches and rolls.
+      const footZ = paw.forward * moving - .086 * bound
+      sample.set(s * .197, 0, footZ).applyMatrix4(root.matrixWorld)
+      const level = clamp(surface(sample.x, sample.z) - ground, -.125, .125)
+      target.set(s * .197, .105 + level + paw.lift * moving * (.128 + .096 * bound), footZ)
+        .sub(pelvis.position).applyQuaternion(invBody).sub(thigh.position)
+      end.copy(invBody)
+      end.multiply(angles(.24 * moving * paw.lift, 0, 0))
+      target.lerp(aux.set(s * .063, -.151, .413), sit)
+      target.lerp(aux.set(s * .097, -.257, .14), ride)
+      target.lerp(aux.set(s * .116, -.21 + .164 * grab, .266), climb)
+      target.lerp(aux.set(s * .119, -.068 + .055 * s, .335), mantle)
+      target.lerp(aux.set(s * .104, -.254 + .083 * sin(time * 7 + s * 1.57), -.24), swim)
+      target.lerp(aux.set(s * .107, -.277 - .25 * kick + .16 * spin, .113 + .156 * spin), jump)
+      target.lerp(aux.set(s * (.405 - .148 * dive - .036 * inside), -.393 - .068 * dive, -.03 * flare), spread)
+      end.slerp(angles(.68 + .38 * dive, s * .089, 0), spread)
+      end.slerp(angles(.42 - .61 * spin, 0, 0), jump)
+      end.slerp(angles(-.32, 0, 0), climb)
+      pole.set(s * .205, .07, 1).lerp(aux.set(s * .347, .082, 1).applyQuaternion(invBody), bound)
+      limb.legIK(target, pole, end)
+      limb.foot.rotation.x = .138 * paw.lift * moving + .235 * swim
+
+      const swingZ = -.239 * s * strideWave * moving
+      target.set(s * (.121 + .177 * shock), -.507 + .041 * moving + .099 * shock, .188 + swingZ)
+      end.copy(angles(-.08, 0, -s * 1.24))
+      if (bound > .0001) {
+        aux.set(s * .351, .187 + fore.lift * .211, .401 + fore.forward)
+        root.localToWorld(aux)
+        shoulder.worldToLocal(aux)
+        target.lerp(aux.sub(upper.position), bound)
+        shoulderFrame.copy(root.quaternion).invert().multiply(shoulder.getWorldQuaternion(orientation)).invert()
+        end.slerp(shoulderFrame.multiply(angles(0, 0, -s * 1.33)), bound)
+      }
+      target.lerp(aux.set(s * .055, -.352, .262), sit)
+      target.lerp(aux.set(s * .114, .146 + .34 * grab, .442), climb)
+      target.lerp(aux.set(s * .043, -.21, .516), mantle)
+      target.lerp(aux.set(s * (.22 + .26 * cos(time * 5 + s)), -.155, .39 * sin(time * 5 + s)), swim)
+      end.slerp(angles(0, -s * 1.36, s * .44), max(climb, mantle))
+      target.lerp(aux.set(-s * .128 + .16 * s * sin(stroke), -.165 + .12 * s * cos(stroke), .409 + .196 * cos(stroke)), row)
+      target.lerp(aux.set(s * .172, -.39 + s * .11, .228 + .16 * s), sail)
+      end.slerp(angles(.14, -s * 1.25, 0), ride)
+      target.lerp(aux.set(s * (.512 - .58 * spin), -.223 + .269 * kick, .163 + .105 * spin), jump)
+      end.slerp(angles(.07, -s * .29, -.33 * s), jump)
+      if (side === 'R') {
+        target.lerp(aux.set(.455 * swing, .143 + .203 * (1 - swing), .499), swing)
+        end.slerp(angles(1.56 * swing, .26, -.48), swing)
+        target.lerp(aux.set(.144, -.074 + .368 * lift, .45 + .16 * cast - .17 * lift), fish)
+        end.slerp(angles(0, .32, .09), fish)
+      } else {
+        target.lerp(aux.set(-.32, -.142 + lift * .275, .337), fish)
+      }
+      if (song > .0001) {
+        // The two grip targets follow the instrument through head turns.
+        aux.set(s * .157, 0, 0)
+        b.FluteGrip.localToWorld(aux)
+        shoulder.worldToLocal(aux).sub(upper.position)
+        const grasp = angles(0, -s * 1.29, 0)
+        aux.sub(pivot.copy(b['HandTool' + side].position).applyQuaternion(grasp))
+        target.lerp(aux, song)
+        end.slerp(grasp, song)
+      }
+      // A 0.715 m reach over the two 0.365/0.355 m links gives ~14° flexion.
+      // Sweep is caudal (local -Y), camber is dorsal (local -Z).
+      const reach = .712 - .262 * dive - .096 * inside + .007 * outside
+      target.lerp(aux.set(s * reach, .054 - .514 * dive + .107 * flare, -.035 - .112 * flare + .073 * inside), wing)
+      end.slerp(angles(.038, .02 * s, s * (.056 - .72 * dive + .175 * flare)), wing)
+      if ((pose.rally && side === 'R') || (row && pose.grips)) {
+        // Work in shoulder space and account for the offset from wrist to palm.
+        aux.copy(pose.rally ? rallyGrip(p) : pose.grips![side])
+        shoulder.worldToLocal(aux).sub(upper.position)
+        aux.sub(pivot.copy(b['HandTool' + side].position).applyQuaternion(end))
+        target.lerp(aux, pose.rally ? 1 : row)
+      }
+      limb.armIK(target, pole.set(s * (.289 - .33 * wing), -.408 + .26 * wing, -1), end)
+
+      // Collapse width around each membrane control's own pivot, keeping
+      // the leading and trailing seams locked to the actual IK chains.
+      const flutterPhase = tau * (s > 0 ? 7.13 : 8.31) * time + s * wind.x
+      const ripple = flutter * sin(flutterPhase) * pressure
+      const bulge = pressure * (1 - .69 * dive + .27 * flare + .35 * outside - .29 * inside)
+      const width = wing * (1 - .22 * dive)
+      // Keep the last fold medial to the shin during the recovery stroke.
+      // At full spread the same patch continues the dorsal camber.
+      const fold = b['PatagiumFold' + side]
+      fold.position.set(s * mix(.164, .562 - .136 * dive, spread),
+        mix(.422, .318 - .142 * dive, spread) - rest.Pelvis.y,
+        mix(-.011, -.034, spread) - .058 * bulge + .39 * ripple)
+      fold.scale.set(.18 + .82 * width, .33 + .67 * spread - .16 * dive, .45 + .55 * spread)
+      for (const control of [mid, edge]) {
+        const rim = control === edge
+        const home = rest[control.name]
+        const foldX = (rim ? .314 : .282) - .038 * bound - .032 * sit
+        const foldY = (rim ? .481 : .552) + .054 * moving * s * strideWave + .046 * sit
+        control.position.set(
+          mix(s * foldX, home.x - s * (.132 * dive + .036 * inside), wing),
+          mix(foldY, home.y + .024 - .255 * dive + .053 * flare, wing) - rest.Spine.y,
+          mix(rim ? -.125 : -.112, home.z, wing) - (rim ? .045 : .097) * bulge
+            + (rim ? ripple : .52 * flutter * pressure * cos(flutterPhase + .39)))
+        control.scale.set(.23 + .77 * width, .72 + .28 * wing - .25 * dive, 1)
+      }
+    }
+    root.updateMatrixWorld(true)
+    skeleton.update()
+    groundPoint.set(p.x, ground, p.z)
+    bodyShadow(groundPoint, ground, normal, dt, max(0, p.y - ground))
+    for (const limb of limbs) {
+      limb.trail(limb.wrist, seconds, opacity, discontinuity)
+      sample.setFromMatrixPosition(limb.foot.matrixWorld)
+      const level = clamp(surface(sample.x, sample.z), ground - .25, ground + .25)
+      limb.shadow(sample, level, normal, dt, max(0, sample.y - level - .066))
+    }
+    prev = { t: seconds, x: p.x, y: p.y, z: p.z, yaw: p.yaw, vy: p.vy, mode: p.mode, speed: airspeed }
+    // Fire after FK, so the callback can sample the just-planted paw.
+    for (const side of contacts) config.onFootstep?.(side, contactSpeed)
+  }
+
+  function dispose() {
+    root.removeFromParent()
+    skeleton.dispose()
+    for (const [source, material] of paints) if (source !== material) material.dispose()
+    for (const node of [...root.children, ...toolSocket.children]) {
+      if (node instanceof THREE.Mesh && node.name.match(/^(Wingtip|PawShadow|BodyShadow|FishingRod)/)) {
+        node.geometry.dispose()
+        for (const m of Array.isArray(node.material) ? node.material : [node.material]) m.dispose()
+      }
+    }
+  }
+  return { root, rig, hat, animal, toolSocket, state, setOutfits, update, dispose }
+}
+
+export const createSugarGliderAvatar = sugarGliderAvatar

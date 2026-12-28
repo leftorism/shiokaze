@@ -1,2 +1,2 @@
-4d27ffa10833fcf9608d588bc1e641c227bf1526df2d4045a366fdbb1ef9e542  shiokaze-1.0.0-web.zip
-21813c68133f38473f979810aa814be21cf84bbbb7b77d0b56fdd1874de4435d  shiokaze-1.0.0-source.zip
+4349cfd420ce270d00a355b266be79991dee1f16ca00a0d3dafb858bed19cecd  shiokaze-2.0.0-web.zip
+df6a1f5e599c2b43a602bd9de41c491d6b20e7ee737199293f4bfc62d57174ce  shiokaze-2.0.0-source.zip

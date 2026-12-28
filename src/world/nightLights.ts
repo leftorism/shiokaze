@@ -2,7 +2,7 @@ import * as THREE from 'three'
 import { houseModels } from '../render/models'
 import { daylight } from './daylightMoods'
 import { breakwater, buildings, lanterns } from './islandLayout'
-import { terrainHeight, type Position } from './islandTerrain'
+import { terrainHeight, validateGrounding, type Position } from './islandTerrain'
 
 type Channel = 'shojiGlow' | 'ryokanGlow' | 'glassGlow' | 'stoneLanternGlow' | 'lighthouseGlow' | 'lanternGlow'
 const channels: Channel[] = ['shojiGlow', 'ryokanGlow', 'glassGlow', 'stoneLanternGlow', 'lighthouseGlow', 'lanternGlow']
@@ -50,7 +50,8 @@ export function nightLights(scene: THREE.Scene, camp: Position) {
     }
   }
   for (const site of [breakwater, ...lanterns]) {
-    const scale = site === breakwater ? 1 : .9, y = site.y + 2.12 * scale
+    if (!validateGrounding(site.x, site.z, site === breakwater ? .75 : .72, .22).ok) continue
+    const scale = site === breakwater ? 1 : .9, y = site.y + 2.12 * scale - .02
     for (let i = 0; i < 4; i++) {
       const yaw = i * Math.PI / 2
       patch('stoneLanternGlow', 1.1, 0, { x: site.x + Math.sin(yaw) * .453 * scale, y,

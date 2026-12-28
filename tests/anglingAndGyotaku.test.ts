@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { BufferGeometry, Scene, Vector3 } from 'three'
 import {
   ANGLING_TIMING as timing, AnglingController, anglingWaterAt, createAnglingSystem, eligibleGyotakuSpecies,
-  findCastTarget, GYOTAKU_MILESTONES, GYOTAKU_SPECIES, gyotakuCount, pickGyotakuSpecies, recordGyotaku,
+  findCastTarget, islandPrintCount, GYOTAKU_SPECIES, gyotakuCount, pickGyotakuSpecies, recordGyotaku,
   renderGyotakuGalleryHTML, renderGyotakuSVG, restoreGyotakuRecords, serializeGyotakuRecords,
 } from '../src/game/anglingAndGyotaku'
 import type {
@@ -10,7 +10,7 @@ import type {
 } from '../src/game/anglingAndGyotaku'
 import { boatDeck } from '../src/player/boatController'
 import { idle, PlayerPhysics } from '../src/player/playerPhysics'
-import { anchor, arch, bridges, DECK, docks, onPier, seaGate, spawn } from '../src/world/islandLayout'
+import { anchor, arch, bridges, DECK, docks, onPier, seaGate, spawn, waterfallTiers } from '../src/world/islandLayout'
 import { distance, LIMIT, terrainHeight, terraces } from '../src/world/islandTerrain'
 
 const south = Math.PI
@@ -19,14 +19,14 @@ const pier = (index: number) => {
   const dock = docks[index]
   return walker(dock.x, dock.end, dock.direction === 1 ? south : 0)
 }
-const port = walker(spawn.x, spawn.z, south)
-const pool = walker(bridges[0].x, bridges[0].z)
-const torii = walker(seaGate.x, 68.5, south)
-const stoneArch = walker(arch.x, 67, south)
-const north = walker(0, -128)
+const port = walker(0, docks[0].end - 8, Math.PI / 2)
+const pool = walker(bridges[0].x, bridges[0].z, south)
+const north = walker(0, -284)
 const boat = (x: number, z: number, speed = 0): Angler => ({ x, z, y: boatDeck, yaw: 0, mode: 'boat', boat: { speed } })
-const reef = boat(-18, 115)
-const channel = boat(39, 130)
+const torii = boat(seaGate.x, seaGate.z + 7.5)
+const stoneArch = boat(arch.x, arch.z + 7.5)
+const reef = boat(-15, 372)
+const channel = boat(-210, 380)
 const species = (id: GyotakuId) => GYOTAKU_SPECIES.find(entry => entry.id === id)!
 function album(kinds: number) {
   const records: GyotakuRecords = {}
@@ -44,9 +44,11 @@ function fish(game: AnglingController, player: Angler, mood: AnglingMood = 'day'
   game.step(game.castState!.biteAt, player)
   expect(game.phase).toBe('biting')
   expect(game.handleKey('KeyF', player, mood)).toBe(true)
+  expect(game.phase).toBe('lifting')
+  game.step(timing.rise)
   expect(game.phase).toBe('catch')
   const caught = game.castState!.caught!
-  game.step(timing.release, player)
+  game.step(timing.release - timing.rise, player)
   expect(game.phase).toBe('idle')
   return caught
 }
@@ -54,7 +56,7 @@ function fish(game: AnglingController, player: Angler, mood: AnglingMood = 'day'
 describe('向面前 2.5 至 7.5 米的水面抛竿', () => {
   it('拒绝内陆、背海、桥面、游泳和空中抛竿，闲时不截获跳跃或交互', () => {
     const { game, events } = setup()
-    for (const player of [walker(0, -32), walker(10, 73), walker(spawn.x, spawn.z),
+    for (const player of [walker(0, -32), walker(10, 58), walker(spawn.x, spawn.z),
       { ...port, mode: 'swim' as const }, { ...port, mode: 'air' as const }]) {
       expect(findCastTarget(player)).toBeNull()
       expect(game.cast(player)).toBe(false)
@@ -71,7 +73,7 @@ describe('向面前 2.5 至 7.5 米的水面抛竿', () => {
   })
 
   it('汐见海岸及三座栈桥都落在真正的海面，绝不把桥面下的海底当成落点', () => {
-    for (const player of [walker(10, 73, south), port, pier(0), pier(1), pier(2)]) {
+    for (const player of [walker(10, 58, south), port, pier(0), pier(1), pier(2)]) {
       const target = findCastTarget(player)!
       expect(distance(player, target)).toBeGreaterThanOrEqual(2.5)
       expect(distance(player, target)).toBeLessThanOrEqual(7.5)
@@ -83,22 +85,27 @@ describe('向面前 2.5 至 7.5 米的水面抛竿', () => {
     expect(findCastTarget({ ...port, yaw: Math.PI / 2 })!.x).toBeCloseTo(7.5)
   })
 
-  it('太鼓桥两侧和潭岸都能钓到高于海平面的淡水，水车台地不算清潭', () => {
-    for (const player of [pool, { ...pool, yaw: south }, walker(-72, -21)]) {
+  it('竹溪桥、潭岸和瀑布下方都能钓到高于海平面的淡水，水车台地不算清潭', () => {
+    for (const player of [pool, walker(-110, -90)]) {
       const target = findCastTarget(player)!
       expect(target.area).toBe('pool')
-      expect(target.y).toBeGreaterThan(terraces.pool[2])
+      expect(target.y).toBe(terraces.pool[2])
       expect(target.y).toBeLessThan(bridges[0].y)
-      expect(terrainHeight(target.x, target.z)).toBe(terraces.pool[2])
+      expect(terrainHeight(target.x, target.z)).toBeLessThan(target.y)
       expect(distance(player, target)).toBeGreaterThanOrEqual(2.5)
       expect(eligibleGyotakuSpecies({ ...target, mood: 'night' }, album(9)).map(s => s.id)).toEqual(['yamame'])
     }
-    expect(anglingWaterAt({ x: -72, z: -37 })).toBeNull()
+    for (const tier of waterfallTiers) expect(anglingWaterAt(tier.pool)).toMatchObject({ ...tier.pool, area: 'pool' })
+    expect(anglingWaterAt({ x: terraces.mill[0], z: terraces.mill[1] })).toBeNull()
   })
 
   it('可直接接入 PlayerPhysics，邮船前进、倒车或重新开航时不许拖钓', () => {
     const player = new PlayerPhysics({ x: 1.8, y: DECK, z: docks[0].berth.z })
+    expect(player.boardBoat()).toBe(false)
+    player.tools.sailboat = true
     expect(player.boardBoat()).toBe(true)
+    expect(findCastTarget(player)).toBeNull()
+    player.tools.fishingRod = true
     Object.assign(player.boat, { x: reef.x, z: reef.z, yaw: 0, speed: 0 })
     player.step(0, idle())
     expect(findCastTarget(player)).toMatchObject({ area: 'reef', onBoat: true, y: 0 })
@@ -138,6 +145,8 @@ describe('看漂、提竿与放流', () => {
     expect(game.phase).toBe('biting')
     game.step(.948)
     expect(game.reel()?.species.id).toBe('aji')
+    expect(game.phase).toBe('lifting')
+    game.step(timing.rise)
     expect(game.phase).toBe('catch')
     game.step(timing.release)
     expect(game.phase).toBe('idle')
@@ -155,7 +164,9 @@ describe('看漂、提竿与放流', () => {
     game.handleKey(key, port)
     expect(game.records.aji?.count).toBe(1)
     expect(events.filter(event => event.type === 'catch')).toHaveLength(1)
-    expect(game.phase).toBe('catch')
+    expect(game.phase).toBe('lifting')
+  game.step(timing.rise)
+  expect(game.phase).toBe('catch')
   })
 
   it('提前、轻啄时和满 0.95 秒均无损脱钩，可在同一帧重抛', () => {
@@ -202,7 +213,7 @@ describe('看漂、提竿与放流', () => {
   })
 })
 
-describe('十景生态、冠冕与松果', () => {
+describe('十景生态、冠冕与离岛鱼拓', () => {
   it('一次巡岛，从空白手账逐种收齐，天光按抛竿时刻锁定', () => {
     const { game, events } = setup(0)
     const route: [Angler, AnglingMood, GyotakuId][] = [
@@ -218,10 +229,12 @@ describe('十景生态、冠冕与松果', () => {
       expect(result.cm).toBe(species(id).minCm)
     }
     expect(gyotakuCount(game.records)).toBe(10)
-    expect(events.flatMap(e => e.type === 'catch' && e.catch.reward ? [e.catch.reward] : [])).toEqual(GYOTAKU_MILESTONES)
-    expect(fish(game, torii).reward).toBeUndefined()
+    expect(events.filter(e => e.type === 'catch')).toHaveLength(10)
+    expect(islandPrintCount(game.records)).toBe(6)
+    expect(fish(game, torii).first).toBe(false)
     const loaded = new AnglingController({ records: serializeGyotakuRecords(game.records), random: () => 1 })
-    expect(fish(loaded, reef).reward).toBeUndefined()
+    expect(fish(loaded, reef).first).toBe(false)
+    expect(islandPrintCount(loaded.records)).toBe(6)
   })
 
   it('鸟居与拱门同栖绯彩鲷，六种前无龙鱼，六种后只在朱鸟居与白鸥深礁出现', () => {
@@ -232,7 +245,7 @@ describe('十景生态、冠冕与松果', () => {
       expect(eligibleGyotakuSpecies(water, album(5)).map(s => s.id)).not.toContain('dragon')
       expect(eligibleGyotakuSpecies(water, album(6)).map(s => s.id)).toContain('dragon')
     }
-    for (const water of [archWater, findCastTarget(channel)!, anglingWaterAt({ x: -18, z: 124 }, true)!]) {
+    for (const water of [archWater, findCastTarget(channel)!, anglingWaterAt({ x: -15, z: 354 }, true)!]) {
       expect(eligibleGyotakuSpecies(water, album(9)).map(s => s.id)).not.toContain('dragon')
     }
     expect(fish(setup(.85, album(9)).game, reef).species.id).toBe('dragon')
@@ -247,7 +260,7 @@ describe('十景生态、冠冕与松果', () => {
       expect(ids(findCastTarget(player, 'sunset')!)).toEqual(['ribbon', 'seahorse'])
       expect(ids(findCastTarget(player, 'night')!)).toEqual(['ribbon', 'jelly'])
     }
-    expect(ids(anglingWaterAt({ x: -18, z: 124 }, true)!)).not.toContain('ribbon')
+    expect(ids(anglingWaterAt({ x: -15, z: 354 }, true)!)).not.toContain('ribbon')
     expect(ids(findCastTarget(port, 'sunset')!)).toEqual(['aji'])
     expect(ids(findCastTarget(pool, 'sunset')!)).toEqual(['yamame'])
     expect(ids(findCastTarget(torii, 'sunset')!)).toEqual(['tai', 'seahorse'])
@@ -258,19 +271,20 @@ describe('十景生态、冠冕与松果', () => {
     expect(game.castState!.caught?.species.id).toBe('seahorse')
   })
 
-  it('优先补缺，重遇可刷新但不降低最长记录，也不会重发里程碑', () => {
+  it('优先补缺，重遇可刷新但不降低最长记录，离岛鱼拓按物种去重', () => {
     const spot = findCastTarget(port, 'night')!
     for (const roll of [0, .25, .99, 1]) expect(pickGyotakuSpecies(spot, album(1), () => roll).id).toBe('jelly')
     const records = album(3), koi = species('koi')
-    expect(recordGyotaku(records, koi, 48.7).reward).toEqual(GYOTAKU_MILESTONES[0])
+    expect(recordGyotaku(records, koi, 48.7).first).toBe(true)
+    expect(islandPrintCount(records)).toBe(2)
     expect(recordGyotaku(records, koi, 62.4)).toMatchObject({ first: false, newBest: true, maxCm: 62.4 })
     expect(recordGyotaku(records, koi, 44).newBest).toBe(false)
-    expect(recordGyotaku(records, koi, 62.4).reward).toBeUndefined()
+    expect(recordGyotaku(records, koi, 62.4).newBest).toBe(false)
     expect(records.koi).toEqual({ count: 4, maxCm: 62.4 })
     const restored = new AnglingController({ records: serializeGyotakuRecords(records), random: () => 1 })
     const best = fish(restored, pier(1))
     expect(best.cm).toBe(koi.maxCm)
-    expect(best.reward).toBeUndefined()
+    expect(islandPrintCount(restored.records)).toBe(2)
     expect(records.koi?.count).toBe(4)
   })
 })
@@ -336,7 +350,8 @@ describe('存档、印版与 Three.js 挂载', () => {
     }
     for (const kinds of [0, 3, 4, 7, 8, 9, 10]) {
       const gallery = renderGyotakuGalleryHTML(album(kinds))
-      expect(gallery.match(/data-earned="true"/g) ?? []).toHaveLength(GYOTAKU_MILESTONES.filter(m => m.kinds <= kinds).length)
+      expect(gallery).toContain(`已拓 ${kinds} / 10 景`)
+      expect(gallery.match(/data-gyotaku=/g) ?? []).toHaveLength(kinds)
     }
   })
 

@@ -4,7 +4,7 @@ import { houseModels } from '../render/models'
 import { seaBreeze } from './breeze'
 import { clearForExpansion } from './expansionScene'
 import * as islandLayout from './islandLayout'
-import { distance, islandIds, islands, shore, steps, teaField, terrainHeight, terrainNormalY } from './islandTerrain'
+import { distance, islandIds, islands, shore, steps, teaField, terrainHeight, validateGrounding, sunflowerMeadow, waterwheel, seaArch, terraces, road } from './islandTerrain'
 import type { Island, Point, Position } from './islandTerrain'
 import { seeded } from './model'
 
@@ -45,11 +45,51 @@ function meshOf(root: THREE.Object3D, name: string) {
 
 const houses = { ...houseModels, lighthouse: 'Lighthouse' } as const
 
+// Project the actual hip tiles and both ryokan tiers into a local XZ grid.
+// Store barycentric coefficients once so physics needs no per-frame raycasts.
+function roofSampler(g: THREE.BufferGeometry) {
+  const p = g.getAttribute('position'), index = g.index
+  const cells = new Map<number, number[][]>()
+  const cell = (x: number) => Math.floor(x * 4)
+  const vertex = (i: number) => index ? index.getX(i) : i
+  for (let i = 0; i < (index?.count ?? p.count); i += 3) {
+    const a = vertex(i), b = vertex(i + 1), c = vertex(i + 2)
+    const y = p.getY(a), by = p.getY(b), cy = p.getY(c)
+    if (Math.max(y, by, cy) < 4) continue
+    const x = p.getX(a), z = p.getZ(a)
+    const u = p.getX(b) - x, v = p.getZ(b) - z, r = p.getX(c) - x, t = p.getZ(c) - z
+    const det = u * t - r * v
+    if (Math.abs(det) < 1e-10) continue
+    const triangle = [x, y, z, t / det, -r / det, -v / det, u / det, by - y, cy - y]
+    for (let j = cell(x + Math.min(0, u, r)); j <= cell(x + Math.max(0, u, r)); j++) {
+      for (let k = cell(z + Math.min(0, v, t)); k <= cell(z + Math.max(0, v, t)); k++) {
+        const key = j * 128 + k
+        if (!cells.has(key)) cells.set(key, [])
+        cells.get(key)!.push(triangle)
+      }
+    }
+  }
+  return (x: number, z: number) => {
+    let top = -Infinity
+    for (const a of cells.get(cell(x) * 128 + cell(z)) ?? []) {
+      const dx = x - a[0], dz = z - a[2]
+      const u = dx * a[3] + dz * a[4], v = dx * a[5] + dz * a[6]
+      if (u >= -1e-7 && v >= -1e-7 && u + v <= 1.0000001)
+        top = Math.max(top, a[1] + u * a[7] + v * a[8])
+    }
+    return top
+  }
+}
+
 function fitRoof(root: THREE.Object3D, site: Position, layout: Layout) {
   const footprint = layout.blockers.find(block => block.x === site.x && block.z === site.z)
   if (!footprint) throw new Error(`Missing collision footprint: ${root.name}`)
   const ridge = layout.walkingSurface(site.x, site.z) - site.y
   const mesh = meshOf(root, `${root.name}_Pigment`)
+  if (root.name === 'PostOffice' || root.name === 'OnsenRyokan') {
+    islandLayout.registerRoof(footprint, roofSampler(mesh.geometry))
+    return
+  }
   const geometry = mesh.geometry.clone()
   geometry.computeBoundingBox()
   const finialHeight = geometry.boundingBox!.max.y - ridge
@@ -59,8 +99,9 @@ function fitRoof(root: THREE.Object3D, site: Position, layout: Layout) {
     const height = vertices.getY(index)
     const end = THREE.MathUtils.smoothstep(overhang, 0, .5)
     const trim = end * Math.max(0, height - ridge + 1) * finialHeight / (1 + finialHeight)
-    vertices.setY(index, THREE.MathUtils.clamp(height - trim, 0, ridge))
+    if (height > ridge - 1) vertices.setY(index, Math.min(height - trim, ridge))
   }
+  geometry.computeVertexNormals()
   geometry.computeBoundingBox()
   geometry.computeBoundingSphere()
   mesh.geometry = geometry
@@ -79,20 +120,33 @@ export function placeGLBArchitecture(scene: THREE.Object3D, kits: Kit<'architect
     bridge.scale.x = site.span / 10
     return bridge
   })
-  const benches = layout.benches.map(site => {
-    const bench = spawn('ScenicBench')
-    const foot = new THREE.Box3().setFromObject(bench).min.y
-    return place(scene, bench, { ...site, y: site.y - foot }, Math.PI - site.yaw)
-  })
+  const benches = layout.benches.filter(site => validateGrounding(site.x, site.z, 1.05, .25).ok)
+    .map(site => place(scene, spawn('ScenicBench'), site, Math.PI - site.yaw))
   const bath = place(scene, spawn('HinokiBath'), buildings.bath)
   const parasol = place(scene, spawn('NodateParasol'), buildings.tea, Math.PI / 2)
-  const wheel = place(scene, spawn('Waterwheel'), buildings.mill)
-  wheel.position.add(new THREE.Vector3(0, 2.6, 3.22))
+  const arch = place(scene, spawn('SeaArch'), { ...seaArch, y: 0 })
+  const aqueduct = place(scene, spawn('MillAqueduct'), buildings.mill)
+  const wheel = place(scene, spawn('Waterwheel'), waterwheel)
+  const current = meshOf(aqueduct, 'MillCurrent')
+  const weights = current.morphTargetInfluences!
+  const flow = THREE.AnimationClip.findByName(aqueduct.animations, 'MillFlow')
+  const mixer = new THREE.AnimationMixer(aqueduct)
+  if (flow) mixer.clipAction(flow).play()
   const bankX = layout.bridges[0].x - 5.1, bankZ = layout.bridges[0].z - 3.2
   const shishi = place(scene, spawn('ShishiOdoshi'), { x: bankX, y: layout.ground(bankX, bankZ), z: bankZ })
   const tube = joint(shishi, 'ShishiOdoshiPivot')
   function update(seconds: number) {
+    // The upper chute spills west of the axle (local X = -2.17).
+    // Positive rotation about +Z carries those overshot paddles down.
     wheel.rotation.z = seconds * .47
+    if (flow) mixer.setTime(seconds % flow.duration)
+    else {
+      // Standalone GLTF scenes may be supplied without the animation library.
+      const phase = (seconds * 2) % weights.length, a = Math.floor(phase)
+      weights.fill(0)
+      weights[a] = 1 - (phase - a)
+      weights[(a + 1) % weights.length] = phase - a
+    }
     const phase = seconds % 5.6
     const fill = THREE.MathUtils.smoothstep(phase, 0, 3.45)
     const tip = THREE.MathUtils.smoothstep(phase, 3.45, 4.55)
@@ -100,12 +154,63 @@ export function placeGLBArchitecture(scene: THREE.Object3D, kits: Kit<'architect
     const impact = Math.max(0, phase - 5.02)
     tube.rotation.z = .07 * fill + .71 * tip - .78 * drop + .095 * Math.abs(Math.sin(impact * 19)) * Math.exp(-impact * 10)
   }
-  return { structures, bridges, benches, bath, parasol, wheel, shishi, tube, update }
+  return { structures, bridges, benches, bath, parasol, wheel, shishi, tube, aqueduct, current, arch, update }
 }
 
-const canopy = ['SummerCamphorA', 'SummerCamphorB', 'WeepingSakura', 'AutumnMaple', 'GoldenGinkgo', 'SugiCedar', 'BambooClump'] as const
-const floraNames = [...canopy, 'LushShrub', 'TeaHedge', 'Sunflower', 'HydrangeaBush', 'MossRock'] as const
+const canopy = ['SummerCamphorA', 'SummerCamphorB', 'WeepingSakura', 'AutumnMaple', 'GoldenGinkgo', 'SugiCedar', 'BambooClump', 'CoastalPine'] as const
+const floraNames = [...canopy, 'LushShrub', 'TeaHedge', 'Sunflower', 'HydrangeaBush', 'MossRock', 'LayeredCliffRock'] as const
 type Flora = typeof floraNames[number]
+
+// Distant foliage uses a smaller index list over the same GLB attributes.
+// Grid planes through the trunk axis keep opposite sides of a thin trunk
+// separate. Never merge a buried tip with a wind-displaced vertex.
+function distantFlora(source: THREE.BufferGeometry, step: number) {
+  const p = source.getAttribute('position'), indices = source.index!
+  const cells = new Map<number, number>(), remap = new Uint32Array(p.count)
+  for (let i = 0; i < p.count; i++) {
+    const y = p.getY(i)
+    const xCell = Math.floor(p.getX(i) / step), zCell = Math.floor(p.getZ(i) / step)
+    const yCell = y < 0 ? -2 : y <= .65 ? -1 : Math.floor((y - .65) / step)
+    const key = (xCell * 512 + yCell) * 512 + zCell
+    if (!cells.has(key)) cells.set(key, i)
+    remap[i] = cells.get(key)!
+  }
+  const reduced: number[] = []
+  for (let i = 0; i < indices.count; i += 3) {
+    const a = remap[indices.getX(i)], b = remap[indices.getX(i + 1)], c = remap[indices.getX(i + 2)]
+    if (a !== b && b !== c && c !== a) reduced.push(a, b, c)
+  }
+  if (!reduced.length) return source
+  const lod = new THREE.BufferGeometry()
+  for (const [key, attribute] of Object.entries(source.attributes)) lod.setAttribute(key, attribute)
+  lod.setIndex(reduced)
+  lod.boundingSphere = source.boundingSphere
+  lod.boundingBox = source.boundingBox
+  return lod
+}
+
+function foliageDetail(flora: THREE.InstancedMesh[]) {
+  const cache = new Map<THREE.BufferGeometry, THREE.BufferGeometry>()
+  const batches = flora.map(mesh => {
+    const full = mesh.geometry, tree = mesh.layers.isEnabled(2)
+    const step = tree ? .66 : mesh.name === 'LayeredCliffRock' ? .36 : .2
+    if (!cache.has(full)) cache.set(full, distantFlora(full, step))
+    return { mesh, full, tree, far: cache.get(full)!, bounds: mesh.boundingSphere! }
+  })
+  return (eye?: Point & { y?: number }) => {
+    for (const { mesh, full, tree, far, bounds } of batches) {
+      if (!eye) { mesh.visible = true; mesh.geometry = full; if (tree) mesh.layers.enable(2); continue }
+      const gap = Math.hypot(eye.x - bounds.center.x, (eye.y ?? bounds.center.y) - bounds.center.y, eye.z - bounds.center.z)
+      if (tree) {
+        if (gap <= 62 + bounds.radius) mesh.layers.enable(2)
+        else mesh.layers.disable(2)
+      }
+      const limit = (tree ? 155 : 85) + bounds.radius + (mesh.geometry === full ? 6 : -6)
+      mesh.geometry = gap > limit ? far : full
+      mesh.visible = tree || mesh.name === 'LayeredCliffRock' || gap < 330 + bounds.radius
+    }
+  }
+}
 
 function paintedLeaves() {
   const { uniforms, vertexShader, fragmentShader, defines } = gouache(0xffffff, 'leaves', true)
@@ -117,113 +222,116 @@ export function placeGLBInstancedFlora(scene: THREE.Object3D, floraRoot: Kit<'fl
   const prototypes = new Map(floraNames.map(name => [name, meshOf(spawn(name), name)]))
   const leaves = paintedLeaves(), paint = gouache(0xffffff, 'painted')
   const tall = new Set<Flora>(canopy)
-  const random = seeded(24196), scatter = seeded(83621)
-  const planted = new Map<Island, Position[]>()
+  const random = seeded(24196)
   const batches = new Map<string, { name: Flora, island: Island, transforms: THREE.Matrix4[] }>()
   const transform = new THREE.Object3D()
-  const bamboo = prototypes.get('BambooClump')!.geometry.getAttribute('position')
-  const roots: THREE.Vector3[] = [], foot = new THREE.Vector3()
-  for (let index = 0; index < bamboo.count; index++) {
-    if (bamboo.getY(index) < .001) roots.push(new THREE.Vector3().fromBufferAttribute(bamboo, index))
-  }
-  function plant(name: Flora, point: Position, size: number, island: Island, yaw = random() * turn) {
-    if (name !== 'MossRock') {
-      const court = islandLayout.buildings.court
-      if (distance(point, court) < 16.5 || (point.x > court.x && point.x < court.x + 26 && Math.abs(point.z - court.z) < 6)) return false
-      const threshold = name === 'LushShrub' || name === 'HydrangeaBush' ? .62 : .72
-      if (terrainNormalY(point.x, point.z) < threshold) return false
+  const grove = new Map<number, Point[]>()
+  // Use the actual root tips, including the outer canes of the bamboo clump.
+  const tips = new Map(floraNames.map(name => {
+    const p = prototypes.get(name)!.geometry.getAttribute('position')
+    let low = 0
+    for (let i = 0; i < p.count; i++) low = Math.min(low, p.getY(i))
+    const points: THREE.Vector3[] = []
+    for (let i = 0; i < p.count; i++) if (p.getY(i) <= low + .001) points.push(new THREE.Vector3().fromBufferAttribute(p, i))
+    const radius = Math.max(...points.map(v => Math.hypot(v.x, v.z)))
+    return [name, { points, radius }] as const
+  }))
+  const trees: (Position & { scale: number })[] = []
+  const tip = new THREE.Vector3()
+  function plant(name: Flora, x: number, z: number, size: number, island: Island, yaw = random() * turn) {
+    x = Math.fround(x)
+    z = Math.fround(z)
+    const tree = tall.has(name), rock = name === 'MossRock' || name === 'LayeredCliffRock'
+    const roots = tips.get(name)!
+    const radius = Math.max(tree ? 1 : .22, roots.radius * size)
+    const drop = tree ? Math.min(.5, size * .49) : (rock ? .52 : .34) * size
+    const site = validateGrounding(x, z, radius, drop)
+    if (!site.ok || clearForExpansion({ x, z })) return false
+    const u = Math.floor(x / 4), v = Math.floor(z / 4)
+    if (tree) {
+      if (!validateGrounding(x, z, .85, .55).ok) return false
+      for (let i = u - 1; i <= u + 1; i++) for (let j = v - 1; j <= v + 1; j++) {
+        if (grove.get(i * 512 + j)?.some(p => (x - p.x) ** 2 + (z - p.z) ** 2 < 3.8 ** 2)) return false
+      }
     }
-    if (tall.has(name) || name === 'LushShrub' || name === 'HydrangeaBush') {
-      const points = planted.get(island)!
-      const spacing = tall.has(name) ? 2.1 : .85
-      if (points.some(other => Math.abs(other.x - point.x) < spacing && distance(other, point) < spacing)) return false
-      points.push(point)
-    }
-    transform.position.copy(point)
+    transform.position.set(x, site.baseY, z)
     transform.scale.setScalar(size)
     transform.rotation.y = yaw
     transform.updateMatrix()
-    if (name === 'BambooClump') {
-      for (const root of roots) {
-        foot.copy(root).applyMatrix4(transform.matrix)
-        transform.position.y = Math.min(transform.position.y, terrainHeight(foot.x, foot.z) - .02)
-      }
-      transform.updateMatrix()
+    for (const p of roots.points) {
+      tip.copy(p).applyMatrix4(transform.matrix)
+      if (tip.y >= terrainHeight(tip.x, tip.z) - .008) return false
     }
-    const key = `${island}:${name}:${Math.floor(point.x / 28)}:${Math.floor(point.z / 28)}`
+    if (tree) {
+      const key = u * 512 + v
+      if (!grove.has(key)) grove.set(key, [])
+      grove.get(key)!.push({ x, z })
+      trees.push({ x, z, y: site.baseY, scale: size })
+    }
+    const key = `${island}:${name}:${Math.floor(x / 64)}:${Math.floor(z / 64)}`
     if (!batches.has(key)) batches.set(key, { name, island, transforms: [] })
     batches.get(key)!.transforms.push(transform.matrix.clone())
     return true
   }
   for (const id of islandIds) {
-    const island = islands[id]
-    planted.set(id, [])
-    let autumnTrees = 0
-    function reserved(x: number, z: number) {
-      return islandLayout.reserved({ x, z }, id) || (id === 'main' && (
-        (Math.abs(x - teaField.center) < teaField.halfWidth + 1 && z > -1 && z < 13) || (Math.abs(x) < 40 && z > 59)))
-    }
-    function scatterPlant(name: Flora, point: Position, size: number) {
-      const yaw = random() * turn
-      if (plant(name, point, size, id, yaw)) return true
-      const attempts = id !== 'main' ? 60 : name === 'BambooClump' ? 36 : 5
-      for (let attempt = 0; attempt < attempts; attempt++) {
-        const x = point.x + (scatter() - .5) * 21, z = point.z + (scatter() - .5) * 21
-        if (shore(id, x, z) < 2.8 || reserved(x, z)) continue
-        const y = terrainHeight(x, z)
-        if (y < 1 || y > 99) continue
-        if (plant(name, { x, y, z }, size, id, yaw)) return true
-      }
-      return false
-    }
-    for (let index = 0; index < (id === 'main' ? 1850 : 370); index++) {
-      const x = island.x + (random() * 2 - 1) * island.radius
-      const z = island.z + (random() * 2 - 1) * island.radius
+    const island = islands[id], reach = island.radius * 1.08
+    const count = Math.round(reach * reach * 3)
+    for (let index = 0; index < count; index++) {
+      const x = island.x + (random() * 2 - 1) * reach, z = island.z + (random() * 2 - 1) * reach
       const depth = shore(id, x, z)
-      if (depth < .2 || reserved(x, z)) continue
-      const y = terrainHeight(x, z)
-      if (depth < 3.4 || id === 'reef') {
-        if (id === 'reef' && (depth > 4 || depth < 2.1)) continue
-        plant('MossRock', { x, y: y - .18, z }, .4 + random(), id)
-      } else if (x < -46 && x > -84 && z > -62 && z < 1) {
-        scatterPlant('BambooClump', { x, y, z }, .82 + random() * .54)
-      } else if (index % 3 && y > 2 && y < 99) {
-        const species = id === 'spring' ? 'WeepingSakura' : id === 'autumn' ? (autumnTrees % 2 ? 'AutumnMaple' : 'GoldenGinkgo')
-          : y > 63 ? 'SugiCedar' : random() < .5 ? 'SummerCamphorA' : 'SummerCamphorB'
-        if (scatterPlant(species, { x, y, z }, .69 + random() * .81) && id === 'autumn') autumnTrees++
-      } else scatterPlant('LushShrub', { x, y, z }, .72 + random() * .52)
+      if (depth < 1.6 || islandLayout.reserved({ x, z }, id)) continue
+      if (id === 'main' && (distance({ x, z }, islandLayout.buildings.court) < 15 ||
+        (Math.abs(x - teaField.center) < teaField.halfWidth + 2 && z > teaField.north - 2 &&
+          z < teaField.north + teaField.rows * teaField.spacing + 2))) continue
+      const y = terrainHeight(x, z), roll = random()
+      // Extra candidate passes fill gaps left by failed root rings. Keep the
+      // understorey sparse and leave the salt fringe open to the sea.
+      const understory = index % 4 === 0
+      if (y > 174 || y < .48) continue
+      if (id === 'reef' || depth < 5 || (depth < 22 && roll < .27)) {
+        if (understory) plant(random() < .52 ? 'LayeredCliffRock' : 'MossRock', x, z, .6 + random() * .77, id)
+      } else if (depth < 19 && roll < .82) {
+        plant('CoastalPine', x, z, .74 + random() * .43, id, Math.atan2(island.z - z, x - island.x))
+      } else if (roll < .16) {
+        if (understory) plant('LushShrub', x, z, .68 + random() * .51, id)
+      } else if (id === 'spring') {
+        plant(y < 14 && roll < .39 ? 'HydrangeaBush' : 'WeepingSakura', x, z, .74 + .44 * random() + y / 400, id)
+      } else if (id === 'autumn') {
+        plant(roll < .89 - y * .0085 ? 'AutumnMaple' : 'GoldenGinkgo', x, z, .79 + random() * .5, id)
+      } else if (y >= 115) {
+        plant('SugiCedar', x, z, 1.08 + random() * .49, id)
+      } else if (x < -43 && x > -154 && z > -183 && z < -50 && roll < .87) {
+        plant('BambooClump', x, z, .85 + random() * .42, id)
+      } else {
+        plant(roll < .58 ? 'SummerCamphorA' : 'SummerCamphorB', x, z, .73 + random() * .48, id)
+      }
     }
   }
-  for (let row = 0; row < teaField.rows; row++) for (let column = -5; column <= 5; column++) {
+  for (let row = 0; row < teaField.rows; row++) for (let column = -6; column <= 6; column++) {
     if (!column) continue
     const x = teaField.center + column * 1.52, z = teaField.north + row * teaField.spacing
-    if (!islandLayout.reserved({ x, z }, 'main')) plant('TeaHedge', islandLayout.anchor(x, z), .96 + random() * .08, 'main', random() * .06 - .03)
+    if (road(x, z).distance > 2) plant('TeaHedge', x, z, .96 + random() * .08, 'main', random() * .06 - .03)
   }
-  for (let index = 1; index < steps.length; index++) {
-    const from = steps[index - 1], to = steps[index]
-    const angle = Math.atan2(to.x - from.x, to.z - from.z)
-    for (const side of [-1, 1]) for (let offset = 3.25; offset <= 7; offset += .45) {
-      const x = to.x + side * offset * Math.cos(angle), z = to.z - side * offset * Math.sin(angle)
-      if (islandLayout.reserved({ x, z }, 'main')) continue
-      if (plant('HydrangeaBush', islandLayout.anchor(x, z), .75 + random() * .26, 'main')) break
+  for (let i = 0; i < steps.length; i += 3) for (const side of [-1, 1]) {
+    for (let offset = 2; offset <= 6; offset += .5) {
+      if (plant('HydrangeaBush', steps[i].x + offset * side, steps[i].z, .82, 'main')) break
     }
   }
-  for (const side of [-1, 1]) for (let row = 0; row < 13; row++) for (let column = 0; column < 19; column++) {
-    const x = side * (24 + column * .88 + random() * .62), z = 60 + row * .79 + random() * .55
-    if (islandLayout.reserved({ x, z }, 'main')) continue
-    const y = terrainHeight(x, z)
-    if (y >= .7) plant('Sunflower', { x, y, z }, .69 + random() * .7, 'main', random() * 1.62 - .95)
+  const meadow = sunflowerMeadow
+  for (let dz = -meadow.halfDepth + .5; dz < meadow.halfDepth - .22; dz += .86) {
+    for (let dx = -meadow.halfWidth + .5; dx < meadow.halfWidth - .22; dx += .94) {
+      const x = meadow.x + dx + (random() - .5) * .42, z = meadow.z + dz + (random() - .5) * .42
+      if (Math.abs(z - meadow.z - .61 * Math.sin(dx * .22)) < .98 || random() < .085) continue
+      plant('Sunflower', x, z, .74 + random() * .52, 'main', -.92 - random() * .86)
+    }
   }
   const meshes: THREE.InstancedMesh[] = []
   for (const batch of batches.values()) {
-    const { name, island } = batch
-    // Trim after scattering so a new visitor doesn't reseed the entire forest.
-    const transforms = batch.transforms.filter(matrix => !clearForExpansion(foot.setFromMatrixPosition(matrix)))
-    if (!transforms.length) continue
+    const { name, island, transforms } = batch
     const mesh = new THREE.InstancedMesh(prototypes.get(name)!.geometry, tall.has(name) ? leaves : paint, transforms.length)
     mesh.name = name
     mesh.userData.island = island
-    if (tall.has(name)) mesh.layers.enable(1)
+    if (tall.has(name)) mesh.layers.enable(2)
     transforms.forEach((matrix, index) => mesh.setMatrixAt(index, matrix))
     mesh.instanceMatrix.needsUpdate = true
     mesh.computeBoundingSphere()
@@ -231,25 +339,21 @@ export function placeGLBInstancedFlora(scene: THREE.Object3D, floraRoot: Kit<'fl
     scene.add(mesh)
     meshes.push(mesh)
   }
+  islandLayout.registerTrunks(trees)
   return meshes
 }
 
 type PropName = 'Signboard' | 'SketchEasel' | 'DockBell' | 'PinwheelFlower' | 'ChimeStand' | 'PuffFruit'
-  | 'SilverPlume' | 'AmberPinecone' | 'SeaGlass' | 'TreasureChest' | 'HagoitaPaddle' | 'Shuttlecock' | 'BreezeRing'
-type Pickup = Position & { id: string, pile?: string }
+  | 'HagoitaPaddle' | 'Shuttlecock' | 'BreezeRing'
+type Pickup = Position & { id: string }
 export interface GLBPropSites {
   finds?: readonly Pickup[]
-  shards?: readonly Pickup[]
-  cones?: readonly Pickup[]
-  chests?: readonly Position[]
 }
 export interface GLBPropState {
   awake?: ReadonlySet<string>
-  collected?: ReadonlySet<string>
   rewards?: ReadonlySet<string>
-  opened?: ReadonlySet<string>
-  popAge?(pile: string, seconds: number): number
   focus?: Point
+  eye?: Point & { y?: number }
 }
 
 function nearby(site: Point, focus: Point | undefined, radius: number) {
@@ -257,7 +361,7 @@ function nearby(site: Point, focus: Point | undefined, radius: number) {
 }
 
 function signYaw(site: Point) {
-  return Math.abs(site.x) > 100 ? Math.PI : Math.atan2(site.x, site.z + 32)
+  return distance(site, islandLayout.board) < 1 ? 0 : Math.PI
 }
 
 export function createGLBPropsFactory(propsRoot: Kit<'props'>) {
@@ -290,77 +394,43 @@ export function createGLBPropsFactory(propsRoot: Kit<'props'>) {
     return name === 'PinwheelFlower' ? pinwheel().root : spawn(name)
   }
 
-  function chest(parent: THREE.Object3D, site: Position, yaw = 0) {
-    return place(parent, spawn('TreasureChest'), site, yaw)
-  }
-
   function breezeRing(parent: THREE.Object3D, target: Position & { yaw: number, radius: number }) {
     const ring = place(parent, spawn('BreezeRing'), target, -target.yaw)
     ring.scale.setScalar(target.radius)
     return ring
   }
 
-  function pinecones(parent: THREE.Object3D, sites: readonly Pickup[]) {
-    const original = meshOf(spawn('AmberPinecone'), 'AmberPinecone_Pigment')
-    const mesh = new THREE.InstancedMesh(original.geometry, original.material, sites.length)
-    mesh.name = 'AmberPinecone'
-    mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
-    const dummy = new THREE.Object3D()
-    const bounds = new THREE.Box3()
-    for (const site of sites) bounds.expandByPoint(dummy.position.copy(site))
-    mesh.boundingSphere = bounds.expandByScalar(2).getBoundingSphere(new THREE.Sphere())
-    parent.add(mesh)
-    function update(seconds: number, state: GLBPropState = {}) {
-      mesh.count = 0
-      for (let index = 0; index < sites.length; index++) {
-        const item = sites[index]
-        if (state.collected?.has(item.id) || (item.pile && !state.opened?.has(item.pile)) || !nearby(item, state.focus, 52)) continue
-        const age = item.pile ? state.popAge?.(item.pile, seconds) : undefined
-        const rise = age !== undefined && age >= 0 && age < .65 ? 1.55 * Math.sin(age / .65 * Math.PI) : 0
-        const phase = seconds * 2.4 + index
-        dummy.position.set(item.x, item.y + .086 * Math.sin(phase) + rise, item.z)
-        dummy.rotation.y = phase
-        dummy.updateMatrix()
-        mesh.setMatrixAt(mesh.count++, dummy.matrix)
-      }
-      mesh.instanceMatrix.needsUpdate = true
-    }
-    update(0)
-    return { mesh, update }
-  }
-
   function placeProps(scene: THREE.Object3D, sites: GLBPropSites = {}) {
-    const { signs, easels, docks, flowers, winds, buildings } = islandLayout
-    const boards = signs.map(site => place(scene, spawn('Signboard'), site, signYaw(site)))
-    const sketches = easels.map(site => place(scene, spawn('SketchEasel'), site))
+    const { signs, easels, docks, flowers, winds } = islandLayout
+    const grounded = (site: Position, radius = .55) => {
+      const ground = validateGrounding(site.x, site.z, radius, .22)
+      return ground.ok && Math.abs(ground.baseY - site.y) < .01
+    }
+    const boards = signs.filter(site => grounded(site)).map(site => place(scene, spawn('Signboard'), site, signYaw(site)))
+    const sketches = easels.filter(site => grounded(site)).map(site => place(scene, spawn('SketchEasel'), site))
     const bells = docks.map(dock => place(scene, spawn('DockBell'), dock.bell, dock.direction < 0 ? Math.PI : 0))
-    const chimes = winds.map(site => place(scene, spawn('ChimeStand'), site))
-    const buds = flowers.map(site => {
+    const chimes = winds.filter(site => grounded(site, 1.38)).map(site => place(scene, spawn('ChimeStand'), site))
+    const buds = flowers.filter(site => grounded(site)).map(site => {
       const flower = pinwheel()
       place(scene, flower.root, site)
       return { ...flower, site }
     })
-    const cave = buildings.cave
-    const chests = [chest(scene, { ...cave, z: cave.z + .9 }, Math.PI), ...(sites.chests ?? []).map(site => chest(scene, site))]
-    const cones = sites.cones?.length ? pinecones(scene, sites.cones) : undefined
-    const pickups = [
-      ...(sites.finds ?? []).map(site => ({ site, root: place(scene, spawn(site.id === 'silver-2' ? 'SilverPlume' : 'PuffFruit'), site), shard: false })),
-      ...(sites.shards ?? []).map(site => ({ site, root: place(scene, spawn('SeaGlass'), site), shard: true })),
-    ]
+    const pickups = (sites.finds ?? []).map(site => ({
+      site, root: place(scene, spawn('PuffFruit'), site),
+    }))
     function update(seconds: number, state: GLBPropState = {}) {
       for (const bud of buds) bud.update(seconds, state.awake?.has(bud.site.id) ?? false)
-      cones?.update(seconds, state)
-      for (const { site, root, shard } of pickups) {
-        root.visible = !(shard ? state.collected : state.rewards)?.has(site.id) && nearby(site, state.focus, shard ? 52 : 76)
+      for (const { site, root } of pickups) {
+        root.visible = !state.rewards?.has(site.id) && nearby(site, state.focus, 76)
         if (!root.visible) continue
         root.rotation.y = seconds * 1.58
         root.position.y = site.y + Math.sin(seconds * 2.35) * .157
         if (site.id === 'fruit-1') root.scale.setScalar(1.16 + .16 * Math.sin(seconds * 4))
       }
     }
-    return { boards, sketches, bells, chimes, buds, chests, cones, pickups, update }
+    return { boards, sketches, bells, chimes, buds, pickups, update }
   }
-  return { create, pinwheel, chest, breezeRing, pinecones, place: placeProps }
+  return { create, pinwheel, breezeRing, place: placeProps }
 }
 
 function perch(scene: THREE.Object3D, species: Flora, target: Point) {
@@ -389,7 +459,7 @@ export function placeGLBWildlifeAndHarbor(scene: THREE.Object3D, wildlifeRoot: K
   const spawn = library('wildlife', wildlifeRoot)
   const { buildings, signs, fishingBerths } = islandLayout
   const { post, tea, bath, fishery } = buildings
-  const bay = { x: 15, z: 80 }
+  const bay = { x: 15, z: islandLayout.docks[0].end }
   const gulls = Array.from({ length: 18 }, (_, index) => {
     const root = spawn('Seagull')
     scene.add(root)
@@ -405,7 +475,7 @@ export function placeGLBWildlifeAndHarbor(scene: THREE.Object3D, wildlifeRoot: K
       const site = signs[index], yaw = signYaw(site)
       return { x: site.x + .48 * Math.cos(yaw), y: site.y + 2.4045, z: site.z - .48 * Math.sin(yaw) }
     }),
-    perch(scene, 'WeepingSakura', { x: -144, z: 95 }), perch(scene, 'WeepingSakura', { x: -142, z: 109 }),
+    perch(scene, 'WeepingSakura', bath), perch(scene, 'WeepingSakura', buildings.ryokan),
     ...[.29, .73].map(fraction => perch(scene, 'HydrangeaBush', steps[Math.floor(fraction * steps.length)])),
   ]
   const birds = perches.map((site, index) => ({ site, root: place(scene, spawn('ShimaEnaga'), site, index * 2.4) }))
@@ -415,7 +485,7 @@ export function placeGLBWildlifeAndHarbor(scene: THREE.Object3D, wildlifeRoot: K
     return root
   })
   const boats = fishingBerths.map(site => place(scene, spawn('FishingSkiff'), site, site.yaw))
-  place(scene, spawn('HarborDryRack'), islandLayout.anchor(fishery.x + 3, fishery.z + 12.6), -.16)
+  place(scene, spawn('HarborDryRack'), islandLayout.anchor(fishery.x + 2, fishery.z + 4.5), -.16)
 
   function update(seconds: number, player: Point, song: number) {
     const air = seaBreeze(seconds)
@@ -423,7 +493,7 @@ export function placeGLBWildlifeAndHarbor(scene: THREE.Object3D, wildlifeRoot: K
       const { root, left, right, center } = gulls[index]
       const angle = seconds * .19 + index * 3.82, radius = 15 + index
       const sin = Math.sin(angle), cos = Math.cos(angle)
-      root.position.set(center.x + sin * radius, (index < 10 ? 9 : 25) + index % 6 * 2.2 + Math.sin(2 * angle), center.z + cos * 13)
+      root.position.set(center.x + sin * radius, (index < 10 ? 9 : islands.reef.peak + 4) + index % 6 * 2.2 + Math.sin(2 * angle), center.z + cos * 13)
       const joy = nearby(root.position, player, 45) ? song : 0
       root.position.y += joy * (3 + Math.sin(seconds * 5 + index))
       root.rotation.set(-.1 * Math.cos(angle * 2) - .25 * joy, Math.atan2(radius * cos, -13 * sin), -.16 * cos, 'YXZ')
@@ -447,10 +517,10 @@ export function placeGLBWildlifeAndHarbor(scene: THREE.Object3D, wildlifeRoot: K
     for (let index = 0; index < koi.length; index++) {
       const fish = koi[index], pool = index < 3
       const angle = seconds * (.49 + .035 * index) + index * turn / 3
-      const width = pool ? 2.55 : 1.65, depth = .66 + .075 * (index % 3)
+      const width = pool ? 2.55 : .77, depth = pool ? .76 : 1.1
       const dx = width * Math.sin(angle), dz = depth * Math.sin(2 * angle)
-      const water = pool ? 30.01 + .18 * Math.sqrt(1 - (dx / 4.89) ** 2 - ((dz - 1.8) / 4.6) ** 2) : 0
-      fish.position.set((pool ? -72 : 161.9) + dx, water - .025 + .018 * Math.sin(angle * 3), (pool ? -28.8 : 90.5) + dz)
+      const [cx, cz, level] = pool ? terraces.pool : [islandLayout.bridges[1].x, 187, 32.77]
+      fish.position.set(cx + dx, level - .035 + .018 * Math.sin(angle * 3), cz + dz)
       fish.rotation.y = Math.atan2(width * Math.cos(angle), depth * 2 * Math.cos(2 * angle)) + .085 * Math.sin(seconds * 7 + index)
     }
     boats.forEach((boat, index) => {
@@ -466,17 +536,12 @@ export function placeGLBWildlifeAndHarbor(scene: THREE.Object3D, wildlifeRoot: K
 export function placeGLBSceneUpgrade(scene: THREE.Object3D, kits: GLBSceneKits, sites: GLBPropSites = {}) {
   const architecture = placeGLBArchitecture(scene, kits)
   const flora = placeGLBInstancedFlora(scene, kits)
-  const casters = flora.filter(mesh => mesh.layers.isEnabled(1))
+  const detail = foliageDetail(flora)
   const factory = createGLBPropsFactory(kits)
   const props = factory.place(scene, sites)
   const wildlife = placeGLBWildlifeAndHarbor(scene, kits)
   function update(seconds: number, songAt: Point, song: number, state?: GLBPropState) {
-    for (const mesh of casters) {
-      const center = mesh.boundingSphere!.center
-      if (!state?.focus || (center.x - state.focus.x) ** 2 + (center.z - state.focus.z) ** 2 <= 92 ** 2)
-        mesh.layers.enable(1)
-      else mesh.layers.disable(1)
-    }
+    detail(state?.eye ?? state?.focus)
     architecture.update(seconds)
     props.update(seconds, state)
     wildlife(seconds, songAt, song)

@@ -2,8 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import * as THREE from 'three'
 import { joint, libraries, model } from '../src/render/models'
 import { islanders, residentModels, residentNames, residentSites } from '../src/entities/npcs'
-import { almanacNames, almanacNeighbors, outfitIds, outfits } from '../src/game/almanacAndRiddles'
-import { squirrelAvatar } from '../src/player/squirrelAvatar'
+import { sugarGliderAvatar } from '../src/player/sugarGliderAvatar'
 import { PlayerPhysics } from '../src/player/playerPhysics'
 import { buildSkiff } from '../src/world/propBuilders'
 import { gouache, renderSize } from '../src/render/pixelRenderer'
@@ -37,29 +36,24 @@ describe('Blender GLB → 水粉着色器', () => {
           let asset = node as THREE.Object3D
           while (asset.parent && asset.parent !== scene) asset = asset.parent
           const caster = ['hefeng', 'post_skiff', 'neighbors'].includes(library) ||
-            almanacNames.some(name => almanacNeighbors[name].id === asset.name) ||
-            ['Torii', 'Belfry', 'PostOffice', 'TownInn', 'FisheryHouse', 'WatermillHouse', 'OnsenRyokan', 'GlassWorkshop', 'Lighthouse', 'TaikoBridge', 'Waterwheel', 'FishingSkiff'].includes(asset.name)
+            (library === 'expansion' && !!asset.getObjectByName(asset.name + 'Head')) ||
+            ['Torii', 'Belfry', 'PostOffice', 'TownInn', 'FisheryHouse', 'WatermillHouse', 'OnsenRyokan', 'GlassWorkshop', 'Lighthouse', 'TaikoBridge', 'Waterwheel', 'MillAqueduct', 'SeaArch', 'FishingSkiff'].includes(asset.name)
           expect(node.layers.isEnabled(1), name).toBe(caster)
         }
       })
       expect(meshes, library).toBeGreaterThan(0)
     }
     expect(glass).toEqual(new Set(['EdoChime_Glass', 'GlassWorkshop_Glass', 'Lighthouse_Glass',
-      'ShishiOdoshi_Glass', 'HinokiBath_Glass', 'SeaGlass_Glass', 'DriftBottle_Glass']))
+      'OnsenRyokan_Glass', 'ShishiOdoshi_Glass', 'HinokiBath_Glass', 'SeaGlass_Glass', 'DriftBottle_Glass']))
   })
 
-  it('扩充库十八个根节点齐全，海萤、徽章与浮标的发光内嵌件独立保留', () => {
-    const roots = model('expansion', 'Scene').children.map(child => child.name)
-    expect(roots.sort()).toEqual([...almanacNames.map(name => almanacNeighbors[name].id),
-      'FoxMask', 'PinwheelPin', 'MapleFuroshiki', 'StarChimeCharm', 'CloudButterfly',
-      'HermitCrab', 'SeaFireflyCluster', 'DriftBottle', 'CampfirePot', 'RegattaBuoy'].sort())
-    for (const id of ['SeaFireflyCluster', 'StarChimeCharm', 'RegattaBuoy']) {
-      const glow = model('expansion', id + '_PigmentGlow') as THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>
-      expect(glow.material.uniforms.emissive.value.b).toBeCloseTo(.32)
-      expect(glow.material.uniforms.shadowMap).toBe(gouache(0xffffff, 'painted').uniforms.shadowMap)
-    }
-    const bottle = model('expansion', 'DriftBottle_Glass') as THREE.Mesh
-    expect(bottle.material).toMatchObject({ transparent: true, depthWrite: false, roughness: expect.closeTo(.14) })
+  it('扩充库保留生灵、营地和波波，海萤发光件使用独立材质', () => {
+    const root = model('expansion', 'Scene')
+    for (const id of ['CloudButterfly', 'HermitCrab', 'SeaFireflyCluster', 'CampfirePot', 'Nami'])
+      expect(joint(root, id).parent).toBe(root)
+    const glow = joint(root, 'SeaFireflyCluster_PigmentGlow') as THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>
+    expect(glow.material.uniforms.emissive.value.b).toBeCloseTo(.32)
+    expect(glow.material.uniforms.shadowMap).toBe(gouache(0xffffff, 'painted').uniforms.shadowMap)
   })
 
   it('建筑玻璃保留暖光，灯果内芯发光不影响普通水粉材质', () => {
@@ -86,109 +80,42 @@ describe('Blender GLB → 水粉着色器', () => {
     expect(joint(copy, 'PinwheelPetal')).not.toBe(flower.petals[0])
   })
 
-  it('禾风保留相对枢轴，姿态直接驱动细分模型', () => {
-    const avatar = squirrelAvatar(new THREE.Scene()), player = new PlayerPhysics()
-    for (const name of ['Torso','Head','EarL','EarR','ArmL','ArmR','LegL','LegR','TailPivot','Tail','Cape','Satchel','Hat','Flute']) {
-      expect(joint(avatar.root, name).children.length).toBeGreaterThan(0)
-    }
-    expect(joint(avatar.root, 'Tail').parent?.name).toBe('TailPivot')
-    expect(joint(avatar.root, 'Hat').parent?.name).toBe('Head')
-    expect(joint(avatar.root, 'Torso').position.y).toBeCloseTo(.69)
-    expect(avatar.hat.visible).toBe(false)
+  it('禾风只切换模型自带的草帽，集合与布尔输入都不会挂载额外模型', () => {
+    const avatar = sugarGliderAvatar(new THREE.Scene()), player = new PlayerPhysics()
+    const hat = joint(avatar.animal, 'Hat')
+    expect(avatar.hat).toBe(hat)
+    expect(hat.visible).toBe(false)
+    const count = avatar.root.getObjectsByProperty('isObject3D', true).length
+    avatar.setOutfits(new Set(['hat']))
+    expect(hat.visible).toBe(true)
+    avatar.setOutfits(false)
+    expect(hat.visible).toBe(false)
+    avatar.setOutfits(true)
     player.mode = 'glide'
-    avatar.update(player, 1)
-    expect(joint(avatar.root, 'Cape').scale.x).toBe(1)
-    expect(joint(avatar.root, 'ArmR').rotation.z).toBeGreaterThan(1.4)
-    player.mode = 'walk'
-    avatar.update(player, 1, true)
-    expect(joint(avatar.root, 'LegR').rotation.x).toBeLessThan(-1)
-    expect(joint(avatar.root, 'Torso').position.y).toBeLessThan(.55)
+    for (let i = 0; i < 30; i++) avatar.update(player, i / 60)
+    expect(avatar.state.wing).toBeGreaterThan(.99)
+    expect(hat.visible).toBe(true)
+    expect(avatar.root.getObjectsByProperty('name', 'Hat')).toEqual([hat])
+    avatar.setOutfits(new Set())
+    expect(hat.visible).toBe(false)
+    expect(avatar.root.getObjectsByProperty('isObject3D', true)).toHaveLength(count)
+    avatar.dispose()
   })
 
-  it('五件外观自由混搭，面具露出双眼，风车旋转时与帽檐隔开', () => {
-    const avatar = squirrelAvatar(new THREE.Scene()), player = new PlayerPhysics()
-    const pieces = outfitIds.map(id => joint(avatar.root, outfits[id].id))
-    expect(pieces.every(piece => !piece.visible)).toBe(true)
-    avatar.setOutfits(new Set(outfitIds))
-    expect(pieces.every(piece => piece.visible)).toBe(true)
-    expect(pieces.map(piece => piece.parent?.name)).toEqual(['Head', 'Head', 'Head', 'Torso', 'Torso'])
-    const head = joint(avatar.root, 'Head'), rotor = joint(avatar.root, 'PinRotor')
-    const inHead = (part: THREE.Object3D) => {
-      const mesh = part.children[0] as THREE.Mesh, pos = mesh.geometry.getAttribute('position')
-      const local = head.matrixWorld.clone().invert().multiply(mesh.matrixWorld)
-      const bounds = new THREE.Box3(), v = new THREE.Vector3()
-      for (let i = 0; i < pos.count; i++) bounds.expandByPoint(v.fromBufferAttribute(pos, i).applyMatrix4(local))
-      return bounds
-    }
-    const turns = new Set<number>()
-    for (let i = 0; i < 20; i++) {
-      avatar.update(player, i / 10)
-      avatar.root.updateMatrixWorld(true)
-      const mask = inHead(pieces[1])
-      expect(mask.min.x).toBeGreaterThan(.335)
-      expect(mask.max.y).toBeLessThan(inHead(avatar.hat).min.y)
-      expect(inHead(rotor).min.y).toBeGreaterThan(.56)
-      turns.add(rotor.rotation.z)
-    }
-    expect(turns.size).toBe(20)
-    avatar.setOutfits(new Set(['pinwheelPin', 'starCharm']))
-    expect(pieces.map(piece => piece.visible)).toEqual([false, false, true, false, true])
-  })
-
-  it('风吕敷随披风展开移到肩后，避开叶面、邮包和大尾巴', () => {
-    const avatar = squirrelAvatar(new THREE.Scene()), player = new PlayerPhysics()
-    avatar.setOutfits(new Set(outfitIds))
-    const bag = joint(avatar.root, 'MapleFuroshiki'), vertex = new THREE.Vector3()
-    // In bundle space the cloth has ellipsoidal radii .378 × .298 × .254 m,
-    // plus the embroidery. Check the full sweep of the tail and open cape.
-    const radii = new THREE.Vector3(.378, .298, .267)
-    let closest = Infinity
-    for (const mode of ['walk', 'air', 'glide'] as const) {
-      player.mode = mode
-      for (let i = 0; i < 32; i++) {
-        player.spin = mode === 'air' ? .42 * (i + 1) / 32 : 0
-        avatar.update(player, i * .38)
-        avatar.root.updateMatrixWorld(true)
-        for (const id of ['Cape', 'Tail', 'Satchel']) {
-          const mesh = joint(avatar.root, id + '_Pigment') as THREE.Mesh
-          const pos = mesh.geometry.getAttribute('position')
-          const local = bag.matrixWorld.clone().invert().multiply(mesh.matrixWorld)
-          for (let j = 0; j < pos.count; j++) {
-            vertex.fromBufferAttribute(pos, j).applyMatrix4(local).divide(radii)
-            closest = Math.min(closest, vertex.length())
-          }
-        }
-      }
-    }
-    expect(closest).toBeGreaterThan(1)
-  })
-
-  it('落座后全周期尾巴顶点避开靠背，起身还原枢轴', () => {
-    const avatar = squirrelAvatar(new THREE.Scene()), player = new PlayerPhysics({ x: 0, y: .52, z: 0 })
-    player.yaw = Math.PI
-    const pivot = joint(avatar.root, 'TailPivot'), base = pivot.position.clone()
-    const point = new THREE.Vector3()
-    let nearest = Infinity, samples = 0
-    for (let index = 0; index < 32; index++) {
-      avatar.update(player, index * Math.PI / 64, true)
-      avatar.root.updateMatrixWorld(true)
-      joint(pivot, 'Tail').traverse(mesh => {
-        if (!(mesh instanceof THREE.Mesh)) return
-        const vertices = mesh.geometry.getAttribute('position')
-        for (let slot = 0; slot < vertices.count; slot++) {
-          point.fromBufferAttribute(vertices, slot).applyMatrix4(mesh.matrixWorld)
-          if (point.y > 1.04 || Math.abs(point.x) > .95) continue
-          nearest = Math.min(nearest, point.z)
-          samples++
-        }
-      })
-    }
-    expect(samples).toBeGreaterThan(0)
-    expect(nearest).toBeGreaterThan(-.14)
-    avatar.update(player, 2)
-    expect(pivot.position).toEqual(base)
-    expect(pivot.rotation.y).toBe(0)
-    expect(joint(avatar.root, 'Torso').position.z).toBe(0)
+  it('禾风落座时卷尾，七节尾骨起身后恢复，腕部只挂一根竹竿', () => {
+    const avatar = sugarGliderAvatar(new THREE.Scene()), player = new PlayerPhysics()
+    const tail = avatar.rig.tail
+    expect(tail).toHaveLength(7)
+    for (let i = 0; i < 60; i++) avatar.update(player, i / 60, { seated: true })
+    const curl = tail[0].quaternion.clone(), height = avatar.rig.pelvis.position.y
+    for (let i = 60; i < 120; i++) avatar.update(player, i / 60, { fishing: { tension: 1 } })
+    expect(tail[0].quaternion.angleTo(curl)).toBeGreaterThan(.7)
+    expect(avatar.rig.pelvis.position.y).toBeGreaterThan(height + .2)
+    const rod = joint(avatar.toolSocket, 'FishingRod')
+    expect(rod.visible).toBe(true)
+    expect(joint(rod, 'RodTip').position.z).toBeGreaterThan(.4)
+    expect(avatar.root.getObjectsByProperty('name', 'FishingRod')).toHaveLength(1)
+    avatar.dispose()
   })
 
   it('入道云使用独立的细分球面和径向法线', () => {
@@ -232,14 +159,11 @@ describe('Blender GLB → 水粉着色器', () => {
     expect(new THREE.Box3().setFromObject(skiff).max.y).toBeGreaterThan(5)
   })
 
-  it('十五位邻里独立身体、头部、手臂。地标含清透玻璃、短册及活动钟', () => {
+  it('八位邻里独立身体、头部、手臂。地标含清透玻璃、短册及活动钟', () => {
     const scene = new THREE.Scene()
-    for (const id of Object.values(residentModels)) {
-      const root = model('neighbors', id, scene)
-      for (const part of ['Head','Body','ArmL','ArmR']) expect(joint(root, id + part).children.length).toBeGreaterThan(0)
-    }
-    for (const name of almanacNames) {
-      const id = almanacNeighbors[name].id, root = model('expansion', id, scene)
+    for (const name of residentNames) {
+      const id = name === '波波' ? 'Nami' : residentModels[name]
+      const root = model(name === '波波' ? 'expansion' : 'neighbors', id, scene)
       for (const part of ['Head','Body','ArmL','ArmR']) expect(joint(root, id + part).children.length).toBeGreaterThan(0)
     }
     for (const name of ['Torii','EdoChime','StoneLantern','Jizo','Belfry']) model('landmarks', name, scene)
@@ -257,28 +181,28 @@ describe('Blender GLB → 水粉着色器', () => {
     })
   })
 
-  it('十五位岛民共用注视与气泡，花音靠近时转头呼吸，远离后隐藏', () => {
+  it('八位岛民共用注视与气泡，松伯靠近时转头呼吸，远离后隐藏', () => {
     const bubbles: { textContent: string; hidden: boolean }[] = []
     vi.stubGlobal('document', { createElement: () => ({ style: {} }), getElementById: () => ({ append: (item: typeof bubbles[number]) => bubbles.push(item) }) })
     try {
       const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(52, 16 / 9, .1, 100)
-      const update = islanders(scene), site = residentSites.花音
-      expect(residentNames).toHaveLength(15)
-      expect(scene.children).toHaveLength(15)
-      expect(bubbles).toHaveLength(15)
+      const update = islanders(scene), site = residentSites.松伯
+      expect(residentNames).toHaveLength(8)
+      expect(scene.children).toHaveLength(8)
+      expect(bubbles).toHaveLength(8)
       const player = new PlayerPhysics({ ...site, x: site.x + 2 })
       camera.position.set(site.x, site.y + 2, site.z + 6)
       camera.lookAt(site.x, site.y + 1, site.z)
       update(player, .1, camera, site, false)
-      const bubble = bubbles.find(item => item.textContent?.startsWith('花音'))
+      const bubble = bubbles.find(item => item.textContent?.startsWith('松伯'))
       expect(bubble?.hidden).toBe(false)
-      const head = joint(scene, 'HanaHead'), before = head.position.y
+      const head = joint(scene, 'SongboHead'), before = head.position.y
       expect(head.rotation.y).toBeGreaterThan(.1)
       update(player, .6, camera, site, false)
       expect(head.position.y).not.toBe(before)
-      update(player, 1, camera, residentSites.黑泽, false)
+      update(player, 1, camera, residentSites.云婆婆, false)
       expect(bubble?.hidden).toBe(true)
-      expect(joint(scene, 'Hana').visible).toBe(false)
+      expect(joint(scene, 'Songbo').visible).toBe(false)
     } finally {
       vi.unstubAllGlobals()
     }
@@ -291,7 +215,8 @@ describe('Blender GLB → 水粉着色器', () => {
     const leaves = (root.children[0] as THREE.Mesh).material as THREE.ShaderMaterial
     expect(leaves.defines.CAMERA_OCCLUDER).toBe(1)
     expect(leaves.fragmentShader).toContain('gl_FragCoord')
-    expect(leaves.fragmentShader).toContain('if(dist<3.4) discard;')
+    expect(leaves.fragmentShader).toContain('world.y > playerFootY + 0.48')
+    expect(leaves.fragmentShader).not.toContain('if(dist<3.4) discard;')
     expect(leaves.fragmentShader).toContain('bayer4(gl_FragCoord.xy)')
     expect(leaves.fragmentShader).toContain('smoothstep(radius*.58,radius,gap)')
     expect(leaves.fragmentShader).not.toContain('USE_INSTANCING')

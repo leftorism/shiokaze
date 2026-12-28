@@ -1,4 +1,5 @@
 import * as THREE from 'three'
+import { noRoof, type RoofBounds } from '../world/archipelagoV2'
 import { daylight } from '../world/daylightMoods'
 
 export const styles = [
@@ -17,6 +18,8 @@ export function renderSize(width: number, height: number, dpr: number, style: nu
 const sun = new THREE.Vector3(.55, .83, .36).normalize()
 const shadowMap = { value: null as THREE.DepthTexture | null }
 const lightSpace = { value: new THREE.Matrix4() }
+const standingRoof = { value: new THREE.Vector4(...noRoof) }
+const playerFootY = { value: 0 }
 const subject = { value: new THREE.Vector3() }
 export const noiseGLSL = `
   float hash21(vec2 point){
@@ -31,6 +34,36 @@ export const noiseGLSL = `
       mix(hash21(base+vec2(0,1)),hash21(base+1.),offset.x),offset.y);
   }`
 
+// One displacement function for the colour and depth passes. The root mask
+// must be evaluated in mesh space, even on a tree high up the mountain.
+const windGLSL = `
+  void applyWind(inout vec3 world, float rawLocalY) {
+    float windMask = sway * smoothstep(0.65, 4.8, rawLocalY);
+    world.xz += windMask * .24 * breeze * sin(world.y*.58 + time*1.7 + world.x*.28 + world.z*.21);
+  }`
+
+export function swayDepthMaterial() {
+  return new THREE.ShaderMaterial({
+    side: THREE.DoubleSide, colorWrite: false,
+    uniforms: { time, breeze, sway: { value: 1 } },
+    vertexShader: `
+      uniform float time, sway;
+      uniform vec2 breeze;
+      ${windGLSL}
+      void main() {
+        float rawLocalY = position.y;
+        vec4 local = vec4(position, 1.);
+        #ifdef USE_INSTANCING
+          local = instanceMatrix * local;
+        #endif
+        vec3 world = (modelMatrix * local).xyz;
+        applyWind(world, rawLocalY);
+        gl_Position = projectionMatrix * viewMatrix * vec4(world, 1.);
+      }`,
+    fragmentShader: 'void main(){ gl_FragColor = vec4(1.); }',
+  })
+}
+
 const materials = new Map<string, THREE.ShaderMaterial>()
 export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud' | 'painted' = 'solid', occluder = kind === 'leaves') {
   const key = `${tint}-${kind}-${occluder}`
@@ -40,20 +73,36 @@ export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud
     vertexColors: kind === 'land' || kind === 'painted',
     side: kind === 'painted' ? THREE.DoubleSide : THREE.FrontSide,
     defines: occluder ? { CAMERA_OCCLUDER: 1 } : {},
-    uniforms: { ...daylight.uniforms, time, mist, breeze, shadowMap, lightSpace, subject, sun: { value: sun }, tint: { value: new THREE.Color(tint) },
+    uniforms: { ...daylight.uniforms, time, mist, breeze, shadowMap, lightSpace, subject, playerFootY, standingRoof, sun: { value: sun }, tint: { value: new THREE.Color(tint) },
       sway: { value: kind === 'leaves' ? 1 : 0 }, cloud: { value: kind === 'cloud' ? 1 : 0 } },
     vertexShader: `
       uniform float time, sway, cloud, glitterStrength, moonGlow;
       uniform vec2 breeze;
       uniform vec3 tint;
       varying vec3 world, pigment, norm;
+      #include <skinning_pars_vertex>
+      #include <morphtarget_pars_vertex>
+      ${windGLSL}
       void main(){
-        vec4 local=vec4(position,1.);
-        vec3 normalObject=normal;
+        float rawLocalY = position.y;
+        #include <morphinstance_vertex>
+        #include <beginnormal_vertex>
+        #include <morphnormal_vertex>
+        #ifdef USE_SKINNING
+          #include <skinbase_vertex>
+          #include <skinnormal_vertex>
+        #endif
+        #include <begin_vertex>
+        #include <morphtarget_vertex>
+        #ifdef USE_SKINNING
+          #include <skinning_vertex>
+        #endif
+        vec4 local = vec4(transformed, 1.);
+        vec3 normalObject = objectNormal;
         pigment=tint;
         #ifdef USE_INSTANCING
           local=instanceMatrix*local;
-          normalObject=mat3(instanceMatrix)*(normal/vec3(dot(instanceMatrix[0].xyz,instanceMatrix[0].xyz),dot(instanceMatrix[1].xyz,instanceMatrix[1].xyz),dot(instanceMatrix[2].xyz,instanceMatrix[2].xyz)));
+          normalObject=mat3(instanceMatrix)*(normalObject/vec3(dot(instanceMatrix[0].xyz,instanceMatrix[0].xyz),dot(instanceMatrix[1].xyz,instanceMatrix[1].xyz),dot(instanceMatrix[2].xyz,instanceMatrix[2].xyz)));
         #endif
         #ifdef USE_INSTANCING_COLOR
           pigment*=instanceColor;
@@ -64,16 +113,17 @@ export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud
         world=(modelMatrix*local).xyz;
         // A low offshore cloud bank leaves the sunset, stars and fireworks above the horizon.
         if(cloud>.5) world.y*=1.-.48*glitterStrength-.14*moonGlow;
-        world.xz+=sway*.24*breeze*sin(world.y*.58+time*1.7+world.x*.28+world.z*.21);
+        applyWind(world, rawLocalY);
         norm=normalize(vec3(vec4(normalMatrix*normalObject,0.)*viewMatrix));
         gl_Position=projectionMatrix*viewMatrix*vec4(world,1.);
       }`,
     fragmentShader: `
+      uniform vec4 standingRoof;
       uniform mat4 lightSpace;
       uniform sampler2D shadowMap;
       uniform vec3 sun, subject, warmTint, coolShadowTint, shadowLift, warmLift;
       uniform vec3 rimTint, hazeColor, cloudShadow, cloudHighlight;
-      uniform float mist, cloud, moonGlow;
+      uniform float mist, cloud, moonGlow, playerFootY;
       varying vec3 world, pigment, norm;
       ${noiseGLSL}
       #ifdef CAMERA_OCCLUDER
@@ -87,9 +137,16 @@ export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud
         vec3 coord=(lightSpace*vec4(world+normal*.085,1.)).xyz*.5+.5;
         float border=max(abs(coord.x-.5),abs(coord.y-.5));
         if(border>.5 || coord.z>1. || coord.z<0.)return 1.;
+        float bias = max(0.00034, 0.00115 * (1.0 - abs(dot(normal, sun))));
         float visibility=0.;
-        for(int row=-1;row<=1;row++)for(int col=-1;col<=1;col++){
-          visibility+=step(coord.z-.00036,textureLod(shadowMap,coord.xy+vec2(float(row),float(col))/2048.,0.).r);
+        // Golden-angle disk, rotated in light space to keep the pattern stable on camera turns.
+        const vec2 disk[9]=vec2[9](vec2(0.),vec2(-.26,.24),vec2(.04,-.50),
+          vec2(.37,.49),vec2(-.70,-.12),vec2(.67,-.42),vec2(-.22,.84),vec2(-.43,-.83),vec2(.94,.34));
+        float angle=hash21(floor(coord.xy*2048.))*6.283185;
+        vec2 dir=vec2(cos(angle),sin(angle));
+        mat2 turn=mat2(dir,vec2(-dir.y,dir.x));
+        for(int i=0;i<9;i++){
+          visibility+=step(coord.z-bias,textureLod(shadowMap,coord.xy+turn*disk[i]*(1.65/2048.),0.).r);
         }
         return mix(visibility/9.,1.,smoothstep(.43,.5,border));
       }
@@ -103,14 +160,14 @@ export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud
           gl_FragColor=vec4(milk*(1.-.52*moonGlow),1.);return;
         }
         #ifdef CAMERA_OCCLUDER
-          if(dist<3.4) discard;
           vec3 ray=subject-cameraPosition;
           float reach=length(ray);
           vec3 axis=ray/max(reach,.001);
           float along=dot(world-cameraPosition,axis);
-          if(along<reach && along>0.){
+          bool support=all(lessThanEqual(abs(world.xz-standingRoof.xy),standingRoof.zw));
+          if(!support && world.y > playerFootY + 0.48 && along > 0.35 && along < reach - 0.78){
             float gap=length(world-cameraPosition-axis*along);
-            float radius=.56+min(1.28,along*.14);
+            float radius=.36+min(.66,along*.08);
             if(gap<radius*.58) discard;
             if(gap<radius && bayer4(gl_FragCoord.xy)>smoothstep(radius*.58,radius,gap)) discard;
           }
@@ -141,12 +198,12 @@ export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud
 
 export class ShadowCamera extends THREE.OrthographicCamera {
   constructor() {
-    super(-57, 57, 57, -57, 1, 350)
+    super(-52, 52, 52, -52, 1, 420)
     this.layers.set(1)
   }
 
   frame(focus: THREE.Vector3) {
-    this.position.copy(focus).addScaledVector(daylight.state.sunDirection, 185)
+    this.position.copy(focus).addScaledVector(daylight.state.sunDirection, 210)
     this.lookAt(focus)
     this.updateMatrixWorld()
   }
@@ -156,11 +213,9 @@ export class PixelRenderer {
   readonly renderer: THREE.WebGLRenderer
   private target = new THREE.WebGLRenderTarget(1, 1, { depthTexture: new THREE.DepthTexture(1, 1), minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter })
   private shadows = new THREE.WebGLRenderTarget(2048, 2048, { depthTexture: new THREE.DepthTexture(2048, 2048) })
-  private depth = new THREE.MeshDepthMaterial({ side: THREE.DoubleSide })
+  private depth = new THREE.MeshDepthMaterial({ side: THREE.DoubleSide, colorWrite: false })
+  private depthSway = swayDepthMaterial()
   private light = new ShadowCamera()
-  private center = new THREE.Vector3(0, -999, 0)
-  private shadowSun = new THREE.Vector3()
-  private lastShadow = -Infinity
   private screen = new THREE.Scene()
   private lens = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1)
   private uniforms = {
@@ -230,25 +285,36 @@ export class PixelRenderer {
     this.uniforms.scale.value = pixelScale
   }
 
-  draw(scene: THREE.Scene, camera: THREE.PerspectiveCamera, focus: THREE.Vector3) {
+  draw(scene: THREE.Scene, camera: THREE.PerspectiveCamera, focus: THREE.Vector3, footY = focus.y - 2.18, roof: RoofBounds = noRoof) {
     this.renderer.info.reset()
     this.shadowCalls = this.shadowTriangles = 0
-    subject.value.copy(focus)
-    subject.value.y -= 1.13
+    standingRoof.value.set(...roof)
+    playerFootY.value = footY
+    subject.value.set(focus.x, footY + 0.95, focus.z)
     sun.copy(daylight.state.sunDirection)
-    if (this.shadowSun.distanceToSquared(sun) > .0001 || this.center.distanceTo(focus) > .48 || time.value - this.lastShadow >= .16) {
-      this.shadowSun.copy(sun)
-      this.lastShadow = time.value
-      this.center.copy(focus)
-      this.light.frame(focus)
-      lightSpace.value.multiplyMatrices(this.light.projectionMatrix, this.light.matrixWorldInverse)
+    this.light.frame(focus)
+    lightSpace.value.multiplyMatrices(this.light.projectionMatrix, this.light.matrixWorldInverse)
+    const previous = scene.overrideMaterial, background = scene.background, autoClear = this.renderer.autoClear
+    this.renderer.setRenderTarget(this.shadows)
+    try {
+      // A solid scene background forces a clear even when autoClear is off.
+      scene.background = null
+      this.renderer.autoClear = false
+      this.renderer.clearDepth()
+      this.light.layers.set(1)
       scene.overrideMaterial = this.depth
-      this.renderer.setRenderTarget(this.shadows)
       this.renderer.render(scene, this.light)
-      this.shadowCalls = this.renderer.info.render.calls
-      this.shadowTriangles = this.renderer.info.render.triangles
-      scene.overrideMaterial = null
+      this.light.layers.set(2)
+      scene.overrideMaterial = this.depthSway
+      this.renderer.render(scene, this.light)
+    } finally {
+      this.light.layers.set(1)
+      this.renderer.autoClear = autoClear
+      scene.overrideMaterial = previous
+      scene.background = background
     }
+    this.shadowCalls = this.renderer.info.render.calls
+    this.shadowTriangles = this.renderer.info.render.triangles
     this.uniforms.planes.value.set(camera.near, camera.far)
     this.renderer.setRenderTarget(this.target)
     this.renderer.render(scene, camera)

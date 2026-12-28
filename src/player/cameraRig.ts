@@ -1,7 +1,6 @@
 import * as THREE from 'three'
-import { bridges, spawn, blockers, board, buildings, docks, easels, onPier, trailMarkers } from '../world/islandLayout'
-import { clamp, smooth, terrainHeight } from '../world/islandTerrain'
-import type { Position } from '../world/islandTerrain'
+import { bridges, spawn, blockers, board, buildings, docks, easels, onPier, trailMarkers,
+  clamp, islands, smooth, terrainHeight, type Position } from '../world/archipelagoV2'
 import { heading } from './boatController'
 import type { PlayerPhysics } from './playerPhysics'
 
@@ -10,7 +9,7 @@ import type { PlayerPhysics } from './playerPhysics'
 export function clearSight(eye: THREE.Vector3, focus: THREE.Vector3) {
   const dx = eye.x - focus.x, dz = eye.z - focus.z
   const samples = Math.max(1, Math.ceil(Math.hypot(dx, dz) / .12))
-  const ceiling = Math.max(focus.y + 340, 430)
+  const ceiling = Math.max(focus.y + 340, 430, Math.min(eye.y, 1880))
   eye.y = Math.min(eye.y, ceiling)
   for (let index = 1; index <= samples; index++) {
     const fraction = index / samples
@@ -23,9 +22,9 @@ export function clearSight(eye: THREE.Vector3, focus: THREE.Vector3) {
 }
 
 export class CameraRig {
-  camera = new THREE.PerspectiveCamera(52, innerWidth / innerHeight, .16, 950)
+  camera = new THREE.PerspectiveCamera(50, (globalThis.innerWidth || 16) / (globalThis.innerHeight || 9), .16, 2400)
   focus = new THREE.Vector3()
-  yaw = .67
+  yaw = spawn.yaw
   pitch = .064
   zoom = 1
   view: 'guide' | 'sketch' | null = null
@@ -41,6 +40,13 @@ export class CameraRig {
   private portraitEye = new THREE.Vector3()
   private portraitAim = new THREE.Vector3()
 
+  private breathe(fov: number, dt: number) {
+    const change = fov - this.camera.fov
+    if (Math.abs(change) < .001) return
+    this.camera.fov += change * (1 - Math.exp(-dt * 4.6))
+    this.camera.updateProjectionMatrix()
+  }
+
   resize() {
     this.camera.aspect = innerWidth / innerHeight
     this.camera.updateProjectionMatrix()
@@ -54,7 +60,7 @@ export class CameraRig {
   walkingYaw(player: PlayerPhysics, forward: number, right: number) {
     if (!forward || right || this.manual || player.mode !== 'walk') return this.yaw
     const pier = docks.find(dock => onPier(dock, player.x, player.z))
-    if (!pier || Math.abs(Math.cos(this.yaw)) < .73) return this.yaw
+    if (!pier || Math.abs(player.z - pier.start) < 2 || Math.abs(Math.cos(this.yaw)) < .73) return this.yaw
     const straight = Math.round(this.yaw / Math.PI) * Math.PI
     this.yaw += (straight - this.yaw) * .031
     return straight
@@ -73,14 +79,14 @@ export class CameraRig {
     if (this.view === 'guide') {
       const target = trailMarkers[this.index]
       this.focus.set(target.x, target.y + 2.5, target.z)
-      const outward = new THREE.Vector3(target.x, 0, target.z + 32).normalize()
+      const outward = new THREE.Vector3(target.x, 0, target.z - islands.main.z).normalize()
       eye.copy(this.focus).addScaledVector(outward, 30)
       eye.y += 18
-      if (this.index === 0) eye.set(board.x + 10, 13, board.z + 14)
+      if (this.index === 0) eye.set(board.x + 20, 15, board.z + 21)
       if (this.index === 7) eye.set(target.x - 14, target.y + 14, target.z + 17)
       if (this.index === 8) eye.set(target.x + 9, target.y + 11, target.z + 11)
       if (this.index === 3) eye.set(target.x - 13, target.y + 14, target.z + 22)
-      if (this.index === 6) eye.set(8, 128, -8)
+      if (this.index === 6) eye.set(target.x - 18, target.y + 23, target.z + 35)
       eye.y = Math.max(eye.y, terrainHeight(eye.x, eye.z) + 7)
       this.transition += dt
       const blend = 1 - smooth(0, .92, this.transition)
@@ -90,10 +96,10 @@ export class CameraRig {
     } else {
       const site = easels[this.index]
       const wide = this.index === 5
-      const angle = (wide ? 0 : Math.atan2(site.x, site.z + 32)) + this.orbit
-      const radius = [44, 29, 27, 38, 38, 110][this.index]
-      const height = [36, 34, 29, 40, 41, 316][this.index]
-      this.focus.set(wide ? 0 : site.x, wide ? 74 : site.y + 2.2, wide ? 25 : site.z)
+      const angle = (wide ? 0 : Math.atan2(site.x, site.z - islands.main.z)) + this.orbit
+      const radius = [55, 46, 39, 57, 58, 256][this.index]
+      const height = [35, 43, 36, 62, 69, 660][this.index]
+      this.focus.set(wide ? 0 : site.x, wide ? 106 : site.y + 2.2, wide ? 5 : site.z)
       eye.set(Math.sin(angle) * radius, height, Math.cos(angle) * radius)
       eye.multiplyScalar(clamp(1.19 / this.camera.aspect, 1, 3)).add(this.focus)
       eye.y = Math.max(eye.y, terrainHeight(eye.x, eye.z) + 23)
@@ -106,12 +112,12 @@ export class CameraRig {
   opening(t: number) {
     const lift = smooth(1.25, 2.95, t), down = smooth(3.56, 5.22, t), home = smooth(5.12, 6, t)
     const eye = this.camera.position
-    eye.set(3.05 + .31 * t, 6.37, 62.11)
-    this.focus.set(3.65, 6.36, 60.76)
-    // Pull out from under the eaves before gaining altitude.
-    eye.z += 7 * smooth(.95, 1.62, t)
-    eye.lerp(new THREE.Vector3(9, 123, -7), lift).lerp(new THREE.Vector3(-4.2, 10.3, 82), down)
-    this.focus.lerp(new THREE.Vector3(0, 118.7, -34), lift).lerp(new THREE.Vector3(-1, 4.8, 66), down)
+    const tower = buildings.tower
+    eye.set(-13 + t * 2, 7, 101)
+    this.focus.set(3, 4.8, board.z)
+    eye.lerp(new THREE.Vector3(54, 221, 47), lift).lerp(new THREE.Vector3(-7, 12, 80), down)
+    this.focus.lerp(new THREE.Vector3(tower.x, tower.y + 3, tower.z), lift)
+      .lerp(new THREE.Vector3(spawn.x + 2, spawn.y + 2, spawn.z - 4), down)
     const length = 8.7 * Math.cos(this.pitch)
     eye.lerp(new THREE.Vector3(spawn.x - length * Math.sin(this.yaw), spawn.y + 2.18 + 8.7 * Math.sin(this.pitch), spawn.z + length * Math.cos(this.yaw)), home)
     this.focus.lerp(new THREE.Vector3(spawn.x, spawn.y + 2.18, spawn.z), home)
@@ -145,35 +151,40 @@ export class CameraRig {
     }
   }
   portrait(dt: number) {
+    this.breathe(44, dt)
     const weight = 1 - Math.exp(-dt * 7)
     this.camera.position.lerp(this.portraitEye, weight)
     this.focus.lerp(this.portraitAim, weight)
     this.camera.lookAt(this.focus)
   }
-  court() {
+  court(dt = 1 / 120) {
+    this.breathe(50, dt)
     const { x, y, z } = buildings.court
     const wide = Math.max(1, 1.12 / this.camera.aspect)
     // Keep the lower-right ray over the beach, clear of the steep bank north of the court.
-    this.focus.set(x + 1.8, y + 1, z + .375)
-    this.camera.position.set(x + 9.5 * wide, y + 10.25 * wide, z + .375)
+    this.focus.set(x + .45, y + 1.6, z)
+    this.camera.position.set(x + 11.8 * wide, y + 11.6 * wide, z)
     this.camera.lookAt(this.focus)
   }
   panorama(time: number, duration: number) {
     const { x, y, z } = buildings.tower
     const phase = time / duration, rise = smooth(.1, .66, phase), home = smooth(.79, 1, phase)
-    const wide = Math.max(1, 1.25 / this.camera.aspect)
+    const wide = clamp(1.25 / this.camera.aspect, 1, 2.35)
     const angle = smooth(.045, .98, phase) * Math.PI * 2 + .31
-    const radius = 13 + rise * 165 * wide
-    this.focus.set(x, y + 4 - rise * 80, z + rise * 59)
-    this.camera.position.set(Math.sin(angle) * radius, y + 5 + rise * 282 * wide, z + Math.cos(angle) * radius)
+    const radius = 15 + rise * 364 * wide
+    this.focus.set(x, y + 4 - rise * 97, z + rise * 171)
+    this.camera.position.set(this.focus.x + Math.sin(angle) * radius, y + 5 + rise * 545 * wide, this.focus.z + Math.cos(angle) * radius)
     const weight = 1 - smooth(0, .12, phase) + home
     this.camera.position.lerp(this.origin, weight)
     this.focus.lerp(this.aim, weight)
     this.camera.lookAt(this.focus)
   }
   update(player: PlayerPhysics, dt: number) {
-    if (this.view) { this.frame(dt); return }
     const boat = player.riding, flying = player.mode === 'glide'
+    const target = boat ? 50 + 8.5 * smooth(2, 13.5, Math.abs(player.boat.speed))
+      : flying ? 54 + 4.5 * smooth(13.6, 23.5, player.speed) : 50
+    this.breathe(this.view ? 50 : target, dt)
+    if (this.view) { this.frame(dt); return }
     this.manual = Math.max(0, this.manual - dt)
     const follow = this.initialized ? 1 - Math.exp(-6 * dt) : 1
     if ((boat || flying) && !this.manual) {

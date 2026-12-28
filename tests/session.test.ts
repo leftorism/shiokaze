@@ -1,262 +1,687 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import * as THREE from 'three'
-import { neighbors } from '../src/game/expedition'
-import { almanacNeighbors, almanacEntries, treasureRiddles, riddleBottles } from '../src/game/almanacAndRiddles'
-import { buildings, benches, easels, winds, trialSigns } from '../src/world/islandLayout'
-import { idle } from '../src/player/playerPhysics'
-import { Flight, Rally, rings } from '../src/game/activities'
-import { summerGames } from '../src/entities/summer'
-
-import { advance, browser, control, drawWorld, focused, journey, send, state, tabs, tap, useSession } from './sessionHarness'
+import { describe, expect, it, vi } from 'vitest'
+import { Vector3 } from 'three'
+import { neighbors, saveKey, type Neighbor } from '../src/game/expedition'
+import { anchor, benches, bridges, buildings, distance, docks, easels, flightHill, flowers, homewardRings, seaGate,
+  spawn, steps, sunflowerMeadow, walkingSurface } from '../src/world/archipelagoV2'
+import { boatDeck } from '../src/player/boatController'
+import { advance, avatar, backend, control, draw, fishing, journey, release, rig, send, sound,
+  standAt, state, tap, useSession, visibility, world } from './sessionHarness'
 
 useSession()
-beforeEach(() => {
+const saved = () => JSON.parse(localStorage.getItem(saveKey)!)
+const article = () => control('journal').querySelector('article')!
+function meet(name: Neighbor) {
+  if (name !== '松伯') standAt(journey.siteFor(name))
+  tap('KeyE')
+  expect(state().dialogue?.name).toBe(name)
   tap('Escape')
-  control('return').click()
-  advance(160)
+}
+
+describe('禾风的第一天', () => {
+  it('开场交还控制时正对松伯，首句交付主风铃和船匙，菜单与对话分别混音', async () => {
+    expect(state()).toMatchObject({
+      version: '2.0.0', visited: ['main'], nearbyNPCs: ['松伯'], met: [], ensembleVoices: 1,
+      tools: { fishingRod: false, sailboat: false, hagoita: false, reedFlute: false },
+      journal: { pages: ['map', 'letters'] }, player: { mode: 'walk', bank: 0, wing: 0 },
+    })
+    expect(distance(journey.player, neighbors.松伯)).toBeCloseTo(4.8)
+    expect(distance(journey.player, journey.player.boat)).toBeCloseTo(30.3, 1)
+    expect(rig.yaw).toBeCloseTo(spawn.yaw)
+    expect(control('hud').hidden).toBe(false)
+    expect(control('action').textContent).toBe('E　与松伯交谈')
+    const { audio, gains } = backend
+    const [master, music, ambience] = gains
+    const suspends = audio.suspend.mock.calls.length
+    tap('KeyE')
+    expect(state()).toMatchObject({ hasMainChime: true, tools: { sailboat: true }, onboarding: 'first_glide',
+      dialogue: { name: '松伯' }, camera: { view: 'portrait' }, paused: false, met: ['松伯'] })
+    expect(state().dialogue.line).toMatch(/主风铃.*铜铃匙/)
+    expect(saved().hasMainChime).toBe(true)
+    expect(vi.mocked(sound.update).mock.lastCall).toMatchObject([journey.player, false, expect.any(Number),
+      { menu: false, speaking: true, footTiming: 'frames', oarTiming: 'frames', throttle: 0 }])
+    expect(audio.suspend).toHaveBeenCalledTimes(suspends)
+    expect(music.gain.setTargetAtTime).toHaveBeenLastCalledWith(.72 * 10 ** (-4.5 / 20), audio.currentTime, .12)
+    expect(ambience.gain.setTargetAtTime).toHaveBeenLastCalledWith(10 ** (-2 / 20), audio.currentTime, .12)
+    expect(gains.some(g => g.outputs.includes(ambience))).toBe(true)
+    tap('KeyE')
+    expect(state().dialogue).toBeNull()
+    expect(music.gain.setTargetAtTime).toHaveBeenLastCalledWith(.72, audio.currentTime, .5)
+    tap('Escape')
+    await Promise.resolve()
+    expect(state()).toMatchObject({ paused: true, audio: { scheduled: 0, state: 'suspended' } })
+    expect(master.gain.setValueAtTime).toHaveBeenLastCalledWith(0, audio.currentTime)
+    const paused = state()
+    advance(500)
+    expect(state().seconds).toBe(paused.seconds)
+    expect(state().frames).toBe(paused.frames)
+    window.dispatchEvent(new Event('resize'))
+    advance()
+    advance(500)
+    expect(state().frames).toBe(paused.frames + 1)
+    control('menu').dispatchEvent(new Event('cancel', { cancelable: true }))
+    advance()
+    expect(state()).toMatchObject({ paused: false, audio: { state: 'running' } })
+  })
+  it('未受赠的工具不会误触，栈桥只显示引导，见过松伯再来才可以登船', () => {
+    const cues = vi.spyOn(sound, 'cue')
+    const cast = vi.spyOn(fishing, 'handleKey')
+    standAt(anchor(1, docks[0].berth.z), Math.PI / 2)
+    expect(state().hint).toBe('先去青瓦邮便舍门口听松伯交代一声吧')
+    expect(control('action').hidden).toBe(true)
+    tap('KeyF')
+    tap('KeyE')
+    expect(state()).toMatchObject({ riding: false, fishing: { phase: 'idle' } })
+    expect(cast).not.toHaveBeenCalled()
+    standAt(flowers[0])
+    tap('KeyR')
+    tap('KeyE')
+    expect(cues).not.toHaveBeenCalledWith('flute')
+    expect(state().awake).toEqual([])
+    standAt(spawn)
+    meet('松伯')
+    standAt(anchor(1, docks[0].berth.z))
+    expect(state().action).toContain('登上')
+    tap('KeyE')
+    expect(state()).toMatchObject({ riding: true, player: { mode: 'boat' }, onboarding: 'free_roam' })
+    expect(draw.mock.lastCall?.[3]).toBe(boatDeck)
+    tap('KeyW', 125)
+    expect(state().boat.speed).toBeGreaterThan(0)
+    expect(vi.mocked(sound.update).mock.lastCall?.[3]?.throttle).toBe(1)
+    tap('KeyE')
+    advance(800)
+    expect(state()).toMatchObject({ riding: false, player: { mode: 'walk' } })
+    cast.mockRestore()
+    cues.mockRestore()
+  })
+  it('红旗坡按 W 和空格巡航落到草甸，北行攀上青石垣，拾取第一颗灯果', () => {
+    meet('松伯')
+    standAt(flightHill, flightHill.yaw)
+    expect(state().hint).toContain('长按空格')
+    send('KeyW')
+    send('Space')
+    for (let i = 0; i < 12; i++) advance(80)
+    expect(state()).toMatchObject({ onboarding: 'first_climb', player: { mode: 'glide' } })
+    expect(state().player.wing).toBeGreaterThan(.95)
+    expect(state().player.vy).toBeGreaterThan(-2.13)
+    for (let i = 0; i < 55 && state().player.mode === 'glide'; i++) advance(50)
+    release('KeyW', 'Space')
+    expect(state().player.mode).toBe('walk')
+    expect(distance(journey.player, sunflowerMeadow)).toBeLessThan(3)
+    expect(state().player.impact).toBeGreaterThan(0)
+    standAt(steps[0])
+    expect(state().hint).toContain('青石垣')
+    send('KeyW')
+    let grip = false, mantle = false
+    for (let i = 0; i < 33; i++) {
+      advance(50)
+      grip ||= journey.player.mode === 'climb'
+      mantle ||= journey.player.mantleRemaining > 0
+    }
+    release('KeyW')
+    expect([grip, mantle]).toEqual([true, true])
+    expect(state()).toMatchObject({ onboarding: 'free_roam', capacity: 2, journal: { rewards: ['fruit-1'] } })
+    expect(saved().onboarding).toBe('free_roam')
+  })
+  it.each(['ShiftLeft', 'ShiftRight'])('空中只有按 %s 才俯冲，S 能借余速拉升，压翼会倾身', shift => {
+    standAt(buildings.tower, Math.PI)
+    send('KeyW')
+    send('Space')
+    advance(3000)
+    expect(state().player.vy).toBeCloseTo(-2.12, 2)
+    send(shift)
+    advance(2200)
+    expect(state().player.vy).toBeLessThan(-10)
+    expect(state().player.speed).toBeGreaterThan(23)
+    const low = journey.player.y
+    release('KeyW', shift)
+    send('KeyS')
+    send('KeyA')
+    for (let i = 0; i < 13; i++) advance(50)
+    expect(journey.player.y).toBeGreaterThan(low + .8)
+    expect(Math.abs(state().player.bank)).toBeGreaterThan(.4)
+    release('KeyS', 'KeyA', 'Space')
+  })
+  it('落脚帧交替发声，青瓦、拱桥和栈桥使用精确脚底高度', () => {
+    const step = vi.spyOn(sound, 'stepFoot')
+    for (const [at, material] of [
+      [anchor(0, 74), 'wood'], [anchor(bridges[0].x, bridges[0].z), 'wood'],
+      [buildings.post, 'stone'], [sunflowerMeadow, 'grass'], [buildings.court, 'sand'],
+    ] as const) {
+      standAt({ ...at, y: walkingSurface(at.x, at.z) }, Math.PI / 2)
+      expect(draw.mock.lastCall?.[3]).toBeCloseTo(journey.player.y, 6)
+      step.mockClear()
+      send('KeyW')
+      for (let i = 0; i < 6; i++) advance(50)
+      release('KeyW')
+      expect(step.mock.calls[0]?.[0]).toBe(material)
+      if (step.mock.calls.length > 1) expect(step.mock.calls[0][1]).not.toBe(step.mock.calls[1][1])
+    }
+    step.mockRestore()
+  })
+  it('攀爬抓握和游泳打水分别驱动岩石与水声，停下时不补拍', () => {
+    const contact = vi.spyOn(sound, 'stepFoot')
+    for (const [at, surface] of [[steps[0], 'rock'], [{ ...seaGate, y: 0 }, 'water']] as const) {
+      standAt(at)
+      contact.mockClear()
+      send('KeyW')
+      for (let i = 0; i < 18; i++) advance(50)
+      release('KeyW')
+      expect(contact.mock.calls.length).toBeGreaterThan(0)
+      for (const [material, , speed] of contact.mock.calls) {
+        expect(material).toBe(surface)
+        expect(speed).toBeGreaterThan(0)
+      }
+    }
+    advance(1200)
+    contact.mockClear()
+    for (let i = 0; i < 20; i++) advance(50)
+    expect(contact).not.toHaveBeenCalled()
+    contact.mockRestore()
+  })
 })
 
-describe('实际按键和原生窗口事件', () => {
-  it.each(['Escape','Tab','blur','conversation','sketch'])('P1-02 空中短按被 %s 打断时不旋尾', route => {
-    const player = journey.player
-    const site = route === 'conversation' ? neighbors.松伯 : route === 'sketch' ? easels[2] : player
-    Object.assign(player, {x:site.x, z:site.z, y:site.y+2.8, mode:'air', grounded:0, coyote:0, fluff:3, capacity:3})
+function catchFish(key: string, expectedArea: string) {
+  tap('KeyF', 100)
+  expect(state().fishing).toMatchObject({ phase: 'casting', target: { area: expectedArea } })
+  expect(fishing.rig.rod).toBeUndefined()
+  const rod = avatar.toolSocket.getObjectByName('FishingRod')!
+  const tip = rod.getObjectByName('RodTip')!
+  const line = fishing.rig.line.geometry.getAttribute('position')
+  const checkLine = () => {
+    expect(rod.visible).toBe(true)
+    expect(new Vector3().fromBufferAttribute(line, 0).distanceTo(tip.getWorldPosition(new Vector3()))).toBeLessThan(.0001)
+  }
+  checkLine()
+  advance(500)
+  expect(state().fishing.phase).toBe('waiting')
+  const relaxed = tip.position.z
+  advance((fishing.controller.castState!.biteAt - .6 + .15) * 1000)
+  expect(state().hint).toContain('提竿')
+  expect(tip.position.z).toBeGreaterThan(relaxed)
+  checkLine()
+  tap(key, 100)
+  expect(state().fishing.phase).toBe('lifting')
+  checkLine()
+  advance(500)
+  expect(state().fishing.phase).toBe('catch')
+  expect(control('toast').textContent).not.toContain('已放流')
+  advance(1300)
+  expect(state().fishing.phase).toBe('idle')
+  expect(fishing.rig.root.visible).toBe(false)
+}
+
+describe('随身工具与邻里委托', () => {
+  it('从波波处领竿，三处离岛鱼拓挂帘，提竿按键不触发跳船或交谈', () => {
+    meet('松伯')
+    meet('波波')
+    expect(state().tools).toEqual({ sailboat: true, fishingRod: true, hagoita: false, reedFlute: false })
+    expect(state().journal.pages).toEqual(['map', 'letters', 'gyotaku'])
+    for (const [index, key] of [[1, 'KeyF'], [2, 'Space']] as const) {
+      const dock = docks[index]
+      standAt(anchor(dock.x, dock.end))
+      catchFish(key, dock.id)
+      expect(state().worldStory.fisheryCurtain).toBe(false)
+    }
+    standAt(anchor(1, docks[0].berth.z))
+    tap('KeyE')
+    tap('KeyW', 2500)
+    advance(2000)
+    expect(state().riding).toBe(true)
+    expect(journey.player.z).toBeLessThan(seaGate.z)
+    catchFish('KeyE', 'strait')
+    expect(state()).toMatchObject({ riding: true, capacity: 2, ensembleVoices: 2, fishing: { count: 3 },
+      worldStory: { fisheryCurtain: true }, journal: { rewards: ['fruit-3'] } })
+    expect(control('toast').textContent).toContain('和纸鱼拓满三景')
+    expect(world.scene.getObjectByName('FisheryCurtain')!.visible).toBe(true)
+    expect(saved().gyotaku).toMatchObject({ koi: { count: 1 }, ayu: { count: 1 }, ribbon: { count: 1 } })
+    catchFish('KeyF', 'strait')
+    expect(control('toast').textContent).not.toContain('满三景')
+    expect(state().capacity).toBe(2)
+  })
+  it('茶婶赠笛后唤风，送茶撑伞，写生让墨墨移步，晚钟让港口挂上蓝风铃', () => {
+    meet('松伯')
+    meet('茶婶')
+    expect(state().tools.reedFlute).toBe(true)
+    const cue = vi.spyOn(sound, 'cue')
+    tap('KeyR', 120)
+    expect(cue).toHaveBeenCalledWith('flute')
+    expect(state().awake).toContain(flowers[1].id)
+    expect(avatar.rig.flute.visible).toBe(true)
+    expect(world.windRings.count).toBeGreaterThan(0)
+    cue.mockRestore()
+    meet('云婆婆')
+    expect(world.scene.getObjectByName('YunTea')!.visible).toBe(true)
+    for (const easel of [easels[0], easels[2], easels[3]]) {
+      standAt(easel)
+      tap('KeyE')
+      expect(state().camera.view).toBe('sketch')
+      expect(vi.mocked(sound.update).mock.lastCall?.[3]?.movementFrozen).toBe(true)
+      tap('Space')
+    }
+    expect(state().journal.sketches).toHaveLength(3)
+    standAt(neighbors.墨墨)
+    tap('KeyE')
+    expect(state().dialogue.choices[0]).toBe('翻开写生夹')
+    tap('KeyE')
+    expect(world.scene.getObjectByName('Momo')!.position).toMatchObject(journey.siteFor('墨墨'))
+    expect(state().nearbyNPCs).not.toContain('墨墨')
+    tap('Escape')
+    standAt(journey.siteFor('墨墨'))
+    expect(state().nearbyNPCs).toContain('墨墨')
+    meet('璃音')
+    standAt(buildings.shrine)
+    const bell = vi.spyOn(sound, 'callBell')
+    tap('KeyE')
+    expect(bell).toHaveBeenCalledWith(journey.player, buildings.shrine)
+    expect(world.scene.getObjectByName('LiyinChimes')!.visible).toBe(true)
+    expect(control('toast').textContent).toContain('岚山晚钟')
+    expect(state()).toMatchObject({ ensembleVoices: 4, worldStory: { momoBrave: true, yunParasol: true, liyinChimes: true } })
+    bell.mockRestore()
+  })
+  it('阿澈的六环试飞以 R 重飞，完赛点亮风车并交还滑翔控制', () => {
+    standAt(neighbors.阿澈)
+    tap('KeyE')
+    tap('KeyE', 500)
+    expect(state().minigame).toMatchObject({ kind: 'flightTrial', passed: 0, elapsed: .5 })
+    tap('KeyR')
+    expect(state().minigame.elapsed).toBeLessThan(.03)
+    expect(state().awake).toEqual([])
+    for (let i = 0; i < 400 && !state().minigame.finished && !state().minigame.failed; i++) {
+      const { player: p, minigame: { target } } = state()
+      const turn = Math.atan2(target.x - p.x, p.z - target.z) - p.yaw
+      const error = Math.atan2(Math.sin(turn), Math.cos(turn))
+      if (Math.abs(error) > .04) tap(error > 0 ? 'KeyD' : 'KeyA', 1000 / 30)
+      else advance(100)
+    }
+    expect(state().minigame).toMatchObject({ passed: 6, finished: true, failed: false })
+    expect(state().records.flight).toBeGreaterThan(0)
+    expect(world.scene.getObjectByName('AcheVane')!.visible).toBe(true)
+    expect(state().awake).toContain(flowers[2].id)
+    tap('KeyE')
+    expect(state()).toMatchObject({ minigame: null, player: { mode: 'glide' } })
+    advance(7000)
+    expect(state().player.mode).toBe('walk')
+  })
+  it('小浪赠板，十八拍赢草帽，三页手账按焦点翻页并同步穿脱模型与存档', () => {
+    meet('松伯')
+    meet('波波')
+    meet('茶婶')
+    standAt(neighbors.小浪)
+    tap('KeyE')
+    expect(Object.values(state().tools).every(Boolean)).toBe(true)
+    tap('KeyE')
+    expect(state().minigame.kind).toBe('battledore')
+    const bat = avatar.toolSocket.getObjectByName('HagoitaPaddle')!
+    expect(bat.parent?.name).toBe('HandToolR')
+    expect(bat.position.length()).toBe(0)
+    expect(bat.visible).toBe(true)
+    // Chase the moving return target with the same digital WASD and swing keys as the player.
+    for (let hit = 0; hit < 18; hit++) {
+      if (hit) advance(750)
+      for (let frame = 0; frame < 66; frame++) {
+        const { player: p, minigame: g } = state()
+        if (g.incoming && g.phase >= .86) break
+        if (g.incoming) {
+          const dx = p.x - g.target.x + .18
+          const dz = p.z - g.target.z + .28 - .11 * (g.dog.z - g.target.z)
+          if (Math.abs(dx) > .12) send(dx > 0 ? 'KeyW' : 'KeyS')
+          if (Math.abs(dz) > .12) send(dz > 0 ? 'KeyD' : 'KeyA')
+        }
+        advance(100 / 3)
+        release('KeyW', 'KeyS', 'KeyA', 'KeyD')
+      }
+      expect(state().minigame.canSwing).toBe(true)
+      tap('Space', 100)
+      expect(bat.getWorldPosition(new Vector3()).distanceTo(avatar.toolSocket.getWorldPosition(new Vector3()))).toBeLessThan(1e-6)
+      advance(100)
+      expect(state().minigame.rally).toBe(hit + 1)
+      if (hit === 9) expect(state().wearingHat).toBe(false)
+    }
+    expect(world.scene.getObjectByName('RallyBanner')!.visible).toBe(true)
+    expect(avatar.hat.visible).toBe(true)
+    tap('Escape')
+    expect(bat.visible).toBe(false)
+    tap('Tab')
+    expect(state()).toMatchObject({ journalOpen: true, paused: true, records: { rally: 18 }, wearingHat: true })
+    expect(article().dataset.page).toBe('map')
+    expect(article().textContent).toContain('麦秆草帽')
+    tap('KeyE')
+    expect([avatar.hat.visible, state().wearingHat, saved().wearingHat]).toEqual([false, false, false])
+    tap('ArrowRight')
+    expect(article().dataset.page).toBe('letters')
+    expect(article().textContent).toContain('球票')
+    tap('KeyD')
+    expect(article().dataset.page).toBe('gyotaku')
+    expect(article().textContent).toContain('已拓 0 / 10 景')
+    tap('ArrowRight')
+    expect(article().dataset.page).toBe('map')
+    expect(document.activeElement?.getAttribute('data-page')).toBe('map')
+    tap('KeyE')
+    expect([avatar.hat.visible, state().wearingHat, saved().wearingHat]).toEqual([true, true, true])
+    tap('Tab')
+    expect(state().journalOpen).toBe(false)
+  }, 15000)
+})
+
+describe('云顶天风台与归港', () => {
+  it('无笛无支线也能奏完 13.5 秒合奏，从 180 米起飞，跨海飞行千米后落在汐见港读信', () => {
+    meet('松伯')
+    standAt(buildings.tower)
+    expect(state()).toMatchObject({ action: '挂上夏祭主风铃', tools: { reedFlute: false }, player: { y: 180 } })
+    const perform = vi.spyOn(sound, 'perform')
+    tap('KeyR', 3500)
+    expect(perform).toHaveBeenCalledWith(true, 1)
+    expect(state()).toMatchObject({ camera: { view: 'panorama' }, journalOpen: false,
+      performance: { full: true, voices: 1, duration: 13.5 }, worldStory: { summitChimeHung: false } })
+    expect(state().render.petals).toBeGreaterThan(0)
+    expect(control('direction').textContent).not.toContain('音簧')
+    advance(10100)
+    expect(state()).toMatchObject({ player: { mode: 'walk', y: 180 }, performance: null, journalOpen: false,
+      worldStory: { summitChimeHung: true, homecoming: false } })
+    expect(control('toast').textContent).toContain('主风铃已在云海唱响')
+    expect(world.scene.getObjectByName('SummitChime')!.visible).toBe(true)
+    expect(rig.yaw).toBeCloseTo(Math.atan2(homewardRings[0].x - journey.player.x, journey.player.z - homewardRings[0].z))
+    expect(world.scene.children.filter(m => m.name.startsWith('HomewardRing') && m.visible)).toHaveLength(5)
+    expect(control('toast').textContent).toContain('顺着海湾金色的风铃光标盘旋滑翔')
+    perform.mockRestore()
+
+    // Set the takeoff bearing, then fly the entire out-and-back with held keys.
+    rig.yaw = Math.PI - .05
+    send('KeyW')
+    send('Space')
+    let metres = 0, overSea = false
+    for (let i = 0; i < 200 && !state().journalOpen; i++) {
+      const { x, z, yaw } = journey.player
+      if (z > 527) overSea = true
+      const turn = Math.atan2(-x, z - 75) - yaw
+      const error = Math.atan2(Math.sin(turn), Math.cos(turn))
+      if (overSea && Math.abs(error) > .008) {
+        const steps = Math.min(60, Math.round(Math.abs(error) * 120 / 1.85))
+        tap(error > 0 ? 'KeyD' : 'KeyA', steps * 1000 / 120)
+      } else advance(!overSea && z > 510 ? 100 : 1000)
+      metres += distance({ x, z }, journey.player)
+      if (!overSea && distance(journey.player, spawn) < 36) {
+        expect(state().player.mode).toBe('glide')
+        expect(state().worldStory.homecoming).toBe(false)
+      }
+    }
+    release('Space', 'KeyW')
+    expect(metres).toBeGreaterThan(1000)
+    expect(overSea).toBe(true)
+    expect(state()).toMatchObject({ player: { mode: 'walk' }, journalOpen: true, worldStory: { homecoming: true } })
+    expect(distance(saved().lastSafePosition, spawn)).toBeLessThan(36)
+    expect(saved().quests.homecoming).toBe(true)
+    expect(saved().longestGlide).toBeGreaterThan(1000)
+    expect(world.scene.children.filter(m => m.name.startsWith('HomewardRing') && m.visible)).toHaveLength(0)
+    expect(article().dataset.page).toBe('letters')
+    expect(article().textContent).toContain('欢迎回到汐见港')
+    expect(article().textContent).toContain('今天四座岛一起替你签了收')
+    expect(control('toast').textContent).toContain('欢迎回到汐见港')
+    tap('Escape')
+    advance(500)
+    expect(state().journalOpen).toBe(false)
+  }, 15000)
+  it('E 挂铃可取消，切后台不结算，重奏后菜单传送不算归港，再步行回港只开一次书信', () => {
+    meet('松伯')
+    standAt(buildings.tower)
+    tap('KeyE', 850)
+    expect(state().performance.full).toBe(true)
+    tap('Escape')
+    expect(saved().quests.summitChimeHung).toBe(false)
+    tap('KeyE', 11000)
+    visibility(true)
+    expect(state()).toMatchObject({ performance: null, journalOpen: false, worldStory: { summitChimeHung: false } })
+    expect(saved().quests.summitChimeHung).toBe(false)
+    visibility(false)
+    tap('KeyE', 14000)
+    expect(saved().quests.summitChimeHung).toBe(true)
+    tap('Escape')
+    control('return').click()
+    advance(500)
+    expect(state()).toMatchObject({ journalOpen: false, worldStory: { homecoming: false } })
+    expect(saved().quests.homecoming).toBe(false)
+    standAt(anchor(-38, 52), Math.PI / 2)
+    tap('KeyW', 1300)
+    expect(state().journalOpen).toBe(true)
+    expect(article().dataset.page).toBe('letters')
+    tap('Escape')
+    expect(state().journalOpen).toBe(false)
+  })
+})
+
+describe('暂停、休息与重开', () => {
+  it.each(['Escape', 'Tab', 'blur', 'conversation', 'sketch'])('空中短按被 %s 打断不会误旋尾', route => {
+    const p = journey.player
+    const site = route === 'conversation' ? neighbors.松伯 : route === 'sketch' ? easels[2] : spawn
+    Object.assign(p, { x: site.x, z: site.z, y: site.y + 2.8, mode: 'air', grounded: 0, coyote: 0 })
     send('Space')
     advance(75)
-    expect(player.pendingSpin).toBe(true)
-    if (route === 'blur') browser.dispatchEvent(new Event('blur'))
+    expect(p.pendingSpin).toBe(true)
+    if (route === 'blur') window.dispatchEvent(new Event('blur'))
     else tap(route === 'conversation' || route === 'sketch' ? 'KeyE' : route)
-    expect(player.pendingSpin).toBe(false)
-    send('Space','keyup')
-    if (route === 'sketch') {
-      expect(state().camera.view).toBe('sketch')
-      tap('Escape')
-    } else if (route !== 'blur') {
-      const modal = control(route === 'Tab' ? 'journal' : route === 'Escape' ? 'menu' : route)
-      expect(modal.open).toBe(true)
-      modal.close()
-    }
+    expect(p.pendingSpin).toBe(false)
+    release('Space')
+    if (route === 'sketch') expect(state().camera.view).toBe('sketch')
+    else if (route !== 'blur') expect(control(route === 'Tab' ? 'journal' : route === 'Escape' ? 'menu' : route).hasAttribute('open')).toBe(true)
+    if (route !== 'blur') tap('Escape')
     advance(75)
-    expect([state().dialogue, state().paused, state().camera.view, player.spin, player.fluff]).toEqual([null,false,'follow',0,3])
+    expect(state()).toMatchObject({ dialogue: null, paused: false, camera: { view: 'follow' }, player: { spin: 0 }, fluff: 1 })
   })
-  it.each(['Escape','Tab'])('P2 %s 静止时不上传动态矩阵，尺寸变化只重绘一次', code => {
-    tap(code)
-    const count = drawWorld.mock.calls.length
-    advance(500)
-    if (code === 'Tab') {
-      expect(focused).toBe(tabs[0])
-      expect(control('article').innerHTML).toContain('已集灯果 0 / 10')
-      tap('ArrowRight')
-      expect(focused).toBe(tabs[1])
-      expect(focused?.getAttribute('aria-pressed')).toBe('true')
-    }
-    expect(drawWorld).toHaveBeenCalledTimes(count)
-    browser.dispatchEvent(new Event('resize'))
-    advance()
-    advance(500)
-    expect(drawWorld).toHaveBeenCalledTimes(count + 1)
-    control(code === 'Tab' ? 'journal' : 'menu').dispatchEvent(new Event('cancel'))
-    expect(state().paused).toBe(false)
-  })
-  it.each([500, 2500, 14500])('合奏 %i ms 切后台绝不触发演奏完成、存档或贺卡', elapsed => {
-    journey.rewards.add('reed')
-    Object.assign(journey.player, buildings.tower)
-    advance(150)
-    tap('KeyR', elapsed)
-    expect(state().performance.full).toBe(true)
-    const perform = vi.spyOn(journey, 'perform'), save = vi.spyOn(journey, 'save')
-    try {
-      Object.assign(document, { hidden: true })
-      document.dispatchEvent(new Event('visibilitychange'))
-      expect(perform).not.toHaveBeenCalled()
-      expect(save).not.toHaveBeenCalled()
-      expect(state()).toMatchObject({ performance: null, summitPlayed: false, fullResonance: false, journalOpen: false })
-    } finally {
-      Object.assign(document, { hidden: false })
-      document.dispatchEvent(new Event('visibilitychange'))
-      perform.mockRestore()
-      save.mockRestore()
-      journey.rewards.delete('reed')
-    }
-  })
-  it('风铃架与画架重叠时最近点优先，唤醒后重新仲裁', () => {
-    const player = journey.player
-    Object.assign(player, { x: -75.45, y: 30, z: -23 })
-    advance()
-    expect(state().action).toBe('吹笛唤醒横风带')
+  it.each(benches)('在 $name 落座可环视、切换天光，未领笛不吹奏，起身恢复移动', bench => {
+    standAt(bench)
     tap('KeyE')
-    expect(player.awake.has(winds[1].id)).toBe(true)
-    expect(state().action).toBe('写生取景')
-    tap('KeyE')
-    expect(state().camera.view).toBe('sketch')
-    tap('Escape')
+    expect(state().rest).toBe(bench.name)
+    const yaw = state().camera.yaw
+    expect(Number.isFinite(yaw)).toBe(true)
+    tap('ArrowLeft', 200)
+    expect(state().camera.yaw).not.toBe(yaw)
+    tap('KeyR')
+    expect(journey.player.song).toBe(0)
+    tap('Tab')
+    expect(state().journalOpen).toBe(false)
+    tap('KeyT', 5000)
+    expect(state().daylight.mood).toBe('sunset')
+    tap('KeyW')
+    expect(state().rest).toBeNull()
   })
-  it('P2 开场两秒内取消不记登顶，之后结束可记初奏', () => {
-    Object.assign(journey.player, buildings.tower)
-    advance(150)
-    tap('KeyE', 1800)
-    expect(state().performance.time).toBeGreaterThan(1)
-    tap('Escape')
-    expect(journey.summitPlayed).toBe(false)
-    tap('KeyR', 2100)
-    tap('Escape')
-    expect(journey.summitPlayed).toBe(true)
-  })
-  it('菜单重置需确认，取消保留进度，确认后可跳过开场', () => {
-    journey.grant('fruit-2')
+  it('取消重置保留进度，确认后清空工具、鱼拓和故事，保留画风并重放开场', () => {
+    meet('松伯')
+    meet('波波')
+    standAt(anchor(1, 82), Math.PI / 2)
+    catchFish('KeyF', 'harbor')
+    tap('F1')
+    const style = state().style
     tap('Escape')
     control('newJourney').click()
     control('keepSave').click()
     control('resetSave').click()
-    expect(journey.player.capacity).toBe(2)
+    expect(state().fishing.count).toBe(1)
     control('newJourney').click()
     control('resetSave').click()
-    expect([state().capacity, state().opening]).toEqual([1,0])
-    tap('Space')
-    expect([state().opening, state().player.mode]).toEqual([6,'walk'])
+    advance(100)
+    expect(state()).toMatchObject({ style, camera: { view: 'opening' }, met: [], hasMainChime: false,
+      journal: { pages: ['map', 'letters'] }, fishing: { count: 0 }, tools: { fishingRod: false, sailboat: false } })
+    tap('KeyE')
+    expect(state().dialogue.name).toBe('松伯')
   })
-  it('长椅允许 T 切换天光，Esc 设置与自然流转在新旅程归零', () => {
-    Object.assign(journey.player, benches[0])
-    tap('KeyE')
-    tap('KeyT', 2500)
-    const halfway = state().daylight.lanternGlow
-    expect(halfway).toBeGreaterThan(0)
-    advance(2500)
-    expect(state().rest).toBe(benches[0].name)
-    expect(state().daylight.lanternGlow).toBeGreaterThan(halfway)
-    tap('KeyT', 5000)
-    expect(state().daylight).toEqual({ mood: 'night', auto: false, lanternGlow: 1 })
-    expect(state().festival.fireworks).toBe(true)
-    tap('KeyE')
+})
+
+describe('后台、菜单与高刷输入', () => {
+  it.each(['pagehide', 'hidden'])('晴昼下 %s 立即保存不足 24 米的新格和安全坐标', how => {
+    const before = saved()
+    const p = journey.player
+    standAt(anchor(-2, 53))
+    expect(saved().revision).toBe(before.revision)
+    expect(journey.charted(p)).toBe(true)
+    if (how === 'pagehide') window.dispatchEvent(new Event('pagehide'))
+    else visibility(true)
+    expect(saved().lastSafePosition).toEqual(p.lastSafePosition)
+    expect(saved().explored.length).toBeGreaterThan(before.explored.length)
+    const revision = saved().revision
+    window.dispatchEvent(new Event('pagehide'))
+    expect(saved().revision).toBe(revision)
+    if (how === 'hidden') visibility(false)
+  })
+  it('菜单首控件获焦，双向 Tab 保留原生行为，菜单内外均能切天光', () => {
+    tap('KeyT')
+    expect(state().daylight.mood).toBe('sunset')
     tap('Escape')
-    control('moods').children[3].click()
-    expect(journey.autoDaylight).toBe(true)
-    control('newJourney').click()
-    control('resetSave').click()
-    tap('Space')
-    expect(state().daylight).toEqual({ mood: 'day', auto: false, lanternGlow: 0 })
-    expect(state().festival).toMatchObject({ stamps: 0, read: 0, fireworks: false })
-  })
-
-  it.each(['KeyF', 'Space', 'KeyE'])('停船闲钓用 %s 提竿，操作结束仍留在甲板', key => {
-    tap('KeyE')
-    expect(state().riding).toBe(true)
-    tap('KeyW', 1950)
-    advance(2300)
-    tap('KeyF')
-    expect(state().fishing.phase).toBe('casting')
-    for (let i = 0; i < 40 && state().fishing.phase !== 'biting'; i++) advance(100)
-    expect(state().fishing.phase).toBe('biting')
-    tap(key)
-    expect(state().fishing.phase).toBe('catch')
-    expect(state().fishing.count).toBeGreaterThan(0)
-    advance(2000)
-    expect(state()).toMatchObject({ riding: true, fishing: { phase: 'idle' }, player: { mode: 'boat' } })
-  })
-
-  it.each(benches)('在 $name 坐下，环视不离座，移动起身', bench => {
-    Object.assign(journey.player,bench)
-    tap('KeyE')
-    expect(state().rest).toBe(bench.name)
-    const yaw = state().camera.yaw
-    tap('ArrowLeft',300)
-    expect(state().camera.yaw).not.toBe(yaw)
-    const style = journey.style
-    tap('F1')
-    expect(journey.style).toBe((style + 1) % 3)
-    tap('Tab')
+    expect(document.activeElement).toBe(control('menu').querySelector('button'))
+    const shiftTab = () => window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Tab', shiftKey: true, cancelable: true }))
+    expect(send('Tab')).toBe(true)
+    expect(shiftTab()).toBe(true)
     expect(state().journalOpen).toBe(false)
-    tap('KeyR')
-    expect(journey.player.song).toBeGreaterThan(1)
-    advance(1650)
-    expect(journey.player.song).toBe(0)
-    expect(state().rest).toBe(bench.name)
-    tap('KeyW')
-    expect(state().rest).toBeNull()
-  })
-})
-
-it('P2 羽子板绿圈与挥拍判定一致，时间到了但站得远时仍为黄圈', () => {
-  const scene = new THREE.Scene(), player = journey.player
-  const game = new Rally(player)
-  const gradient = {addColorStop() {}}
-  const canvas = vi.spyOn(document, 'createElement').mockReturnValue({
-    getContext: () => ({createRadialGradient: () => gradient, fillRect() {}}),
-  } as unknown as HTMLCanvasElement)
-  const avatar = new THREE.Group(), draw = summerGames(scene, avatar)
-  canvas.mockRestore()
-  const marker = scene.children[0].children.find(o => o instanceof THREE.Mesh && o.geometry instanceof THREE.RingGeometry) as THREE.Mesh<THREE.RingGeometry, THREE.MeshBasicMaterial>
-  const check = (expected: boolean) => {
-    draw(game, 1, player)
-    expect(game.canHit(player)).toBe(expected)
-    expect(marker.material.color.getHex() === 0x36ffc1).toBe(expected)
-  }
-  check(false)
-  game.step(1.9, idle(), journey, () => {})
-  check(true)
-  player.x += 3
-  check(false)
-  expect(avatar.getObjectByName('HagoitaPaddle')?.visible).toBe(true)
-  expect(scene.getObjectByName('Shuttlecock')?.position).toMatchObject(game.ball)
-  const flight = new Flight(player)
-  draw(flight, 2, player)
-  expect(avatar.getObjectByName('HagoitaPaddle')?.visible).toBe(false)
-  const course = scene.getObjectsByProperty('name', 'BreezeRing')
-  expect(course).toHaveLength(6)
-  course.forEach((root, index) => {
-    const { x, y, z, radius, yaw } = rings[index]
-    expect(root.position.toArray()).toEqual([x, y, z])
-    expect(root.rotation.y).toBe(-yaw)
-    expect(root.scale.x).toBe(radius)
-  })
-  flight.passed = 3
-  draw(flight, 3, player)
-  expect(course.map(root => root.visible)).toEqual([false, false, false, true, true, true])
-  draw(undefined, 4, player)
-  expect(course.every(root => !root.visible)).toBe(true)
-})
-
-describe('第二轮实机输入路由', () => {
-  it.each(['regatta', 'skyglide'] as const)('%s 起赛、重赛和两种退赛都保留移动', kind => {
-    const mode = kind === 'regatta' ? 'boat' : 'glide'
-    for (const exit of ['KeyE', 'Escape']) {
-      Object.assign(journey.player, trialSigns[kind], { mode: 'walk' })
-      journey.player.boat.underway = false
-      tap('KeyE')
-      expect(state().minigame).toMatchObject({ kind, passed: 0, total: 8, best: 0 })
-      send('KeyW')
-      advance(350)
-      expect(state().minigame.elapsed).toBeGreaterThan(.3)
-      tap('KeyR')
-      expect(state().minigame.elapsed).toBeLessThan(.03)
-      advance(250)
-      const before = state().player
-      tap(exit)
-      advance(60)
-      expect(state()).toMatchObject({ minigame: null, paused: false, player: { mode } })
-      expect(state().player.x).not.toBe(before.x)
-      send('KeyW', 'keyup')
-    }
-  })
-  it('对白取景不重复进入剧情，图鉴、漂流瓶和宝箱与场景使用同一时钟', () => {
-    Object.assign(journey.player, almanacNeighbors.花音)
-    tap('KeyE')
-    expect(state().dialogue.line).toContain('送你')
-    expect(state().camera.view).toBe('portrait')
+    tap('KeyT')
+    expect(state().daylight.mood).toBe('night')
     tap('Escape')
-    Object.assign(journey.player, almanacEntries[5])
-    tap('KeyR')
-    expect(state().almanac.observed).toContain('crab')
-    Object.assign(journey.player, riddleBottles[0])
     tap('KeyE')
-    expect(state().almanac.clues).toContain(2)
-    Object.assign(journey.player, treasureRiddles[1])
-    tap('KeyE')
-    expect(state().almanac.solved).toContain(2)
-    expect(journey.almanac.chestPose(2, state().seconds)?.offsetY).toBeLessThan(0)
-    expect(journey.player.song).toBeGreaterThan(1)
-    const balance = journey.pinecones
+    expect(send('Tab')).toBe(true)
+    expect(shiftTab()).toBe(true)
+    tap('Escape')
+    expect(send('Tab')).toBe(false)
+    expect(state().journalOpen).toBe(true)
+    tap('Tab')
+  })
+  it('新档先关菜单恢复声音，完整片头播放完才开始计时淡出', () => {
+    tap('Escape')
+    const opening = vi.spyOn(sound, 'opening')
+    control('newJourney').click()
+    control('resetSave').click()
+    expect(opening).toHaveBeenCalledWith(0)
+    expect(sound.state).toBe('running')
+    expect(sound.scheduled).toBeGreaterThan(0)
+    advance(6000)
+    expect(control('hud').classList.contains('compact')).toBe(false)
+    expect(control('meter').classList.contains('quiet')).toBe(false)
+    advance(3100)
+    expect(control('meter').classList.contains('quiet')).toBe(true)
+    expect(control('hud').classList.contains('compact')).toBe(false)
+    advance(1500)
+    expect(control('hud').classList.contains('compact')).toBe(true)
+    opening.mockRestore()
+  })
+  it('滑翔吹笛仍展翼，Shift + S 拉升，同一时刻重复绘制不丢风痕', () => {
+    journey.meet('阿澈')
+    standAt(buildings.tower, Math.PI)
+    send('KeyW'); send('Space')
+    for (let i = 0; i < 20; i++) advance(100)
+    send('ShiftLeft')
+    for (let i = 0; i < 15; i++) advance(100)
+    for (let i = 0; i < 24; i++) advance(1000 / 144)
     tap('KeyR')
-    expect(journey.pinecones).toBe(balance)
+    expect(journey.player.song).toBeGreaterThan(0)
+    expect(avatar.rig.flute.visible).toBe(false)
+    expect(avatar.state.wing).toBeGreaterThan(.98)
+    for (const side of ['L', 'R']) {
+      const trail = avatar.root.getObjectByName('Wingtip' + side)!
+      expect(trail.visible).toBe(true)
+      for (let i = 0; i < 16; i++) { advance(1000 / 240); advance(0) }
+      expect(trail.visible).toBe(true)
+    }
+    release('KeyW')
+    send('KeyS')
+    advance(300)
+    expect(journey.player.vy).toBeGreaterThan(0)
+    release('KeyS', 'Space', 'ShiftLeft')
+  }, 15000)
+  it('七声部全景使用两批共享矩阵的风种与光晕', () => {
+    journey.meet('松伯')
+    Object.assign(journey.quests, { rallyBanner: true, fisheryCurtain: true, momoBrave: true,
+      acheVane: true, liyinChimes: true, yunParasol: true })
+    standAt(buildings.tower)
+    const perform = vi.spyOn(sound, 'perform')
+    tap('KeyE', 3400)
+    expect(perform).toHaveBeenCalledWith(true, 7)
+    const [a, b] = ['FestivalSeeds', 'FestivalHalos'].map(name => world.scene.getObjectByName(name) as import('three').InstancedMesh)
+    expect([a.count, b.count, a.visible, b.visible]).toEqual([32, 32, true, true])
+    expect(a.instanceMatrix).toBe(b.instanceMatrix)
+    expect(state().render.petals).toBe(1800)
+    perform.mockRestore()
+    tap('Escape')
+  })
+})
+
+describe('实模握持与离港', () => {
+  it('手腕定位匹配预测球拍，扫拍过程中拍心与轨迹重合', async () => {
+    const { paddleAngle, wrist } = await import('../src/game/activities')
+    standAt(neighbors.小浪)
+    tap('KeyE')
+    tap('KeyE')
+    const bat = avatar.toolSocket.getObjectByName('HagoitaPaddle')!
+    advance(1200)
+    const errors: number[] = []
+    send('Space')
+    for (let i = 0; i < 24; i++) {
+      advance(1000 / 120)
+      const hand = wrist(journey.player)
+      const angle = paddleAngle(.31 - (i + 1) / 120)
+      const predicted = new Vector3(hand.x - .57 * Math.sin(angle), hand.y + .57 * Math.cos(angle), hand.z)
+      const actual = bat.localToWorld(new Vector3(0, .57, 0))
+      errors.push(predicted.distanceTo(actual))
+    }
+    release('Space')
+    console.info('拍心预测最大误差（米）', Math.max(...errors))
+    expect(Math.max(...errors)).toBeLessThan(.03)
+    tap('Escape')
+  })
+  it('离港前段保持划桨，倒船时左右掌随桨柄运动', () => {
+    const p = journey.player
+    journey.meet('松伯')
+    journey.meet('茶婶')
+    Object.assign(p.boat, { x: 100, z: 250, yaw: 0 })
+    Object.assign(p, { x: 100, y: 0, z: 250, mode: 'swim' })
+    p.playFlute()
+    expect(p.boardBoat()).toBe(true)
+    expect(p.song).toBe(0)
+    send('KeyW')
+    advance(400)
+    expect(p.boat.speed).toBeGreaterThan(6.5)
+    expect(state().boat.sailing).toBe(false)
+    advance(200)
+    expect(state().boat.sailing).toBe(true)
+    release('KeyW')
+    send('KeyS')
+    for (let i = 0; i < 20; i++) advance(100)
+    const phases = new Set<number>(), errors: number[] = []
+    for (let i = 0; i < 50; i++) {
+      advance(40)
+      expect(p.boat.sailing).toBe(false)
+      expect(p.boat.speed).toBeLessThan(-6.5)
+      phases.add(world.skiffState.paddlePhase)
+      for (const side of ['L', 'R'] as const) {
+        const socket = avatar.rig.bones['HandTool' + side]
+        errors.push(socket.getWorldPosition(new Vector3()).distanceTo(world.skiffState.grips[side]))
+      }
+    }
+    console.info('倒船握桨最大误差（米）', Math.max(...errors))
+    expect(phases.size).toBe(50)
+    expect(Math.max(...errors)).toBeLessThan(.03)
+    release('KeyS')
+  })
+  it('从外海驾船驶入泊位会庆祝，停在码头不重复触发', () => {
+    journey.meet('松伯')
+    standAt(buildings.tower)
+    tap('KeyE', 14000)
+    const p = journey.player
+    Object.assign(p.boat, { x: docks[0].berth.x, z: docks[0].end + 16, yaw: 0 })
+    Object.assign(p, { x: p.boat.x, y: 0, z: p.boat.z, mode: 'swim' })
+    expect(p.boardBoat()).toBe(true)
+    tap('KeyW', 2400)
+    expect(state()).toMatchObject({ riding: true, journalOpen: true, worldStory: { homecoming: true } })
+    tap('Escape')
+    advance(250)
+    expect(state().journalOpen).toBe(false)
+  })
+  it('成功抛竿取消笛曲与声波，收竿后不恢复旧姿势', () => {
+    journey.meet('波波')
+    journey.meet('茶婶')
+    standAt(anchor(1, 82), Math.PI / 2)
+    tap('KeyR')
+    expect(journey.player.song).toBeGreaterThan(0)
+    tap('KeyF')
+    expect(fishing.controller.active).toBe(true)
+    expect(journey.player.song).toBe(0)
+    tap('Escape')
+    expect(journey.player.song).toBe(0)
   })
 })

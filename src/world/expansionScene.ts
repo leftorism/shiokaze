@@ -1,135 +1,34 @@
 import * as THREE from 'three'
-import { almanacNeighbors, riddleBottles, treasureRiddles } from '../game/almanacAndRiddles'
-import type { AlmanacAndRiddles, Observation, Sighting } from '../game/almanacAndRiddles'
 import { joint, model } from '../render/models'
 import { seaBreeze } from './breeze'
-import { anchor, arch, sunbeams, trialSigns } from './islandLayout'
+import { anchor, arch, sunbeams, buildings, sunflowerMeadow } from './islandLayout'
 import { distance, terrainHeight } from './islandTerrain'
-import type { Point } from './islandTerrain'
+import type { Point, Position } from './islandTerrain'
 import { daylight } from './daylightMoods'
 
-// The western arch foot is centred at (-3.25, -119) and extends 2.5 m seaward.
-export const camp = anchor(-4.48, -121.45)
+export const camp = anchor(buildings.cave.x - 4.6, buildings.cave.z - 3.2)
+const beach = anchor(16, 58)
 const clearings = [
-  // Keep the view into the cove clear from the narrow western strand.
-  { site: { x: -8.2, z: -119.6 }, radius: 7.6 },
-  ...Object.values(almanacNeighbors).map(site => ({ site, radius: site.id === 'Hana' ? 2.55 : 1.55 })),
-  ...[...treasureRiddles, ...riddleBottles, camp].map(site => ({ site, radius: 1.35 })),
-  { site: { x: 42.4, z: 60.5 }, radius: 2.8 },
+  { site: camp, radius: 3 },
+  { site: beach, radius: 2.8 },
 ]
 export function clearForExpansion(point: Point) {
   return clearings.some(({ site, radius }) => Math.abs(site.x - point.x) < radius && distance(site, point) < radius)
 }
 
-// Each animal is a direct child of the world. Bind once to its moving position
-// so reading the journal never requires traversing or copying a frame of actors.
+// Bind the eight live wildlife positions once, without copying them every frame.
+type Observation = 'gull' | 'calico' | 'capybara' | 'tit' | 'koi' | 'butterfly' | 'crab' | 'firefly'
 const animals = new Map<string, Observation>([
   ['Seagull', 'gull'], ['CalicoCat', 'calico'], ['OnsenCapybara', 'capybara'], ['ShimaEnaga', 'tit'],
   ['KoiFish', 'koi'], ['CloudButterfly', 'butterfly'], ['HermitCrab', 'crab'], ['SeaFireflyCluster', 'firefly'],
 ])
 function trackAnimals(scene: THREE.Scene) {
-  const live: Sighting[] = []
+  const live: (Position & { id: Observation })[] = []
   for (const { name, position } of scene.children) {
     const id = animals.get(name)
     if (id) live.push({ id, get x() { return position.x }, get y() { return position.y }, get z() { return position.z } })
   }
   return live
-}
-
-// kit_props exports the chest as one indexed mesh. Separate whole connected
-// pieces at its brass seam, keeping the cords and escutcheon on the base.
-// One shared pair of index buffers serves all four chests. Leave the cave's
-// static chest and the original vertex buffers untouched.
-function hingedChest() {
-  const root = model('props', 'TreasureChest')
-  const body = joint(root, 'TreasureChest_Pigment') as THREE.Mesh
-  const geometry = body.geometry, indices = geometry.index!.array
-  const position = geometry.getAttribute('position')
-  const shell = Uint32Array.from({ length: position.count }, (_, i) => i)
-  function find(i: number) {
-    while (shell[i] !== i) i = shell[i] = shell[shell[i]]
-    return i
-  }
-  for (let i = 0; i < indices.length; i += 3) {
-    const a = find(indices[i])
-    shell[find(indices[i + 1])] = a
-    shell[find(indices[i + 2])] = a
-  }
-  const fixed = new Set<number>()
-  for (let i = 0; i < position.count; i++) {
-    if (position.getY(i) < .593 || Math.abs(position.getZ(i)) > .492) fixed.add(find(i))
-  }
-  const base: number[] = [], vault: number[] = []
-  for (const vertex of indices) (fixed.has(find(vertex)) ? base : vault).push(vertex)
-  function part(index: number[]) {
-    const piece = new THREE.BufferGeometry().setIndex(index)
-    for (const [name, attr] of Object.entries(geometry.attributes)) piece.setAttribute(name, attr)
-    return piece
-  }
-  const hinge = new THREE.Group(), lid = body.clone()
-  body.geometry = part(base)
-  lid.geometry = part(vault)
-  hinge.name = 'ChestHinge'
-  lid.name = 'ChestLid'
-  hinge.position.set(0, .594, -.486)
-  lid.position.copy(hinge.position).negate()
-  hinge.add(lid)
-  root.add(hinge)
-  return root
-}
-
-function treasures(scene: THREE.Scene) {
-  const template = hingedChest()
-  const halo = new THREE.PlaneGeometry(3.6, 3.6)
-  const boxes = treasureRiddles.map(site => {
-    const root = template.clone()
-    root.position.copy(site)
-    root.rotation.y = [0, Math.PI, -.48, -1.4][site.id - 1]
-    root.visible = false
-    const light = new THREE.Mesh(halo, new THREE.ShaderMaterial({
-      uniforms: { glow: { value: 0 } },
-      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
-      vertexShader: `varying vec2 coord;
-        void main(){
-          coord=uv*2.-1.;
-          vec4 eye=modelViewMatrix*vec4(0.,0.,0.,1.);
-          eye.xy+=position.xy;
-          gl_Position=projectionMatrix*eye;
-        }`,
-      fragmentShader: `varying vec2 coord; uniform float glow;
-        void main(){
-          float r=length(coord);
-          float flare=pow(max(0.,1.-r),2.);
-          gl_FragColor=vec4(1.,.65,.11,glow*(flare+.3*exp(-80.*abs(r-.62))));
-        }`,
-    }))
-    light.name = 'TreasureGlow'
-    light.position.y = .87
-    root.add(light)
-    scene.add(root)
-    return { root, site, hinge: joint(root, 'ChestHinge'), light }
-  })
-  const bottles = riddleBottles.map(site => {
-    const root = model('expansion', 'DriftBottle', scene)
-    root.position.copy(site)
-    return { root, site }
-  })
-  return (seconds: number, focus: Point, book: AlmanacAndRiddles) => {
-    for (const { root, site } of bottles) {
-      root.visible = !book.clues.has(site.id) && distance(site, focus) < 50
-      root.rotation.z = -.21 + .066 * Math.sin(seconds * 1.8 + site.id)
-      root.position.y = site.y + .045 + .015 * Math.sin(seconds * 2.4)
-    }
-    for (const { root, site, hinge, light } of boxes) {
-      const pose = book.chestPose(site.id, seconds)
-      root.visible = !!pose && distance(site, focus) < 65
-      if (!pose || !root.visible) continue
-      root.position.y = site.y + pose.offsetY
-      hinge.rotation.x = -pose.lidRadians
-      light.visible = pose.glow > 0
-      light.material.uniforms.glow.value = pose.glow
-    }
-  }
 }
 
 function curry(scene: THREE.Scene) {
@@ -160,12 +59,7 @@ function curry(scene: THREE.Scene) {
 }
 
 export function placeExpansion(scene: THREE.Scene) {
-  const updateTreasures = treasures(scene), updatePot = curry(scene)
-  const buoy = model('expansion', 'RegattaBuoy', scene)
-  buoy.position.set(trialSigns.regatta.x + 1.62, 0, trialSigns.regatta.z + 1.2)
-  const start = model('props', 'ChimeStand', scene)
-  start.position.copy(trialSigns.skyglide)
-  start.rotation.y = -.21
+  const updatePot = curry(scene)
   const halo = new THREE.ShaderMaterial({
     transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
     uniforms: { glow: daylight.uniforms.cloudButterflyGlow, tint: daylight.uniforms.fireflyTint },
@@ -183,13 +77,14 @@ export function placeExpansion(scene: THREE.Scene) {
       }`,
   })
   const wingLight = new THREE.PlaneGeometry(1.65, 1.65)
-  const butterflies = [anchor(-7, 0), ...sunbeams].map(site => {
+  const butterflies = [sunflowerMeadow, ...sunbeams].map(site => {
     const root = model('expansion', 'CloudButterfly', scene)
     root.position.copy(site)
     root.add(new THREE.Mesh(wingLight, halo))
     return { root, site, left: joint(root, 'ButterflyWingL'), right: joint(root, 'ButterflyWingR') }
   })
-  const crabs = [[41.35, 59.9], [42.55, 60.7], [43.4, 61.75]].map(([x, z]) => {
+  const crabs = [-1.45, 0, 1.7].map((dx, i) => {
+    const x = beach.x + dx, z = beach.z - i * .38
     const root = model('expansion', 'HermitCrab', scene)
     root.position.copy(anchor(x, z))
     return { root, x, z }
@@ -204,13 +99,8 @@ export function placeExpansion(scene: THREE.Scene) {
     vertexShader: original.vertexShader, fragmentShader: original.fragmentShader,
     uniforms: { ...original.uniforms, emissive: { value: emission } },
   })
-  function update(seconds: number, focus: Point, book: AlmanacAndRiddles, racing: boolean) {
-    updateTreasures(seconds, focus, book)
+  function update(seconds: number, focus: Point) {
     updatePot(seconds, focus)
-    buoy.visible = !racing && distance(buoy.position, focus) < 80
-    start.visible = !racing && distance(start.position, focus) < 85
-    buoy.rotation.set(.035 * Math.sin(seconds), -.36, .052 * Math.cos(seconds * 1.6))
-    buoy.position.y = .064 * Math.sin(seconds * 1.37)
     halo.visible = daylight.state.cloudButterflyGlow > 0
     butterflies.forEach(({ root, site, left, right }, i) => {
       const phase = seconds * (.86 + i * .04) + i * 1.82

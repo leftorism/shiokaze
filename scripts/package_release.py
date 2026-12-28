@@ -18,10 +18,15 @@ Windows 双击「启动游戏.cmd」可自动打开浏览器。请保留服务�
 若端口被占用，输入 node serve_release.mjs 5281 再打开 http://127.0.0.1:5281/
 存档保存在浏览器当前站点，换浏览器或端口会使用不同存档。退出时关闭游戏标签，再按 Ctrl+C 关闭服务。
 
-WASD 移动，Shift 奔跑，拖动鼠标环视。空格跳跃，长按滑翔，J 旋尾。
-E 对话、登船或互动，R 吹笛。Tab 手账，Esc 暂停、返回或收竿，F1 切画风。
-T 切天光，面朝水面按 F 抛竿，见「！」后按 F、空格或 E 提竿。
-P 摄影，Q 摆姿势，F 换画框，Enter 印制 PNG。手账里还有博物、藏宝、鱼拓和御朱印提示。
+蜜袋鼯·禾风的五倍四季群岛覆盖 1100m × 1100m。按 E 与松伯交谈，领主风铃与船铃匙。
+四大工具逐步获赠。小浪送羽子板，波波送竹钓竿，茶婶或阿澈送青芦苇笛。
+6 条邻里委托会改变岛上风景，180m 云顶天风台挂铃时最多能听到七声部合奏。
+WASD 移动，地面按 Shift 奔跑。空格跳跃，按住 W+空格巡航滑翔，A/D 转向，Shift 主动俯冲，S 拉升，J 旋尾。
+挂铃后沿五枚金环盘旋滑翔回汐见港。E 互动、登船或上岸，R 吹笛，F 抛竿，见「！」按 F、空格或 E 提竿。
+Tab 翻开 3 页和纸手账，内有群岛旅图、邻里书信和领竿后展开的和纸鱼拓。方向键翻页，Esc 返回或暂停。
+菜单和对话用 Tab 或 Shift+Tab 移动焦点，T 切天光，F1 切画风。拖动鼠标环视，滚轮调整远近。
+进度写入 shiokaze.journey.2。首次建立时只读继承 v1 的 shiokaze.journey.1 画风、音量、静音设置和鱼拓，保留原档。
+切后台或退出时记住探索格和最近安全位置。看到另一标签页已更新的提示时，请刷新本页。
 """ % VERSION
 
 
@@ -35,7 +40,9 @@ def contents(kind):
         yield '启动说明.txt', INSTRUCTIONS.replace('\n', '\r\n').encode('utf-8-sig')
         yield '启动游戏.cmd', b'@echo off\r\ncd /d "%~dp0"\r\nnode serve_release.mjs --open\r\nif errorlevel 1 pause\r\n'
     else:
-        for folder in ('src', 'public', 'scripts', 'tests', 'docs'):
+        # Historic review screenshots and milestone drafts stay in the repository.
+        yield 'release/RELEASE_NOTES.md', (OUT / 'RELEASE_NOTES.md').read_bytes()
+        for folder in ('src', 'public', 'scripts', 'tests'):
             for path in sorted((ROOT / folder).rglob('*')):
                 rel = path.relative_to(ROOT)
                 if path.is_file() and not BLOCKED.intersection(rel.parts) and path.suffix not in {'.pyc', '.log', '.tmp'}:
@@ -51,7 +58,11 @@ def verify(kind):
         assert len(names) == len(set(names))
         assert sum(name.endswith('.glb') for name in names) == 9
         assert 'index.html' in names
-        assert not any(BLOCKED.intersection(Path(name).parts) for name in names)
+        prefix = 'models/' if kind == 'web' else 'public/models/'
+        for model in (ROOT / 'public/models').glob('*.glb'):
+            assert archive.read(prefix + model.name) == model.read_bytes(), model.name
+        assert not any(BLOCKED.intersection(Path(name).parts) for name in names
+                       if name != 'release/RELEASE_NOTES.md')
         expected = set()
         for name, data in contents(kind):
             assert archive.read(name) == data, name

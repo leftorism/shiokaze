@@ -1,4 +1,4 @@
-"""The archipelago's model kit. Author in game metres (+Y up, +Z faces the viewer)."""
+"""Landmarks and neighbours. Author in game metres (+Y up, +Z faces the viewer)."""
 from pathlib import Path
 from math import sin, cos, pi, tau
 from collections import defaultdict
@@ -14,7 +14,7 @@ bpy.ops.wm.read_factory_settings(use_empty=True)
 scene = bpy.context.scene
 buffers = defaultdict(lambda: ([], [], []))
 ink, ivory, red, gold, tea, teak = '352334','fff1cc','e54229','ffbe48','208979','844127'
-fur, amber, chestnut, blush = 'c36a31','f59b45','703626','fa9773'
+blush = 'fa9773'
 tile, navy, wood, white, moss = '306472','214159','ce8545','fffdf1','719746'
 def linear(value):
     def channel(i):
@@ -30,8 +30,7 @@ def joint(name, parent=None, p=(0,0,0)):
     obj.location = xyz(p)
     return obj
 
-# Disconnected control cages in each moving part share modifiers. Colours stay
-# on their own islands, so even a multicoloured skiff is one glTF primitive.
+# Disconnected control cages in each moving part share modifiers and colours.
 def cage(node, color, verts, faces, style='soft', material='Pigment'):
     points, polys, colors = buffers[node, material, style]
     offset = len(points)
@@ -162,73 +161,7 @@ def snout(node,z):
         oval(node,ivory,(s*.084,-.135,z-.052),(.117,.087,.079))
         tube(node,ink,[(0,-.123,z+.025),(s*.038,-.159,z+.03),(s*.084,-.15,z+.03)],.009)
     oval(node,ink,(0,-.079,z+.033),(.067,.047,.046))
-def satchel(node):
-    for s in (-1,1):
-        tube(node,chestnut,[(-.33,.31,.18*s),(-.12,.16,.37*s),(.13,-.035,.36*s),(.41,-.19,.215*s)],.047)
-    bag=joint('Satchel',node,(.39,-.159,-.23))
-    bag.rotation_euler.z=.55
-    box(bag,chestnut,(0,0,0),(.55,.45,.21),-.11,bevel=.08)
-    box(bag,'db8231',(0,0,-.04),(.53,.421,.22),-.11,bevel=.08)
-    box(bag,'ffc461',(.01,.072,-.151),(.56,.246,.09),-.11)
-    oval(bag,red,(0,-.028,-.215),(.087,.089,.035))
-    oval(bag,gold,(0,-.028,-.244),(.037,.04,.012))
-    for s in (-1,1):
-        tube(bag,teak,[(s*.233,.15-.024*s,-.199),(s*.05,.007,-.21)],.009)
 
-def hefeng():
-    root=joint('Hefeng')
-    body=joint('Torso',root,(0,.69,0))
-    head=joint('Head',body,(0,.55,.036))
-    oval(body,fur,(0,-.03,0),(.395,.51,.332))
-    oval(body,ivory,(0,-.05,.19),(.303,.384,.18))
-    satchel(body)
-    oval(body,tea,(0,.293,0),(.46,.153,.388))
-    oval(body,'77c644',(-.28,.18,-.275),(.137,.24,.08),-.63)
-    oval(body,'4baf52',(-.085,.18,-.34),(.098,.26,.075),.24)
-    oval(head,amber,(0,.06,0),(.561,.509,.483),detail=16)
-    oval(head,fur,(0,.113,-.09),(.54,.488,.431),detail=16)
-    oval(head,ivory,(0,-.107,.19),(.54,.338,.348),detail=16)
-    eyes(head,.245,.029,.479,1.13)
-    snout(head,.555)
-    for s,key in ((-1,'L'),(1,'R')):
-        ear=joint('Ear'+key,head,(s*.42,.376,-.015))
-        oval(ear,chestnut,(0,0,0),(.222,.287,.15),-s*.34)
-        oval(ear,'ffa18f',(0,.01,.065),(.16,.211,.103),-s*.34)
-        oval(head,ivory,(s*.364,-.132,.29),(.194,.188,.153))
-        tube(head,'9e4928',[(s*.128,.494,-.216),(s*.16,.432,-.346),(s*.173,.302,-.438),(s*.171,.153,-.493),(s*.158,.024,-.482)],[.017,.051,.057,.047,.004],8,True)
-        leg=joint('Leg'+key,root,(s*.178,.421,0))
-        oval(leg,fur,(0,-.145,0),(.139,.2,.144))
-        oval(leg,chestnut,(0,-.303,.062),(.143,.113,.192))
-        arm=joint('Arm'+key,body,(s*.31,.22,.04))
-        oval(arm,amber,(0,-.174,0),(.134,.239,.13))
-        oval(arm,chestnut,(0,-.365,0),(.118,.124,.114))
-    oval(head,amber,(-.086,.531,0),(.083,.16,.062),.72)
-    straw_hat(joint('Hat',head,(0,.49,0)))
-    tail=joint('Tail',joint('TailPivot',body,(-.06,-.21,-.26)))
-    sweep=[(0,0,0),(0,-.04,-.25),(0,0,-.63),(0,.28,-.846),(0,.68,-.85),(0,1,-.72),(0,1.21,-.463)]
-    tube(tail,fur,sweep,[.11,.156,.23,.34,.368,.315,.05],14,True)
-    tube(tail,amber,[(0,.45,-.876),(0,.86,-.853),(0,1.13,-.68),(0,1.22,-.44)], [.337,.37,.292,.042],14,True)
-    tube(tail,ivory,[(0,.94,-.816),(0,1.14,-.704),(0,1.29,-.48),(0,1.23,-.23)], [.288,.31,.2,.01],14,True)
-    for s in (-1,1):
-        tube(tail,chestnut,[(s*.08,.06,-.75),(s*.15,.28,-1.16),(s*.15,.62,-1.195),(s*.135,.93,-1.08)],[.016,.07,.08,.012],7,True)
-    cape=joint('Cape',body,(0,.247,-.15))
-    for s in (-1,1):
-        edge=[(0,0),(1.53,.09),(1.18,-.42),(1.36,-.88),(.77,-.8),(.51,-1.32),(0,-.96)]
-        def leaf(u,v,t):
-            x,z=u*t,v*t
-            return (s*x,.18*sin(pi*t)-.12*t+.09*x,z)
-        for i in range(1,len(edge)-1):
-            a,b=edge[i:i+2]
-            pts=[leaf(*v,t/8) for t in range(1,9) for v in (a,b)] + [(0,0,0)]
-            cage(cape, ['278e73','299d72','50ae62','248e67','237f61'][i-1], pts,
-                 [(16,0,1)]+[(j,j+1,j+3,j+2) for j in range(0,14,2)],'round')
-        for i in (1,3,5):
-            tube(cape,'c6e778',[leaf(*edge[i],t/8) for t in range(9)],.017,6)
-    flute=joint('Flute',body,(.19,.36,.61))
-    tube(flute,gold,[(-.25,.069,0),(.57,-.069,0)],.048,12)
-    for i in range(5): oval(flute,chestnut,(.07+i*.084,.02-i*.014,.045),(.018,.018,.011))
-    for x in (-.21,.51): tube(flute,red,[(x,.027-x*.168,0),(x+.035,.021-x*.168,0)],.055)
-    export('hefeng')
 
 def seal(node,p,r):
     x,y,z=p
@@ -236,48 +169,7 @@ def seal(node,p,r):
         box(node,ivory,(x,y+r*t,z),(r,.126*r,.025))
     box(node,ivory,(x,y-.22*r,z),(.128*r,.55*r,.024))
 
-def skiff():
-    hull=joint('PostSkiff')
-    def curve(t,s,h):
-        return (s*(.775+.225*h)*(1.075-.84*t*t+.162*t),-.37+h*1.45+.42*t**4,2.45*t)
-    # Open hull with four curved strakes on either side of the deck.
-    for s in (-1,1):
-        for i,c in enumerate((navy,'1e9390',wood,teak)):
-            loft(hull,c,[[curve(t/12,s*k,h) for k,h in ((1,i/4),(.89,i/4),(.89,(i+1)/4),(1,(i+1)/4))]
-                         for t in range(-12,13)],'round')
-        for h,r,c in ((1,.079,'ffca74'),(.52,.031,ivory)):
-            tube(hull,c,[curve(t/12,s,h) for t in range(-12,13)],r,8,True)
-        tube(hull,teak,[(s*.81,1.24,-.61),(s*1.28,.68,1.65)],.054)
-        oval(hull,wood,(s*1.26,.726,1.55),(.165,.084,.49),tilt=.21)
-        box(hull,teak,(0,.51,2.44*s),(abs(curve(s,1,1)[0])*2,1.87,.128))
-    for i in range(20):
-        t=(i-9.5)/10
-        box(hull,('edb467','dc9550')[i%2],(0,.77,2.45*t),(1.86*curve(t,1,1)[0],.14,.241))
-    tube(hull,teak,[(0,.79,-1.14),(0,5.24,-1.14)],.078,12)
-    oval(hull,gold,(0,5.24,-1.14),(.117,.117,.117))
-    def sail(t,u):
-        return (u*(1.06-.42*t),1.73+t*2.5+.068*u*u,-1.27-.37*sin(t*pi)-.21*(1-u*u)+.27*u)
-    for j in range(8):
-        pts=[sail(t/8,i/6) for t in (j,j+1) for i in range(-6,7)]
-        cage(hull,('fff3cc','ffe2a6')[j%2],pts,[(k,k+1,k+14,k+13) for k in range(12)],'round')
-    for j in range(5):
-        tube(hull,wood,[sail(j/4,i/6) for i in range(-7,8)],.042 if j in (0,4) else .021)
-    # Paint directly on the curved canvas instead of floating a rigid badge.
-    for side in (-1,1):
-        def decal(x,y,depth):
-            t = (y+1.25)/2.5
-            a,b,c = sail(t,x/(1.06-.42*t))
-            return a,b,c+side*depth
-        circle = [decal(.459*cos(i*pi/16),.459*sin(i*pi/16),.054) for i in range(32)]
-        cage(hull,red,[decal(0,0,.054)]+circle,[(0,1+i,1+(i+1)%32) for i in range(32)],'round')
-        for x0,x1,y0,y1 in ((-.276,.276,.14,.223),(-.276,.276,-.014,.069),(-.044,.044,-.294,.02)):
-            cage(hull,ivory,[decal(x,y,.076) for x,y in ((x0,y0),(x1,y0),(x1,y1),(x0,y1))],[(0,1,2,3)],'round')
-    cage(hull,red,[(0,5.11,-1.14),(.66,5.13,-1),(1.41,5,-1.18),(1.05,4.8,-1.09),(1.32,4.57,-1.13),(.66,4.54,-1),(0,4.5,-1.14)],[(0,1,5,6),(1,2,3,5),(3,4,5)],'round')
-    box(hull,red,(0,1.36,-1.89),(.94,.78,.77),bevel=.096)
-    box(hull,ivory,(0,1.73,-1.89),(1.03,.126,.85),bevel=.047)
-    box(hull,ink,(0,1.545,-2.28),(.56,.056,.046))
-    seal(hull,(0,1.31,-2.291),.475)
-    export('post_skiff')
+
 
 def landmarks():
     gate=joint('Torii')
@@ -447,8 +339,7 @@ def neighbors():
                 for j in range(3): tube(head,ivory,[(.25*s,-.136,.48),(.597*s,-.208+j*.077,.471)],.011)
     export('neighbors')
 
-hefeng()
-skiff()
+# V2 characters and boats have their own skin and animation exporters.
 landmarks()
 neighbors()
 

@@ -1,75 +1,96 @@
-import { anchor, breakwater, bridgeDeck, buildings, easels, flowers, trialSigns, walkingSurface, windSites } from '../world/islandLayout'
-import { distance } from '../world/islandTerrain'
-import type { Position } from '../world/islandTerrain'
-import { near, PlayerPhysics } from '../player/playerPhysics'
-import { piles, trinkets } from './trails'
-import { AlmanacAndRiddles, type Sighting, type AlmanacEvent } from './almanacAndRiddles'
-import { GYOTAKU_MILESTONES, GYOTAKU_SPECIES, gyotakuCount, restoreGyotakuRecords, type GyotakuRecords } from './anglingAndGyotaku'
-import { createFestivalProgress, FESTIVAL_SAVE_KEY } from './festivalExtras'
+import { anchor, buildings, clamp, distance, docks, easels, flightHill, flowers, islandAt, islandIds,
+  LIMIT, lookout, songbo, spawn, steps, sunflowerMeadow, walkingSurface, windSites,
+  type Island, type Point, type Position } from '../world/archipelagoV2'
 import { MOODS, type DaylightController, type DaylightMood } from '../world/daylightMoods'
-import { trialAwards, type TrialResult } from './seaAndSkyTrials'
+import { boatDeck } from '../player/boatController'
+import { near, PlayerPhysics } from '../player/playerPhysics'
+import { islandPrintCount, restoreGyotakuRecords, type GyotakuRecords } from './anglingAndGyotaku'
 
 export const neighbors = {
-  松伯: anchor(5, 61.5), 小浪: anchor(-42, 56), 茶婶: anchor(67, -4), 阿澈: anchor(-76, -32),
-  墨墨: anchor(52.65, -31.95), 云婆婆: anchor(-147, 100), 璃音: anchor(147, 93.5),
+  松伯: songbo, 小浪: anchor(buildings.court.x - 4, buildings.court.z), 波波: anchor(20, 54),
+  茶婶: anchor(98, -49), 云婆婆: anchor(-353, 185), 墨墨: anchor(154, -156),
+  阿澈: anchor(-107, -119), 璃音: anchor(386, 195),
 }
-export const activities = { battledore: buildings.court, flightTrial: buildings.mill, ...trialSigns }
-const activityLabels = { battledore: '夏滨羽子板风球', flightTrial: '竹溪御风穿环试飞',
-  regatta: '青岚海峡 · 登船竞速', skyglide: '樱岚大滑翔 · 迎风起飞' }
+export const braveMomo = anchor(lookout.x + lookout.width / 2 - .4, lookout.z + 1)
+export const activities = { battledore: buildings.court, flightTrial: buildings.mill }
 export type Neighbor = keyof typeof neighbors
 export type Activity = keyof typeof activities
-export interface Interaction { label: string; start?: () => void }
-export type Candidate = Interaction & { site: Position; radius: number; enabled?: () => boolean }
 export const names = Object.keys(neighbors) as Neighbor[]
-export const recipients = ['墨墨', '云婆婆'] as const
-export type Fruit = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10
-export type Reward = `fruit-${Fruit}` | 'silver-1' | 'silver-2' | 'hat' | 'reed'
+const stages = ['meet_songbo', 'first_glide', 'first_climb', 'free_roam'] as const
+export type OnboardingStage = typeof stages[number]
+export interface UnlockedTools { sailboat: boolean; fishingRod: boolean; hagoita: boolean; reedFlute: boolean }
+export interface WorldStory {
+  summitChimeHung: boolean
+  rallyBanner: boolean
+  fisheryCurtain: boolean
+  yunParasol: boolean
+  momoBrave: boolean
+  acheVane: boolean
+  liyinChimes: boolean
+}
+const freshQuests = () => ({
+  summitChimeHung: false, rallyBanner: false, fisheryCurtain: false, yunParasol: false,
+  momoBrave: false, acheVane: false, liyinChimes: false, teaParcel: false, bellRequest: false, homecoming: false,
+})
+export type Reward = `fruit-${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8}` | 'hat'
+// The map remembers small patches of trail, even on an island visited out of order.
+const tile = (at: Point) => (Math.floor(at.x / 28) + 20) * 40 + Math.floor(at.z / 28) + 20
+const topStep = steps[steps.length - 1]
 export const finds = [
-  { id: 'fruit-1', ...breakwater, y: walkingSurface(breakwater.x, breakwater.z) + .7 },
-  { id: 'fruit-8', x: -66.36, y: buildings.mill.y + .04, z: -30 },
-  { id: 'fruit-9', x: flowers[6].x, y: flowers[6].y + 13, z: flowers[6].z },
-  { id: 'fruit-10', ...buildings.cave, y: buildings.cave.y + 1.5, z: buildings.cave.z + .9 },
-  { id: 'silver-2', ...buildings.lighthouse, y: walkingSurface(buildings.lighthouse.x, buildings.lighthouse.z) + 1 },
+  { id: 'fruit-1', ...topStep, y: topStep.y + .94 },
+  { id: 'fruit-8', ...buildings.cave, y: buildings.cave.y + 1.1 },
 ] as const
+export interface Interaction { label: string; start?: () => void }
+export type Candidate = Interaction & { site: Position; radius: number; enabled?: () => boolean; tool?: keyof UnlockedTools }
 export interface JourneyHooks {
-  talk?(neighbor: keyof typeof neighbors): void
-  play?(activity: keyof typeof activities): void
+  talk?(neighbor: Neighbor): void
+  play?(activity: Activity): void
   score?(area: string, mode: PlayerPhysics['mode']): void
   journal?(expedition: Expedition): void
-  discovery?(event: AlmanacEvent): void
+  summit?(): void
+  bell?(): void
+  flute?(): void
 }
-
-export const saveKey = 'shiokaze.journey.1'
+export const saveKey = 'shiokaze.journey.2'
+const legacyKey = 'shiokaze.journey.1'
+const freshRun = () => globalThis.crypto?.randomUUID?.() ?? Date.now().toString(36) + Math.random().toString(36).slice(2)
 function parseSlot(raw: string | null) {
   const data = JSON.parse(raw ?? '{}')
   if (!data || typeof data !== 'object' || Array.isArray(data)) throw Error('Invalid save')
-  if ('runId' in data || 'revision' in data) {
-    if (typeof data.runId !== 'string' || !data.runId || !Number.isSafeInteger(data.revision) || data.revision < 1)
-      throw Error('Invalid journey version')
-  }
+  if (('runId' in data || 'revision' in data) &&
+      (typeof data.runId !== 'string' || !data.runId || !Number.isSafeInteger(data.revision) || data.revision < 1))
+    throw Error('Invalid journey version')
   return data
 }
-const freshRun = () => globalThis.crypto?.randomUUID?.() ?? Date.now().toString(36) + Math.random().toString(36).slice(2)
+function safePosition(at?: Position) {
+  if (!at || !Number.isFinite(at.x) || !Number.isFinite(at.z) || !Number.isFinite(at.y) ||
+      Math.max(Math.abs(at.x), Math.abs(at.z)) > LIMIT) return
+  const y = walkingSurface(at.x, at.z)
+  if (y > 0 && Math.abs(y - at.y) < .35) return { x: at.x, y, z: at.z }
+}
 
 export class Expedition {
-  private handbook = new AlmanacAndRiddles()
-  get almanac() { return this.handbook }
-  readonly medals = new Set<string>()
-  private improvements = 0
-  bestRegatta = 0
-  bestSkyglide = 0
+  onboarding: OnboardingStage = 'meet_songbo'
+  tools: UnlockedTools = { sailboat: false, fishingRod: false, hagoita: false, reedFlute: false }
+  quests = freshQuests()
+  hasMainChime = false
+  get worldStory(): Readonly<WorldStory> { return this.quests }
+  get summitChimeHung() { return this.quests.summitChimeHung }
+  get lastSafePosition() { return this.player.lastSafePosition }
+  get ensembleVoices() {
+    const q = this.quests
+    return 1 + [q.rallyBanner, q.fisheryCurtain, q.yunParasol, q.momoBrave, q.acheVane, q.liyinChimes].filter(Boolean).length
+  }
+  visited = new Set<Island>(['main'])
+  private explored = new Set([tile(spawn)])
+  charted(at: Point) { return this.explored.has(tile(at)) }
   postcards = new Set<string>()
   rewards = new Set<Reward>()
   met = new Set<Neighbor>()
-  mailDelivered = new Set<Neighbor>()
-  collected = new Set<string>()
-  opened = new Set<string>()
-  pinecones = 0
-  seaGlass = 0
   bestRally = 0
   bestFlight = 0
-  summitPlayed = false
-  fullResonance = false
+  longestGlide = 0
+  private dirtyCheckpoint = false
   wearingHat = false
   volume = .65
   muted = false
@@ -81,216 +102,331 @@ export class Expedition {
   saved = true
   corrupt = false
   stale = false
-  private resetFailed = false
   runId = freshRun()
   revision = 0
-  readonly festival = createFestivalProgress(this)
+  hooks: JourneyHooks = {}
   private lastRaw: string | null = null
+  private lastScore = ''
+  private lastCheckpoint: Position = { ...spawn }
+  private resetFailed = false
   private phase?: ReturnType<DaylightController['snapshot']>
-  private migrate = false
   get saveWarning() {
     if (this.resetFailed) return '新旅程未能保存，原档已保留。请检查存储空间或权限后重新开启。'
-    if (this.corrupt) return '存档读取异常，原档已保留。请先备份或检查浏览器权限，确认「开启新旅程」才会覆盖。'
+    if (this.corrupt) return '存档读取异常，原档已保留。确认「开启新旅程」才会覆盖。'
     if (this.stale) return '另一标签页已更新旅程。本页已停止保存，请刷新后继续。'
     return this.saved ? '' : '浏览器无法保存，进度仅在本次旅行中保留。'
   }
-  private popTime = new Map<string, number>()
-  hooks: JourneyHooks = {}
-  private readonly events: Candidate[] = [
-    ...names.map(name => ({ site: neighbors[name], radius: 2.3, label: `与${name}交谈`,
-      enabled: () => !!this.hooks.talk, start: () => this.hooks.talk?.(name) })),
-    ...(Object.keys(activities) as Activity[]).map(activity => ({ site: activities[activity], radius: activity in trialSigns ? 2.5 : 5,
-      label: activityLabels[activity],
-      enabled: () => !!this.hooks.play, start: () => this.hooks.play?.(activity) })),
-  ]
-  player: PlayerPhysics
-  private lastScore = ''
-  constructor(player: PlayerPhysics, private readonly clock?: DaylightController) {
-    this.player = player
+
+  constructor(public player: PlayerPhysics, private readonly clock?: DaylightController) {
+    let migrate = false
     try {
       const raw = this.lastRaw = localStorage.getItem(saveKey) ?? null
-      const data = parseSlot(raw)
-      if (data.runId) {
-        this.runId = data.runId
-        this.revision = data.revision
+      if (raw !== null) this.restore(parseSlot(raw))
+      else {
+        const legacy = localStorage.getItem(legacyKey)
+        // A damaged v1 file must never lock a clean v2 slot.
+        if (legacy) try { this.readPreferences(parseSlot(legacy)); migrate = true } catch { /* leave v1 untouched */ }
       }
-      if ('festival' in data) {
-        this.festival.restore(data.festival)
-      } else {
-        const legacy = localStorage.getItem(FESTIVAL_SAVE_KEY)
-        if (legacy != null) {
-          this.festival.restore(parseSlot(legacy))
-          this.migrate = true
-        }
-      }
-      this.handbook = new AlmanacAndRiddles(data)
-      this.introSeen = !!raw && data.introSeen !== false
-      if ([0, 1, 2].includes(data.style)) this.style = data.style
-      if (MOODS.includes(data.mood)) this.mood = data.mood
-      this.autoDaylight = data.autoDaylight === true
-      this.phase = data.daylightPhase
-      this.gyotaku = restoreGyotakuRecords(data.gyotaku)
-      const kinds = gyotakuCount(this.gyotaku)
-      for (const milestone of GYOTAKU_MILESTONES) if (kinds >= milestone.kinds) this.pinecones += milestone.pinecones
-      const has = (list: unknown, key: string) => Array.isArray(list) && list.includes(key)
-      for (const site of windSites) if (has(data.awake, site.id)) player.awake.add(site.id)
-      for (const site of easels) if (has(data.postcards, site.name)) this.postcards.add(site.name)
-      for (const item of Array.isArray(data.rewards) ? data.rewards : []) {
-        if (typeof item === 'string' && /^(fruit-([1-9]|10)|silver-[12]|hat|reed)$/.test(item)) this.rewards.add(item as Reward)
-      }
-      for (const name of names) if (has(data.met, name)) this.met.add(name)
-      for (const name of recipients) if (has(data.mailDelivered, name)) this.mailDelivered.add(name)
-      for (const pile of piles) if (has(data.opened, pile.id)) this.opened.add(pile.id)
-      for (const item of trinkets) if (has(data.collected, item.id)) this.collected.add(item.id)
-      for (const item of trinkets) if (this.collected.has(item.id)) {
-        if (item.kind === 'glass') this.seaGlass++
-        else this.pinecones++
-      }
-      if (this.mailDelivered.has('墨墨')) this.pinecones += 6
-      const earnings = this.almanac.earnings
-      this.pinecones += earnings.pinecones
-      this.seaGlass += earnings.seaGlass
-      const time = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0
-      this.bestRegatta = time(data.bestRegatta)
-      this.bestSkyglide = time(data.bestSkyglide)
-      // A valid finish is the receipt for a first-win medal. Rebuild the purse
-      // from receipts, never from a user-editable cached balance.
-      if (this.bestRegatta) this.medals.add(trialAwards.regatta)
-      if (this.bestSkyglide) this.medals.add(trialAwards.skyglide)
-      if (this.medals.size && Number.isSafeInteger(data.improvements) && data.improvements > 0 &&
-          Number.isSafeInteger(data.improvements * trialAwards.record)) this.improvements = data.improvements
-      this.pinecones += this.medals.size * trialAwards.first + this.improvements * trialAwards.record
-      this.pinecones = Math.max(0, this.pinecones - 15 * (Number(this.rewards.has('fruit-3')) + Number(this.rewards.has('fruit-4'))))
-      this.seaGlass = Math.max(0, this.seaGlass - (this.hasCopperReed ? 8 : 0))
-      this.bestRally = Number.isSafeInteger(data.bestRally) && data.bestRally > 0 ? data.bestRally : 0
-      this.bestFlight = time(data.bestFlight)
-      this.fullResonance = this.hasCopperReed && data.fullResonance === true
-      this.summitPlayed = this.fullResonance || data.summitPlayed === true
-      this.wearingHat = this.rewards.has('hat') && data.wearingHat !== false
-      if (Number.isFinite(data.volume) && data.volume >= 0 && data.volume <= 1) this.volume = data.volume
-      this.muted = data.muted === true
     } catch { this.corrupt = true; this.saved = false }
     if (clock && !clock.restore(this.phase)) clock.reset(this.mood, this.autoDaylight)
     this.apply()
-    if (this.migrate && !this.corrupt) this.save()
+    this.lastCheckpoint = { ...this.lastSafePosition }
+    if (migrate) this.save()
   }
-  get hasCopperReed() { return this.rewards.has('reed') }
+  private readPreferences(data: ReturnType<typeof parseSlot>) {
+    if ([0, 1, 2].includes(data.style)) this.style = data.style
+    if (Number.isFinite(data.volume)) this.volume = clamp(data.volume, 0, 1)
+    this.muted = data.muted === true
+    this.gyotaku = restoreGyotakuRecords(data.gyotaku)
+  }
+  private restore(data: ReturnType<typeof parseSlot>) {
+    this.readPreferences(data)
+    if (data.runId) { this.runId = data.runId; this.revision = data.revision }
+    this.introSeen = data.introSeen === true
+    if (MOODS.includes(data.mood)) this.mood = data.mood
+    this.autoDaylight = data.autoDaylight === true
+    this.phase = data.daylightPhase
+    const has = (list: unknown, key: string) => Array.isArray(list) && list.includes(key)
+    for (const site of windSites) if (has(data.awake, site.id)) this.player.awake.add(site.id)
+    for (const site of easels) if (has(data.postcards, site.name)) this.postcards.add(site.name)
+    for (const key of Array.isArray(data.explored) ? data.explored : []) {
+      if (Number.isInteger(key) && key >= 0 && key < 1600) this.explored.add(key)
+    }
+    for (const id of islandIds) if (has(data.visited, id)) this.visited.add(id)
+    for (const name of names) if (has(data.met, name)) this.met.add(name)
+    for (const item of Array.isArray(data.rewards) ? data.rewards : []) {
+      if (typeof item === 'string' && /^(fruit-[1-8]|hat)$/.test(item)) this.rewards.add(item as Reward)
+    }
+    for (const key of Object.keys(this.tools) as (keyof UnlockedTools)[]) this.tools[key] = data.tools?.[key] === true
+    for (const key of Object.keys(this.quests) as (keyof typeof this.quests)[]) this.quests[key] = data.quests?.[key] === true
+    if (stages.includes(data.onboarding)) this.onboarding = data.onboarding
+    this.hasMainChime = data.hasMainChime === true
+    if (Number.isFinite(data.longestGlide) && data.longestGlide > 0) this.longestGlide = data.longestGlide
+    this.bestRally = Number.isSafeInteger(data.bestRally) && data.bestRally > 0 ? data.bestRally : 0
+    this.bestFlight = Number.isFinite(data.bestFlight) && data.bestFlight > 0 ? data.bestFlight : 0
+    this.wearingHat = this.rewards.has('hat') && data.wearingHat !== false
+    const at = safePosition(data.lastSafePosition)
+    if (at) {
+      const yaw = Number.isFinite(data.yaw) ? data.yaw : spawn.yaw
+      Object.assign(this.player, at, { yaw, lastSafePosition: at, mode: 'walk', vx: 0, vy: 0, vz: 0 })
+      const dock = docks.find(d => d.id === islandAt(at.x, at.z))
+      if (dock) this.player.boat.call(dock)
+    }
+    this.reconcile()
+  }
+
+  siteFor(name: Neighbor) { return name === '墨墨' && this.quests.momoBrave ? braveMomo : neighbors[name] }
+
+  reconcile() {
+    const state = () => [this.hasMainChime, ...Object.values(this.tools), this.onboarding]
+    const before = state()
+    if (this.met.has('松伯') || this.summitChimeHung) {
+      this.hasMainChime = this.tools.sailboat = true
+      if (this.onboarding === 'meet_songbo') this.onboarding = 'first_glide'
+    }
+    if (this.met.has('小浪')) this.tools.hagoita = true
+    if (this.met.has('波波')) this.tools.fishingRod = true
+    if (this.met.has('茶婶') || this.met.has('阿澈')) this.tools.reedFlute = true
+    if (this.summitChimeHung) this.onboarding = 'free_roam'
+    const changed = state().some((v, i) => v !== before[i])
+    if (changed) this.dirtyCheckpoint = true
+    return changed
+  }
+  meet(name: Neighbor) {
+    const first = !this.met.has(name)
+    this.met.add(name)
+    if (first && name === '茶婶') this.quests.teaParcel = true
+    if (first && name === '璃音') this.quests.bellRequest = true
+    if (this.reconcile() || first) this.save()
+    return first
+  }
+  get wish() {
+    if (!this.hasMainChime) return '去青瓦邮便舍门口，听听松伯的嘱托'
+    if (this.quests.homecoming) return '还有一整个夏天，去想去的地方吧'
+    if (this.summitChimeHung) return '乘着铃声，滑翔回汐见港吧'
+    if (this.onboarding === 'first_glide') return '去屋后红旗草坡试试展开翼膜'
+    if (this.onboarding === 'first_climb') return '去草甸北面爬上青石垣，踏上茶道'
+    return '把夏祭主风铃挂上 180 米云顶天风台'
+  }
+  get tutorialHint() {
+    const p = this.player
+    if (this.onboarding === 'first_glide' && near(p, flightHill, 8))
+      return '面朝向日葵草甸，跳起并长按空格展开翼膜（按住 Shift 可收翼俯冲）'
+    if (this.onboarding === 'first_climb' && near(p, steps[0], 9))
+      return '朝北贴着青石垣向前走，爬上石阶，踏上茶道'
+    if (this.tools.reedFlute && !p.awake.has(flowers[1].id) && near(p, flowers[1], 6))
+      return '按 R 吹响青芦苇笛，走进旋风花的风里'
+    return ''
+  }
+  updateOnboarding() {
+    const p = this.player, old = this.onboarding
+    if (p.riding || (p.mode === 'walk' && p.y >= topStep.y - .08) || this.summitChimeHung)
+      this.onboarding = 'free_roam'
+    else if (old === 'first_glide' && p.mode === 'glide' && p.x >= flightHill.x &&
+        p.x <= sunflowerMeadow.x + sunflowerMeadow.halfWidth && Math.abs(p.z - flightHill.z) < 10)
+      this.onboarding = 'first_climb'
+    const here = p.settled && islandAt(p.x, p.z)
+    const landed = here && !this.visited.has(here)
+    if (here) {
+      this.visited.add(here)
+      const key = tile(p)
+      if (!this.explored.has(key)) { this.explored.add(key); this.dirtyCheckpoint = true }
+    }
+    this.trackCheckpoint()
+    if (old !== this.onboarding || landed || (this.saved && distance(this.lastCheckpoint, this.lastSafePosition) >= 24))
+      this.save()
+    return this.onboarding
+  }
   grant(...items: Reward[]) {
-    const fresh = items.filter(item => !this.rewards.has(item))
+    const fresh = items.filter(id => !this.rewards.has(id))
     if (!fresh.length) return false
     for (const item of fresh) this.rewards.add(item)
     if (fresh.includes('hat')) this.wearingHat = true
-    if (fresh.some(item => item.startsWith('fruit') || item.startsWith('silver'))) this.apply()
+    if (fresh.some(id => id !== 'hat')) this.apply()
     this.save()
     return true
-  }
-  deliver(name: typeof recipients[number]) {
-    if (!this.met.has('松伯') || this.mailDelivered.has(name)) return false
-    this.mailDelivered.add(name)
-    if (name === '墨墨') this.pinecones += 6
-    else {
-      this.player.dew = 0
-      if (this.grant('fruit-6')) return true
-    }
-    this.save()
-    return true
-  }
-  exchange() {
-    const fruit = (['fruit-3', 'fruit-4'] as const).find(item => !this.rewards.has(item))
-    if (!fruit || this.pinecones < 15) return false
-    this.pinecones -= 15
-    return this.grant(fruit)
-  }
-  repairLamp() {
-    if (this.hasCopperReed || this.seaGlass < 8) return false
-    this.seaGlass -= 8
-    return this.grant('fruit-7', 'reed')
   }
   rally(count: number) {
-    if (count <= this.bestRally) return
+    if (!this.tools.hagoita || !Number.isSafeInteger(count) || count <= this.bestRally) return
     this.bestRally = count
-    if (count >= 18 && this.grant('fruit-2', 'hat')) return '夏日麦秆草帽 · 已戴上'
+    if (count >= 18) {
+      this.quests.rallyBanner = true
+      if (this.grant('fruit-2', 'hat')) return '小浪升起了优胜旗，夏日麦秆草帽已戴好'
+    }
     if (count >= 10 && this.grant('fruit-2')) return '风绒灯果 · 小浪的谢礼'
     this.save()
   }
+  private hangCurtain() {
+    if (!this.tools.fishingRod || this.quests.fisheryCurtain || islandPrintCount(this.gyotaku) < 3) return false
+    this.quests.fisheryCurtain = true
+    this.rewards.add('fruit-3')
+    this.apply()
+    return true
+  }
+  recordFishing(records = this.gyotaku) {
+    if (!this.tools.fishingRod) return false
+    this.gyotaku = records
+    const hung = this.hangCurtain()
+    this.save()
+    return hung
+  }
+  deliverTea() {
+    if (!this.quests.teaParcel || !this.met.has('云婆婆')) return false
+    this.quests.teaParcel = false
+    this.quests.yunParasol = true
+    this.player.dew = 0
+    return this.grant('fruit-4')
+  }
+  showSketches() {
+    if (!this.met.has('墨墨') || this.postcards.size < 3 || this.quests.momoBrave) return false
+    this.quests.momoBrave = true
+    return this.grant('fruit-6')
+  }
   finishFlight(time: number) {
+    if (!this.met.has('阿澈') || !Number.isFinite(time) || time <= 0) return false
     const record = !this.bestFlight || time < this.bestFlight
     if (record) this.bestFlight = time
+    this.quests.acheVane = true
     this.player.awake.add(flowers[2].id)
     if (!this.grant('fruit-5')) this.save()
     return record
   }
-  finishTrial(result: TrialResult) {
-    const key = result.kind === 'regatta' ? 'bestRegatta' : 'bestSkyglide'
-    const previous = this[key]
-    if (!Number.isFinite(result.elapsed) || result.elapsed <= 0 || !result.record ||
-        (previous && result.elapsed >= previous)) return 0
-    this[key] = result.elapsed
-    if (previous) this.improvements++
-    else this.medals.add(trialAwards[result.kind])
-    const prize = previous ? trialAwards.record : trialAwards.first
-    this.pinecones += prize
-    this.save()
-    return prize
+  canRingAutumnBell() {
+    return this.quests.bellRequest && this.player.mode === 'walk' && near(this.player, buildings.shrine, 5)
+  }
+  ringAutumnBell() {
+    if (!this.canRingAutumnBell()) return false
+    this.quests.bellRequest = false
+    this.quests.liyinChimes = true
+    this.grant('fruit-7')
+    this.hooks.bell?.()
+    return true
   }
   canPerform() {
-    return this.player.settled && Math.hypot(this.player.vx, this.player.vz) < 1 && near(this.player, buildings.tower, 4.9)
+    return this.hasMainChime && this.player.mode === 'walk' && near(this.player, buildings.tower, 4.9)
   }
   perform() {
-    this.summitPlayed = true
-    this.fullResonance = this.hasCopperReed
+    this.reconcile()
+    if (!this.canPerform()) return false
+    this.quests.summitChimeHung = true
+    this.reconcile()
     this.save()
-    return this.fullResonance
+    return true
   }
-  rustle(seconds: number) {
-    const before = this.opened.size
-    for (const pile of piles) {
-      if (this.opened.has(pile.id) || !near(this.player, pile, 5)) continue
-      this.opened.add(pile.id)
-      this.popTime.set(pile.id, seconds)
+
+  nearbyEvent(candidates: readonly Candidate[] = []): Interaction | undefined {
+    const p = this.player
+    if (p.riding) return p.pierLanding ? { label: '跳上栈桥' } : undefined
+    const byBoat = distance(p, p.boat) <= 4.5 && Math.abs(p.y - boatDeck) <= 2.6
+    const dock = docks.find(d => near(p, d.bell, 2.45))
+    if (!this.tools.sailboat && (byBoat || dock)) return { label: '先去青瓦邮便舍门口听松伯交代一声吧' }
+    if (this.canRingAutumnBell()) return { label: '敲响秋风晚钟', start: () => this.ringAutumnBell() }
+    if (this.canPerform()) return {
+      label: this.summitChimeHung ? '再听一次群岛共鸣' : '挂上夏祭主风铃',
+      start: () => this.hooks.summit ? this.hooks.summit() : this.perform(),
     }
-    if (before !== this.opened.size) this.save()
+    let nearest: Interaction | undefined, best = Infinity
+    const consider = (site: Position, radius: number, event: Interaction) => {
+      if (!near(p, site, radius)) return
+      const gap = (site.x - p.x) ** 2 + (site.z - p.z) ** 2 + (site.y - p.y) ** 2
+      if (gap < best) { nearest = event; best = gap }
+    }
+    for (const name of names) {
+      const site = this.siteFor(name)
+      const event = { label: '与' + name + '交谈', start: () => this.hooks.talk ? this.hooks.talk(name) : this.meet(name) }
+      if (name === '松伯' && !this.hasMainChime && near(p, site, 5)) return event
+      consider(site, 2.6, event)
+    }
+    for (const candidate of candidates) {
+      if ((candidate.tool && !this.tools[candidate.tool]) || candidate.enabled?.() === false) continue
+      if (!this.tools.reedFlute && windSites.some(site => site === candidate.site)) continue
+      consider(candidate.site, candidate.radius, candidate)
+    }
+    if (nearest) return nearest
+    if (this.tools.sailboat) {
+      if (dock) return { label: '摇铃呼船', start: () => p.boat.call(dock) }
+      if (byBoat) return { label: '登上邮便小木船', start: () => { if (p.boardBoat()) this.updateOnboarding() } }
+    }
+    if (this.tools.reedFlute && windSites.some(site => !p.awake.has(site.id) && near(p, site, 6)))
+      return { label: '吹响苇笛唤风', start: () => {
+        if (this.hooks.flute) this.hooks.flute()
+        else if (p.playFlute()) this.save()
+      } }
   }
-  popAge(id: string, seconds: number) { return seconds - (this.popTime.get(id) ?? -Infinity) }
-  gather(seconds: number) {
-    for (const item of trinkets) {
-      if (Math.abs(item.x - this.player.x) > 1.5 || distance(item, this.player) > 1.5 || this.collected.has(item.id)) continue
-      if (item.pile && (!this.opened.has(item.pile) || this.popAge(item.pile, seconds) < .56)) continue
-      if (Math.abs(item.y - this.player.y) > 1.65 || Math.abs(this.player.y + .65 - item.y) > 1.55) continue
-      const deck = bridgeDeck(this.player.x, this.player.z)
-      if (deck !== undefined && this.player.y >= deck - .01 && item.y < deck - .01) continue
-      this.collected.add(item.id)
-      if (item.kind === 'glass') this.seaGlass++
-      else this.pinecones++
-      this.save()
-      return item.kind
+  updateScore(area: string) {
+    const score = area + ':' + this.player.mode
+    if (score !== this.lastScore) this.hooks.score?.(area, this.player.mode)
+    this.lastScore = score
+  }
+  collect() {
+    this.updateOnboarding()
+    for (const item of finds) {
+      if (this.rewards.has(item.id) || distance(this.player, item) > 1.2 || Math.abs(this.player.y + .9 - item.y) > 1.14) continue
+      this.grant(item.id)
+      return item.id
     }
+  }
+  private apply() {
+    this.player.tools = this.tools
+    this.player.millBoost = this.quests.acheVane
+    this.player.capacity = 1 + [...this.rewards].filter(id => id.startsWith('fruit-')).length
+    this.player.fluff = this.player.available
+  }
+  private trackCheckpoint() {
+    const at = this.lastSafePosition, previous = this.lastCheckpoint
+    if (at.x !== previous.x || at.y !== previous.y || at.z !== previous.z) this.dirtyCheckpoint = true
+    if (this.player.glideDistance > this.longestGlide) {
+      this.longestGlide = this.player.glideDistance
+      this.dirtyCheckpoint = true
+    }
+  }
+  flush() {
+    this.trackCheckpoint()
+    return this.dirtyCheckpoint || this.clock?.changing ? this.save() : this.saved
+  }
+  private currentSlot() {
+    if (this.stale) return false
+    try {
+      if ((localStorage.getItem(saveKey) ?? null) === this.lastRaw) return true
+      this.stale = true
+    } catch { /* an unreadable slot is unsafe to overwrite */ }
+    this.saved = false
+    return false
   }
   newJourney() {
+    if (!this.corrupt && !this.currentSlot()) return this.player
+    // Stage fresh objects until the second version check and the write succeed.
+    // In particular, the angling controller still owns the old album reference.
+    const previous = { ...this }, oldPhase = this.clock?.snapshot()
     this.runId = freshRun()
     this.revision = 0
     this.phase = undefined
     this.clock?.reset()
-    this.festival.reset()
-    this.handbook = new AlmanacAndRiddles()
-    this.bestRegatta = this.bestSkyglide = this.improvements = 0
     this.mood = 'day'
     this.autoDaylight = false
-    // The mounted angling controller keeps this same object for the whole session.
-    for (const { id } of GYOTAKU_SPECIES) delete this.gyotaku[id]
-    this.medals.clear()
-    this.postcards.clear()
-    this.rewards.clear()
-    this.met.clear()
-    this.mailDelivered.clear()
-    this.collected.clear()
-    this.opened.clear()
-    this.popTime.clear()
-    this.pinecones = this.seaGlass = this.bestRally = this.bestFlight = 0
-    this.summitPlayed = this.fullResonance = this.wearingHat = this.introSeen = false
+    this.onboarding = 'meet_songbo'
+    this.tools = { sailboat: false, fishingRod: false, hagoita: false, reedFlute: false }
+    this.quests = freshQuests()
+    this.hasMainChime = false
+    this.gyotaku = {}
+    this.visited = new Set<Island>(['main'])
+    this.explored = new Set([tile(spawn)])
+    this.postcards = new Set()
+    this.rewards = new Set()
+    this.met = new Set()
+    this.bestRally = this.bestFlight = this.longestGlide = 0
+    this.wearingHat = this.introSeen = false
     this.lastScore = ''
     this.player = new PlayerPhysics()
-    this.commit(true)
+    this.apply()
+    if (!this.commit(true)) {
+      const { stale, resetFailed } = this
+      Object.assign(this, previous, { stale, resetFailed, saved: false })
+      if (oldPhase) this.clock?.restore(oldPhase)
+      return this.player
+    }
+    this.gyotaku = previous.gyotaku
+    for (const key of Object.keys(this.gyotaku) as (keyof GyotakuRecords)[]) delete this.gyotaku[key]
     return this.player
   }
   returnToPort() {
@@ -298,90 +434,37 @@ export class Expedition {
     this.player = new PlayerPhysics()
     this.player.awake = awake
     this.apply()
+    this.save()
     return this.player
   }
-  nearbyEvent(candidates: readonly Candidate[] = [], live: readonly Sighting[] = [], seconds?: number): Interaction | undefined {
-    let nearest: Candidate | undefined, best = Infinity
-    for (const group of [candidates, this.events]) for (const candidate of group) {
-      const { site, radius } = candidate
-      const dx = site.x - this.player.x, dz = site.z - this.player.z
-      if (Math.abs(dx) > radius || !near(this.player, site, radius) || candidate.enabled?.() === false) continue
-      const gap = dx * dx + dz * dz + (site.y - this.player.y) ** 2
-      if (gap < best) { nearest = candidate; best = gap }
-    }
-    const field = this.almanac.nearbyEvent(this, live)
-    if (field && field.distance ** 2 < best) return { label: field.label, start: () => {
-      const event = field.start(seconds)
-      if (event) this.hooks.discovery?.(event)
-    } }
-    return nearest
+  save() {
+    this.hangCurtain()
+    return this.commit(false)
   }
-  updateScore(area: string) {
-    const score = `${area}:${this.player.mode}`
-    if (score !== this.lastScore) this.hooks.score?.(area, this.player.mode)
-    this.lastScore = score
-  }
-  collect() {
-    for (const item of finds) {
-      if (this.rewards.has(item.id) || distance(this.player, item) > 1.2 || Math.abs(this.player.y + .9 - item.y) > 1.14) continue
-      if (item.id === 'fruit-1' && (distance(this.player, breakwater) > .91 || this.player.y < item.y - .78)) continue
-      if (item.id === 'fruit-8' && this.player.x < -67.25) continue
-      if (item.id === 'fruit-9' && !this.player.awake.has(flowers[6].id)) continue
-      this.grant(item.id)
-      return item.id
-    }
-  }
-  private apply() {
-    this.player.millBoost = this.rewards.has('fruit-5')
-    this.player.capacity = 1 + [...this.rewards].filter(id => id.startsWith('fruit-')).length
-    this.player.silver = [...this.rewards].filter(id => id.startsWith('silver-')).length
-    this.player.fluff = this.player.available
-  }
-  save() { return this.commit(false) }
-
   private commit(reset: boolean) {
-    this.almanac.syncHat(this)
     this.saved = false
-    if (!reset) {
-      if (this.corrupt || this.stale || this.resetFailed) return false
-      try {
-        const raw = localStorage.getItem(saveKey) ?? null
-        const current = parseSlot(raw)
-        // Compare the original bytes too. This covers unversioned saves, removal,
-        // and two writers that happened to produce the same revision.
-        if (raw !== this.lastRaw || (current.runId && current.runId !== this.runId) ||
-            current.revision > this.revision) {
-          this.stale = true
-          return false
-        }
-      } catch { this.corrupt = true; return false }
-    }
+    if (!reset && (this.corrupt || this.resetFailed)) return false
+    if (!this.corrupt && !this.currentSlot()) return false
     const revision = this.revision + 1
     if (!Number.isSafeInteger(revision)) return false
     try {
       const raw = JSON.stringify({
-        runId: this.runId, revision, festival: this.festival.toJSON(),
-        daylightPhase: this.clock?.snapshot() ?? this.phase,
-        mood: this.mood, autoDaylight: this.autoDaylight, gyotaku: this.gyotaku,
-        almanac: this.almanac.toJSON(), medals: [...this.medals], improvements: this.improvements,
-        bestRegatta: this.bestRegatta, bestSkyglide: this.bestSkyglide,
-        awake: [...this.player.awake], postcards: [...this.postcards], rewards: [...this.rewards],
-        met: [...this.met], mailDelivered: [...this.mailDelivered], opened: [...this.opened], collected: [...this.collected],
-        summitPlayed: this.summitPlayed, fullResonance: this.fullResonance, bestRally: this.bestRally, bestFlight: this.bestFlight,
-        introSeen: this.introSeen, style: this.style, wearingHat: this.wearingHat, volume: this.volume, muted: this.muted,
+        runId: this.runId, revision, lastSafePosition: this.lastSafePosition, yaw: this.player.yaw,
+        onboarding: this.onboarding, tools: this.tools, quests: this.quests, hasMainChime: this.hasMainChime,
+        daylightPhase: this.clock?.snapshot() ?? this.phase, mood: this.mood, autoDaylight: this.autoDaylight,
+        gyotaku: this.gyotaku, awake: [...this.player.awake], visited: [...this.visited], explored: [...this.explored],
+        postcards: [...this.postcards], rewards: [...this.rewards], met: [...this.met],
+        bestRally: this.bestRally, bestFlight: this.bestFlight, longestGlide: this.longestGlide, introSeen: this.introSeen,
+        style: this.style, wearingHat: this.wearingHat, volume: this.volume, muted: this.muted,
       })
       localStorage.setItem(saveKey, raw)
       this.lastRaw = raw
+      this.lastCheckpoint = { ...this.lastSafePosition }
+      this.dirtyCheckpoint = false
       this.revision = revision
       this.corrupt = this.stale = this.resetFailed = false
       this.saved = true
-      if (reset || this.migrate) {
-        // A committed main slot always wins, even if legacy cleanup fails.
-        try { localStorage.removeItem(FESTIVAL_SAVE_KEY) } catch { /* read-only legacy slot */ }
-        this.migrate = false
-      }
     } catch {
-      // An unsuccessful explicit reset must never overwrite the old run on retry.
       if (reset) this.resetFailed = true
     }
     return this.saved

@@ -23,7 +23,7 @@ export function smooth(a: number, b: number, n: number) {
 
 // Signed inland distance along the local bearing. Keep the three pier approaches
 // straight for the first few metres, then let the two arms of each bay diverge.
-export function shore(id: Island, x: number, z: number) {
+function radialDepth(id: Island, x: number, z: number) {
   const site = islands[id], dx = x - site.x, dz = z - site.z
   const r = Math.hypot(dx, dz)
   if (!r) return site.radius
@@ -48,6 +48,15 @@ export function shore(id: Island, x: number, z: number) {
     offset = site.radius * folds * smooth(.04, .34, s) - north - east
   }
   return site.radius + Math.min(site.radius * .078, offset) - r
+}
+
+// Within one cell follow the actual triangle intersection, including where
+// the sand gradient changes across an estuary. The grid itself uses radialDepth.
+export function shore(id: Island, x: number, z: number) {
+  const depth = radialDepth(id, x, z)
+  if (Math.abs(depth) >= gridStride(id)) return depth
+  const measured = terrainHeight(x, z) / beachGrade(id, x, z)
+  return mix(measured, depth, smooth(.1, gridStride(id), Math.abs(depth)))
 }
 
 export function islandAt(x: number, z: number): Island | null {
@@ -301,6 +310,7 @@ export const westEstuary: Position[] = [
   lower.lip, lower.foot, lower.pool, position([-181, -99, 2]), position([-184, -99, .32]), position([-188, -99, .02]),
 ]
 const westCreek = [...bambooCreek, ...westEstuary.slice(1)]
+const estuaryBend = [upper.pool, westEstuary[7]]
 const westPools = [...waterfallTiers, ...estuaryTiers]
 const millRunout = [waterfallTiers[2].foot, waterfallTiers[2].pool, aqueductPath[1]]
 const [koiX, koiZ, koiY, koiWidth, koiDepth] = terraces.pool
@@ -311,11 +321,13 @@ export const inlandPools = [
   ...waterfallTiers.map(({ pool }) => ({ ...pool, rx: 4.12, rz: 4.03 })),
   ...estuaryTiers.map(({ pool }) => ({ ...pool, rx: 4.16, rz: 3.91 })),
 ]
-function channel(x: number, z: number, course: Position[]) {
+export function channel(x: number, z: number, course: Position[]) {
   let nearest = Infinity, level = 0
   for (let i = 1; i < course.length; i++) {
     const a = course[i - 1], b = course[i], dx = b.x - a.x, dz = b.z - a.z
-    const t = clamp(((x - a.x) * dx + (z - a.z) * dz) / (dx * dx + dz * dz), 0, 1)
+    const lengthSq = dx * dx + dz * dz
+    if (!lengthSq) continue
+    const t = clamp(((x - a.x) * dx + (z - a.z) * dz) / lengthSq, 0, 1)
     const d2 = (x - a.x - dx * t) ** 2 + (z - a.z - dz * t) ** 2
     if (d2 < nearest) { nearest = d2; level = mix(a.y, b.y, t) }
   }
@@ -327,16 +339,17 @@ function springBowl(h: number, x: number, z: number, source: typeof springSource
   const back = -dx * Math.sin(source.grottoYaw) - dz * Math.cos(source.grottoYaw)
   const wall = smooth(source.radius - .3, source.radius + 1.8, back) * (1 - smooth(8, 13, r))
   const bank = mix(source.y + .46, h, smooth(source.radius, source.radius + 3, r))
-  const bowl = mix(source.y - 1.3, bank, smooth(source.radius * .69, source.radius + .24, r))
+  const bottom = source.y - mix(1.3, .36, smooth(.9, 2.1, r))
+  const bowl = mix(bottom, bank, smooth(source.radius * .75, source.radius + .24, r))
   return Math.max(bowl, mix(bowl, source.y + 13, wall))
 }
 function cutStream(id: Island, x: number, z: number, h: number) {
   const bamboo = id === 'main' && x >= -202 && x <= -40 && z >= -178 && z <= -78
   if (!bamboo && !(id === 'autumn' && x >= 242 && x <= 278 && z >= 81 && z <= 188)) return h
   const { distance: d, level } = channel(x, z, bamboo ? westCreek : mapleCreek)
-  // Open the downstream bank one grid cell before the flume bends south.
-  // The opposite bank still supports the mill's front corners.
-  const flume = bamboo && x < -94 && x > -109 && z < -111 && (x > -107 || z < waterwheel.z + .62)
+  // A 60 cm half-width lined flume joins two much wider ribbons. Only the
+  // section swept by the wheel needs the deep slot against the mill wall.
+  const flume = bamboo && x < -94 && x > -114 && z < -111 && z > -120
   // Ease the sides of the lower valleys into the stream instead of building
   // a thin raised channel on a slope. Keep bridge approaches and the mill dry.
   if (d < 11) {
@@ -344,10 +357,45 @@ function cutStream(id: Island, x: number, z: number, h: number) {
     const open = bamboo ? smooth(-118, -126, x) : smooth(157, 151, z)
     h = mix(h, valley, open * (1 - smooth(3, 11, d)))
   }
-  const bed = flume ? .62 : 1.9, edge = flume ? .9 : 4.4
-  if (d < edge) {
-    const bank = mix(level + .42, h, smooth(bed, edge, d))
-    h = mix(level - (flume ? 1.55 : 1.05), bank, smooth(bed, flume ? edge : 3.15, d))
+  if (flume) {
+    const ends = smooth(-110, -108, x) * smooth(-95, -97, x)
+    const low = .48 + .2 * ends
+    // The trough is offset from the nearest grid row. Ease the south rim up
+    // earlier at the inlet, leaving the north rim clear of the water mesh.
+    const high = -.24 + ends * (.24 + (z > waterwheel.z ? .3 * smooth(-99, -97, x) : 0))
+    const bed = level + mix(-low, high, smooth(0, 1.05, d))
+    const bend = mix(bed, h, smooth(1.2, 3.25, d))
+    // The NW–SE mesh diagonal reaches one cell past the east end of the wheel.
+    const eastEnd = millX + 4 + (z > waterwheel.z ? 1 : 0)
+    const slot = smooth(millX - 5, millX - 4, x) * smooth(eastEnd + 1, eastEnd, x)
+    const turn = smooth(millX - 3, millX - 4, x)
+    const rim = z < waterwheel.z ? millY - .09 * turn : level + .3 - .17 * turn
+    const trough = mix(level - 1.32 + .15 * turn, mix(rim, h, smooth(1.1, 1.65, d)), smooth(.52, .92, d))
+    h = mix(bend, trough, slot)
+  } else if (d < 4.6) {
+    // Keep the flat thalweg clear, with zero grade at both ends of the shoal.
+    // The mill's lined outlet needs 18 cm clearance across its full mesh,
+    // including the intervening metre-wide terrain triangles at the bend.
+    const outlet = bamboo && x < -103 && x > -116 && z >= -115 && z < -97
+    const shoal = outlet ? mix(-.48 - .47 * smooth(-111, -109, z), -.32, smooth(1.15, 2, d)) + .5 * smooth(2.45, 3.35, d)
+      : mix(-.95, .18, smooth(1.15, 2.16, d))
+    // Keep one dry grid row behind the crossing. Otherwise the triangle on
+    // the downhill side of a ravine can cut straight through the low bank.
+    let bank = level + shoal + (outlet ? 0 : .24 * smooth(2.25, 3.35, d))
+    // The inside bank between the two western falls belongs to both arms
+    // of the bend. Fade out the upstream grade across the downstream one.
+    if (bamboo && x < upper.pool.x && x > lower.lip.x && d > 1.15) {
+      const upstream = channel(x, z, estuaryBend)
+      bank += .6 * Math.max(0, upstream.level - level) * smooth(1.15, 2, d) * smooth(1, 0, upstream.distance - d)
+    }
+    // The free-falling water starts horizontally (quadratic descent). Ease
+    // the outer banks towards that arc without lifting the central bed.
+    if (bamboo && d > 1.15) for (const { lip, foot } of westPools) {
+      if (level <= foot.y || level >= lip.y || Math.abs(x - lip.x) > 9 || Math.abs(z - lip.z) > 9) continue
+      const t = (lip.y - level) / (lip.y - foot.y)
+      bank += .4 * (lip.y - level) * (1 - t) * smooth(1.15, 2, d)
+    }
+    h = mix(bank, h, smooth(outlet ? 3.35 : 3.1, 4.6, d))
   }
   if (bamboo) {
     // At the last bend a vertex on the low runout can be closer to the
@@ -355,14 +403,20 @@ function cutStream(id: Island, x: number, z: number, h: number) {
     // a grid cell beyond the ribbon for the interpolated bank triangles.
     if (x > -99 && x < -85 && z > -122 && z < -112) {
       const runoff = channel(x, z, millRunout)
-      h = mix(Math.min(h, runoff.level - 1.05), h, smooth(3.1, 3.55, runoff.distance))
+      const shoal = Math.max(smooth(1.15, 2.05, runoff.distance), smooth(-94, -95, x))
+      const shelf = runoff.level - mix(.95, .33, shoal)
+      const apron = .42 * smooth(-120, -117, z) * smooth(-96, -93, x)
+      const blend = Math.max(smooth(-95, -97, x), smooth(3.1 + apron, 3.55 + apron, runoff.distance))
+      h = mix(Math.min(h, shelf), h, blend)
     }
     for (const { pool } of westPools) {
       const r = Math.hypot(x - pool.x, z - pool.z)
-      h = mix(Math.min(h, pool.y - 1.25), h, smooth(2.6, 5.2, r))
+      const basin = pool.y - mix(1.25, .28, smooth(.9, 1.95, r))
+      h = mix(Math.min(h, basin), h, smooth(3.4, 4.24, r))
     }
-    h = mix(65.8, h, smooth(.72, 1.12, Math.hypot((x + 110) / 6, (z + 97) / 5)))
-    h = mix(-.6, h, smooth(2.8, 5.6, Math.hypot(x + 186, z + 99)))
+    const koi = Math.hypot((x - koiX) / koiWidth, (z - koiZ) / koiDepth)
+    const bed = koiY - mix(1.3, .31, smooth(.12, .38, koi))
+    h = mix(bed, h, smooth(.84, 1.1, koi))
   }
   const source = bamboo ? springSource : mapleSpring
   const bowl = springBowl(h, x, z, source)
@@ -415,9 +469,12 @@ function harbor(x: number, z: number, h: number) {
   const yard = Math.max(Math.abs(x - 3) - 27, Math.abs(z - 48) - 11)
   h = mix(DECK, h, smooth(0, 12, yard))
   // A clear, east-facing glide fan, well inland even at the far edge.
-  const meadow = Math.max(Math.abs(x - 68) - 38, Math.abs(z - flagZ) - 9)
+  const across = Math.abs(z - flagZ)
+  const fringe = smooth(46, 54, x) * smooth(6, 10, across)
+  const rolls = Math.sin(.23 * x + .34 * z) + .45 * Math.sin(.48 * x - .16 * z)
+  const meadow = Math.max(Math.abs(x - 68) - 38, across - 9 + fringe * rolls)
   const slope = mix(7.5, 3.8, smooth(35, 46, x))
-  h = mix(slope, h, smooth(0, 8, meadow))
+  h = mix(slope + .19 * fringe * rolls, h, smooth(0, 8, meadow))
   const f = teaField
   const row = clamp(Math.round((z - f.north) / f.spacing), 0, f.rows - 1)
   const margin = Math.max(Math.abs(x - f.center) - f.halfWidth, Math.abs(z - f.north - row * f.spacing) - .82)
@@ -425,13 +482,30 @@ function harbor(x: number, z: number, h: number) {
   return h
 }
 
+// A single sand gradient through sea level on both sides of each mesh edge.
+// The two outlets have a gentler submerged sill under the last few centimetres
+// of flowing water. A zero-height clamp here would create a false tidal flat.
+function beachGrade(id: Island, x: number, z: number) {
+  if (id === 'main' && x < -177) return mix(.065, .38, smooth(1.4, 19, Math.abs(z + 99)))
+  if (id === 'autumn' && z < 104) return mix(.11, .38, smooth(1.25, 3.05, Math.abs(x - 261.25)))
+  return .38
+}
+function seaFloor(depth: number, grade: number) {
+  const shelf = depth * mix(grade, .4, smooth(1.5, 4.5, -depth))
+  // Leave the next grid vertex on the shelf too, so interpolation at 4.5 m
+  // cannot pull the sand down towards the deep-water drop.
+  return mix(shelf, -14, smooth(5.5, 11, -depth))
+}
 function sample(id: Island, x: number, z: number) {
-  const depth = shore(id, x, z)
-  if (depth < 0) return Math.max(-14, depth * 1.5)
+  const depth = radialDepth(id, x, z)
+  const grade = beachGrade(id, x, z)
+  if (depth < 0) return seaFloor(depth, grade)
+  const sand = depth * grade
   if (id === 'reef') {
     const lip = 5 + 1.4 * Math.sin(x * .61 + z * .34) + .85 * Math.cos(z * .81)
-    return islands.reef.peak * smooth(0, lip, depth)
+    return mix(sand, islands.reef.peak, smooth(.5, lip, depth))
   }
+  if (depth <= 1.5) return sand
   let h = relief(id, x, z, depth)
   if (id === 'main' && z > -40) h = harbor(x, z, h)
   const lane = road(x, z)
@@ -454,7 +528,7 @@ function sample(id: Island, x: number, z: number) {
     h = mix(onsenSource.y, h, smooth(.9, 1.8, r))
   }
   h = cutStream(id, x, z, h)
-  return clamp(h, 0, islands[id].peak) * smooth(0, 3.5, depth)
+  return mix(sand, clamp(h, .08, islands[id].peak), smooth(1.5, 3.5, depth))
 }
 
 // Match buildLand's Float32 vertices and NW–SE diagonal, including at negative
@@ -486,7 +560,7 @@ export function terrainHeight(x: number, z: number) {
   for (const id of islandIds) {
     const site = islands[id]
     if (Math.abs(x - site.x) <= site.radius * 1.08 + 10 && Math.abs(z - site.z) <= site.radius * 1.08 + 10) {
-      return Math.max(-14, shore(id, x, z) * 1.5)
+      return seaFloor(radialDepth(id, x, z), beachGrade(id, x, z))
     }
   }
   return -14

@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 import { clone } from 'three/addons/utils/SkeletonUtils.js'
 import { joint, model } from '../render/models'
+import { gouache } from '../render/pixelRenderer'
 import { seaBreeze } from '../world/breeze'
 import { wrist as rallyGrip } from '../game/activities'
 import { CLIMB_STRIDE, type PlayerPhysics } from './playerPhysics'
@@ -298,10 +299,41 @@ function accessories(hat: THREE.Object3D) {
 
 // A flexible bamboo rod in socket coordinates. The tip can also anchor a line.
 function fishingRod(socket: THREE.Bone) {
-  const geometry = new THREE.CylinderGeometry(.005, .017, 1.44, 6, 14).translate(0, .6, 0)
-  const vertices = geometry.getAttribute('position')
-  const original = vertices.clone()
-  const rod = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ color: 0xb66733 }))
+  // A single flexible surface keeps the raised nodes and bindings on the shaft.
+  const profile: THREE.Vector2[] = [], pigments: THREE.Color[] = []
+  function ring(y: number, color: number, thickness = 1) {
+    profile.push(new THREE.Vector2((.02 - (y + .12) * .0095) * thickness, y))
+    pigments.push(new THREE.Color(color))
+  }
+  ring(-.12, 0x71402d, 0)
+  ring(-.12, 0x71402d, 1.1)
+  ring(.105, 0x995331, 1.1)
+  ring(.13, 0xf1c577, 1.12)
+  for (const y of [.14, .42, .67, .89, 1.08, 1.24]) {
+    ring(y, 0x536835, 1.12)
+    ring(y + .012, 0x96a951, 1.24)
+    ring(y + .02, 0xe2d983, 1.06)
+    ring(y + .036, 0x84a448)
+    ring(y + .064, 0xb6c564)
+  }
+  ring(1.31, 0xb9432a)
+  ring(1.32, 0xe36434)
+  ring(1.32, 0xe36434, 0)
+  const geometry = new THREE.LatheGeometry(profile, 10)
+  const vertices = geometry.getAttribute('position'), uv = geometry.getAttribute('uv')
+  const colors = new THREE.Float32BufferAttribute(new Float32Array(vertices.count * 3), 3)
+  for (let i = 0; i < vertices.count; i++) {
+    const c = pigments[i % profile.length]
+    colors.setXYZ(i, c.r, c.g, c.b)
+    uv.setXY(i, .12 + uv.getX(i), (vertices.getY(i) + .12) * 3)
+  }
+  geometry.setAttribute('color', colors)
+  const original = vertices.clone(), normals = geometry.getAttribute('normal'), restNormals = normals.clone()
+  for (const attribute of [vertices, normals]) {
+    if (attribute instanceof THREE.BufferAttribute) attribute.setUsage(THREE.DynamicDrawUsage)
+  }
+  geometry.boundingSphere = new THREE.Sphere(new V(0, .6, .16), .86)
+  const rod = new THREE.Mesh(geometry, gouache(0xffffff, 'painted'))
   rod.name = 'FishingRod'
   const tip = new THREE.Object3D()
   tip.name = 'RodTip'
@@ -318,8 +350,11 @@ function fishingRod(socket: THREE.Bone) {
       const y = original.getY(i), u = max(0, y / 1.32)
       vertices.setY(i, y - .22 * bend * bend * u ** 4)
       vertices.setZ(i, original.getZ(i) + .53 * bend * u ** 3)
+      // Inverse transpose of the bend, including the shortening at the tip.
+      const dy = 1 - .88 / 1.32 * bend * bend * u ** 3, dz = 1.59 / 1.32 * bend * u ** 2
+      normals.setY(i, (restNormals.getY(i) - dz * restNormals.getZ(i)) / Math.max(.05, dy))
     }
-    vertices.needsUpdate = true
+    vertices.needsUpdate = normals.needsUpdate = true
     tip.position.set(0, 1.32 - .22 * bend * bend, .53 * bend)
   }
 }
@@ -376,6 +411,7 @@ export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOpt
     const thigh = b['Thigh' + side], ankle = b['Ankle' + side], foot = b['Foot' + side]
     return {
       side, s, shoulder, upper, wrist, thigh, ankle, foot,
+      armLength: b['Forearm' + side].position.length() + wrist.position.length(),
       armIK: chain(upper, b['Forearm' + side], wrist),
       legIK: chain(thigh, b['Shin' + side], ankle),
       mid: b['PatagiumMid' + side], edge: b['PatagiumEdge' + side],
@@ -532,7 +568,8 @@ export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOpt
     const beaching = walk && swim > 0
     const ride = damp('boat', boat ? 1 : 0)
     const sail = damp('sail', boat && p.boat?.sailing ? 1 : 0)
-    const row = boat && p.boat?.rowing ? max(0, ride - sail) : 0
+    const rowing = boat && p.boat?.rowing
+    const row = rowing ? max(0, ride - sail) : 0
     paddle += dt * (3.48 + .19 * abs(p.boat?.speed ?? 0))
     const stroke = pose.paddlePhase ?? paddle
     const canHoldFlute = !glide && !boat && !inWater && !climbing && !pose.rally && !pose.fishing
@@ -839,12 +876,26 @@ export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOpt
       const reach = .712 - .262 * dive - .096 * inside + .007 * outside
       target.lerp(aux.set(s * reach, .054 - .514 * dive + .107 * flare, -.035 - .112 * flare + .073 * inside), wing)
       end.slerp(angles(.038, .02 * s, s * (.056 - .72 * dive + .175 * flare)), wing)
-      if ((pose.rally && side === 'R') || (row && pose.grips)) {
+      if ((pose.rally && side === 'R') || (rowing && pose.grips)) {
         // Work in shoulder space and account for the offset from wrist to palm.
         aux.copy(pose.rally ? rallyGrip(p) : pose.grips![side])
         shoulder.worldToLocal(aux).sub(upper.position)
-        aux.sub(pivot.copy(b['HandTool' + side].position).applyQuaternion(end))
-        target.lerp(aux, pose.rally ? 1 : row)
+        const socket = b['HandTool' + side]
+        pivot.copy(socket.position).multiply(wrist.scale).applyQuaternion(end)
+        if (!pose.rally) {
+          // Near full extension, roll the palm towards the grip before solving
+          // the elbow. A fixed wrist angle can put it beyond both rigid links.
+          const distance = sample.copy(aux).sub(pivot).length()
+          const swivel = smooth(distance, limb.armLength - .065, limb.armLength)
+          if (swivel > 0) {
+            relative.setFromUnitVectors(pivot.normalize(), sample.copy(aux).normalize()).multiply(end)
+            end.slerp(relative, swivel)
+            pivot.copy(socket.position).multiply(wrist.scale).applyQuaternion(end)
+          }
+        }
+        // The oar clip already blends stow and reverse. A second spring on
+        // the contact point would let the fingers lag the handle on entry.
+        target.copy(aux).sub(pivot)
       }
       pole.set(s * (.289 - .33 * wing), -.408 + .26 * wing, -1)
       pole.lerp(aux.set(s * .84, -.88, -.28).applyQuaternion(shoulderFrame), trot)
@@ -941,6 +992,7 @@ export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOpt
     for (const node of [...root.children, ...toolSocket.children]) {
       if (node instanceof THREE.Mesh && node.name.match(/^(Wingtip|PawShadow|BodyShadow|FishingRod|SwimFoamRing)/)) {
         node.geometry.dispose()
+        if (node.name === 'FishingRod') continue // The painted atlas material is shared.
         for (const m of Array.isArray(node.material) ? node.material : [node.material]) m.dispose()
       }
     }

@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { Group, Mesh, Scene, Vector3 } from 'three'
 import { buildProps } from '../src/world/propBuilders'
+import { skyline } from '../src/world/landscape'
+import { PlayerPhysics, STEP, idle } from '../src/player/playerPhysics'
+import { computeRiverSections, sampleEcology } from '../src/world/ecologyField'
 import {
-  bambooCreek, cliffLedges, estuaryTiers, hikerCamps, mapleCreek, mapleSpring, onsenSource,
+  bambooCreek, channel, cliffLedges, estuaryTiers, hikerCamps, mapleCreek, mapleSpring, millFeeder, onsenSource,
   springSource, stairsSegments, toriiAvenue, waysideSpouts, westEstuary,
   CLOUD_LINE, DECK, FOG_LINE, LIMIT, aqueductPath, benches, blockers, breakwater, bridges, buildings, distance, docks, easels,
   flightHill, ground, inWarmth, islandAt, islandIds, islands, lanterns, lookout, navigable, obstructed,
@@ -15,6 +18,327 @@ import {
 function length(points: Point[]) {
   return points.slice(1).reduce((sum, p, i) => sum + distance(p, points[i]), 0)
 }
+
+describe('真实岸线与浅滩', () => {
+  it('沿四岛实测海拔零点，海床、海岸和生态有符号距离一致', () => {
+    for (const id of islandIds) {
+      const site = islands[id]
+      let shoreError = 0, coastError = 0
+      for (let i = 0; i < 3600; i++) {
+        const angle = i * Math.PI / 1800, dx = Math.cos(angle), dz = Math.sin(angle)
+        let lo = site.radius * .65, hi = site.radius * 1.1
+        for (let j = 0; j < 22; j++) {
+          const r = (lo + hi) / 2
+          if (terrainHeight(site.x + dx * r, site.z + dz * r) > 0) lo = r
+          else hi = r
+        }
+        const x = site.x + dx * lo, z = site.z + dz * lo
+        shoreError = Math.max(shoreError, Math.abs(shore(id, x, z)))
+        coastError = Math.max(coastError, Math.abs(sampleEcology(x, z).coastDistance))
+      }
+      expect(shoreError, id).toBeLessThan(.001)
+      expect(coastError, id).toBeLessThan(.05)
+    }
+    // The harbour faces south. The nearest point on its arc is on this axis.
+    for (const d of [-12, -6, -2, -.5, 0, .5, 2, 6, 12]) {
+      expect(Math.abs(sampleEcology(0, 60 - d).coastDistance - d)).toBeLessThan(.05)
+    }
+    expect(terrainHeight(0, 60.5)).toBeCloseTo(-terrainHeight(0, 59.5), 4)
+    expect(terrainHeight(0, 64.5)).toBeCloseTo(-1.8, 1)
+  })
+
+  it('五种水带内沿按索引逐边九点检查，含瀑唇、潭口、高槽和出海口', () => {
+    const { falls } = buildProps(new Group(), new Scene())
+    let total = 0, raised = 0, vertices = 0, maximum = -Infinity
+    let shelfVertices = 0, deep = 0
+    const a = new Vector3(), b = new Vector3(), p = new Vector3()
+    for (const name of ['BambooCreek', 'Runout', 'Aqueduct', 'WestEstuary', 'MapleCreek']) {
+      let edges = 0, nominal = 0, submerged = 0
+      for (const mesh of falls.getObjectsByProperty('name', name)) {
+        if (!(mesh instanceof Mesh)) continue
+        expect(mesh.userData.noReflect).toBe(true)
+        const { position, flow, uv } = mesh.geometry.attributes
+        const index = mesh.geometry.index!
+        // UV measures nominal current width. Only flow.z follows the real
+        // edge through a broad shelf, including its separate outer skirt.
+        const rim = (i: number) => Math.abs(Math.abs(flow.getZ(i)) - .94) < .0001
+        for (let i = 0; i < position.count; i++) {
+          // Keep the separate nominal-width check inside the shelf. Here a
+          // pool or the sea can cover a deep bed before the actual rim.
+          if (Math.abs(Math.abs(uv.getX(i)) - .94) <= .0001) {
+            nominal++
+            p.fromBufferAttribute(position, i)
+            if (p.y - terrainHeight(p.x, p.z) > .5) {
+              submerged++
+              expect(waterSurfaceAt(p.x, p.z) ?? -Infinity, name).toBeGreaterThanOrEqual(p.y - .5)
+            }
+          }
+          if (!rim(i)) continue
+          vertices++
+          p.fromBufferAttribute(position, i)
+          maximum = Math.max(maximum, p.y - terrainHeight(p.x, p.z))
+        }
+        const visited = new Set<number>()
+        for (let i = 0; i < index.count; i++) {
+          const u = index.getX(i), v = index.getX(i % 3 === 2 ? i - 2 : i + 1)
+          if (!rim(u) || !rim(v) || flow.getZ(u) * flow.getZ(v) <= 0) continue
+          const key = Math.min(u, v) * position.count + Math.max(u, v)
+          if (visited.has(key)) continue
+          visited.add(key)
+          a.fromBufferAttribute(position, u)
+          b.fromBufferAttribute(position, v)
+          let peak = -Infinity
+          for (let j = 0; j <= 8; j++) {
+            p.lerpVectors(a, b, j / 8)
+            peak = Math.max(peak, p.y - terrainHeight(p.x, p.z))
+          }
+          maximum = Math.max(maximum, peak)
+          if (peak > .5) raised++
+          edges++
+        }
+        const breaks = name === 'WestEstuary' ? estuaryTiers.length : 0
+        expect(visited.size, name).toBe(2 * (position.count / 19 - 1 - breaks))
+      }
+      expect(edges, name).toBeGreaterThan(0)
+      expect(submerged / nominal, name).toBeLessThan(.2)
+      shelfVertices += nominal
+      deep += submerged
+      total += edges
+    }
+    expect(shelfVertices).toBeGreaterThanOrEqual(450)
+    expect(deep / shelfVertices).toBeLessThan(.1)
+    expect(total).toBeGreaterThanOrEqual(450)
+    console.info('实模水带内沿', { vertices, edges: total, samples: total * 9, raised, maximum })
+    expect(raised).toBe(0)
+    expect(maximum).toBeLessThan(.45)
+  })
+
+  it('五级水帘的上下接缝各 17 对顶点完全重合', () => {
+    const { falls } = buildProps(new Group(), new Scene())
+    const banks = ['BambooCreek', 'Runout', 'WestEstuary'].flatMap(name => falls.getObjectsByProperty('name', name)) as Mesh[]
+    const v = new Vector3(), w = new Vector3()
+    let pairs = 0, maximum = 0
+    for (const [i, tier] of [...waterfallTiers, ...estuaryTiers].entries()) {
+      const curtain = falls.getObjectByName('WaterfallTier' + (i + 1)) as Mesh
+      const p = curtain.geometry.attributes.position
+      expect(curtain.userData.noReflect).toBe(true)
+      for (const [joint, start] of [[tier.lip, 0], [tier.foot, p.count - 17]] as const) {
+        for (const bank of banks) {
+          const q = bank.geometry.attributes.position
+          for (let row = 0; row < q.count / 19; row++) {
+            if (distance(v.fromBufferAttribute(q, row * 17 + 8), joint) > .0001) continue
+            for (let j = 0; j < 17; j++) {
+              v.fromBufferAttribute(q, row * 17 + j)
+              w.fromBufferAttribute(p, start + j)
+              maximum = Math.max(maximum, v.distanceTo(w))
+              pairs++
+            }
+          }
+        }
+      }
+    }
+    expect(pairs).toBe(170)
+    expect(maximum).toBe(0)
+  })
+
+  it('沿两岸每 25 厘米检查中心净空、断面宽限和河岸交点', () => {
+    let banks = 0, hits = 0, worst = 0, clearance = Infinity
+    const headwaters = bambooCreek.slice(0, bambooCreek.indexOf(aqueductPath[0]) + 1)
+    const routes = [[headwaters, 2.16], [westEstuary, 2.16], [aqueductPath, 2.12], [mapleCreek, 2.14]] as const
+    for (const [path, nominal] of routes) for (let i = 1; i < path.length; i++) {
+      const a = path[i - 1], b = path[i], n = Math.ceil(distance(a, b) * 4)
+      const rows = Array.from({ length: n + 1 }, (_, j) => ({
+        x: a.x + (b.x - a.x) * j / n, z: a.z + (b.z - a.z) * j / n, y: a.y + (b.y - a.y) * j / n,
+      }))
+      const lined = path === aqueductPath && b.x < -94 && b.z < -111
+      const runout = waterfallTiers.some(tier => tier.foot === a && tier.pool === b)
+      const width = lined ? .6 : runout ? 2.1 : nominal
+      for (const s of computeRiverSections(rows, width)) {
+        const p = s.center, bed = terrainHeight(p.x, p.z)
+        clearance = Math.min(clearance, p.y - bed)
+        // The curtain, mill flume, pools and ocean have no two natural banks.
+        const natural = !lined && bed > 0 && a.y - b.y < distance(a, b) * 2 &&
+          inlandPools.every(pool => ((p.x - pool.x) / pool.rx) ** 2 + ((p.z - pool.z) / pool.rz) ** 2 > 1)
+        for (const [point, span, hit] of [[s.left, s.leftWidth, s.leftHit], [s.right, s.rightWidth, s.rightHit]] as const) {
+          if (span < width * .72 || span > width * 1.45 || Math.abs(distance(point, p) - span) > 1e-6)
+            throw Error('断面宽度越界 ' + JSON.stringify(s))
+          if (hit) worst = Math.max(worst, Math.abs(terrainHeight(point.x, point.z) - p.y))
+          if (natural) {
+            banks++
+            if (hit) hits++
+          }
+        }
+      }
+    }
+    console.info('河道断面', { banks, hits, worst, clearance })
+    expect(clearance).toBeGreaterThanOrEqual(.18)
+    expect(banks).toBeGreaterThan(1500)
+    expect(hits / banks, `${hits}/${banks}`).toBeGreaterThan(.9)
+    expect(worst).toBeLessThan(.001)
+  })
+
+  it('西溪、枫溪直段的深槽和浅滩在名义水带边缘平缓出水', () => {
+    for (const [x, z, level, dx, dz] of [[-165, -99, 29 - 7 * 4 / 6, 0, 1], [265, 159, 32.75, 1, 0]]) {
+      for (const sign of [-1, 1]) {
+        const profile = (d: number) => terrainHeight(x + sign * dx * d, z + sign * dz * d) - level
+        expect(profile(0)).toBeCloseTo(-.95, 2)
+        expect(profile(1)).toBeCloseTo(-.95, 2)
+        expect(profile(1.6)).toBeGreaterThan(profile(1))
+        expect(profile(2.16)).toBeGreaterThanOrEqual(.06)
+        expect(profile(2.16)).toBeLessThanOrEqual(.22)
+      }
+    }
+  })
+
+  it('试飞跑道平整，花田南北两侧均有缓坡起伏', () => {
+    const { x, z, halfDepth } = sunflowerMeadow
+    for (const side of [-1, 1]) {
+      const edge: number[] = []
+      for (let dx = -20; dx <= 20; dx++) {
+        expect(terrainHeight(x + dx, z + side * 4)).toBeCloseTo(3.8, 3)
+        edge.push(terrainHeight(x + dx, z + side * halfDepth))
+      }
+      const relief = Math.max(...edge) - Math.min(...edge)
+      expect(relief).toBeGreaterThan(.1)
+      expect(relief).toBeLessThan(.55)
+    }
+  })
+})
+
+describe('六类微生态与地表调色', () => {
+  it('邮局与港口广场的低平沙壤不触发冷色草影', () => {
+    let checked = 0
+    for (let x = -20; x <= 25; x++) for (let z = 29; z <= 50; z++) {
+      const s = sampleEcology(x, z)
+      if (s.elevation < 1 || s.elevation >= 2.5 || s.coastDistance < 13 || s.coastDistance > 30 || s.slope > .06) continue
+      const [r, g, b] = s.groundPigment
+      expect(g - r).toBeLessThanOrEqual(.03)
+      expect(g).toBeGreaterThan(b)
+      checked++
+    }
+    expect(checked).toBeGreaterThan(100)
+  })
+
+  it('锦鲤池湿岸与高槽交汇时保留上方水位', () => {
+    for (const [x, z] of [[-107.12, -103.65], [-112.38, -103.05]]) {
+      const water = sampleEcology(x, z).waterLevel
+      expect(water).toBeCloseTo(channel(x, z, aqueductPath).level, 6)
+      expect(water).toBeGreaterThan(67.32)
+    }
+    const [a, b] = millFeeder.slice(1)
+    expect(sampleEcology((a.x + b.x) / 2, (a.z + b.z) / 2).waterLevel).toBeCloseTo((a.y + b.y) / 2, 6)
+    const levels = Array.from({ length: 41 }, (_, i) => sampleEcology(-107 + i * .025, -103.65).waterLevel)
+    expect(levels[0]).toBeCloseTo(67.348, 3)
+    expect(levels.at(-1)).toBeCloseTo(67.1, 6)
+    for (let i = 1; i < levels.length; i++) expect(Math.abs(levels[i] - levels[i - 1])).toBeLessThan(.025)
+  })
+
+  it('入道云封闭平滑，保留海面倒影并控制在八批内', () => {
+    const sky = new Group()
+    skyline(sky)
+    expect(sky.children.length).toBeGreaterThan(0)
+    expect(sky.children.length).toBeLessThanOrEqual(8)
+    let invalid = 0, open = 0, southeast = 0
+    for (const cloud of sky.children as Mesh[]) {
+      expect(cloud.userData.noReflect).not.toBe(true)
+      const { position, normal } = cloud.geometry.attributes, index = cloud.geometry.index!
+      const edges = new Map<number, number>()
+      for (let i = 0; i < position.count; i++) {
+        const yaw = Math.atan2(position.getX(i), buildings.post.z - position.getZ(i))
+        if (yaw >= 2.15 && yaw <= 2.4 && position.getY(i) > 140) southeast++
+        if (!Number.isFinite(normal.getY(i))) invalid++
+      }
+      for (let i = 0; i < index.count; i++) {
+        const a = index.getX(i), b = index.getX(i % 3 === 2 ? i - 2 : i + 1)
+        if (a < 0 || a >= position.count || a === b) invalid++
+        const key = Math.min(a, b) * position.count + Math.max(a, b)
+        edges.set(key, (edges.get(key) ?? 0) + 1)
+      }
+      for (const n of edges.values()) if (n !== 2) open++
+    }
+    expect(invalid).toBe(0)
+    expect(open).toBe(0)
+    expect(southeast).toBeGreaterThan(0)
+  })
+
+  it('潮滩、试飞坡、花崖、溪岸、雾岭及春秋两岛共享确定的法线、色彩和生态权重', () => {
+    const sites = [
+      [spawn, 'coastal_dune'], [sunflowerMeadow, 'sunlit_foothill'], [cliffLedges[1], 'sunlit_foothill'],
+      [{ x: -112.7, z: -106 }, 'riparian_moss'], [{ x: 51, z: -149 }, 'alpine_ridge'],
+      [summits.spring, 'spring_sakura'], [summits.autumn, 'autumn_maple'],
+    ] as const
+    const samples = sites.map(([{ x, z }, expected]) => {
+      const s = sampleEcology(x, z)
+      expect(s.biome).toBe(expected)
+      expect(s.weights[expected]).toBeGreaterThan(.5)
+      expect(s.elevation).toBe(terrainHeight(x, z))
+      expect(s.island).toBe(islandAt(x, z))
+      expect(s.coastDistance).toBeGreaterThan(0)
+      expect(s.slope).toBeCloseTo(1 - terrainNormalY(x, z), 10)
+      expect(Math.hypot(s.normal.x, s.normal.y, s.normal.z)).toBeCloseTo(1, 10)
+      expect(Object.values(s.weights).reduce((a, b) => a + b)).toBeCloseTo(1, 10)
+      for (const value of [s.sunlight, s.moisture, s.windExposure, s.hydrangeaSlope,
+        ...s.groundPigment, ...Object.values(s.weights)]) {
+        expect(value).toBeGreaterThanOrEqual(0)
+        expect(value).toBeLessThanOrEqual(1)
+      }
+      expect(sampleEcology(x, z)).toEqual(s)
+      return s
+    })
+    const [beach, field, cliff, bank, ridge, spring, autumn] = samples
+    expect(new Set(samples.map(s => s.groundPigment.join())).size).toBe(sites.length)
+    expect(new Set(samples.map(s => s.foliageTint.join())).size).toBe(sites.length)
+    expect(beach.groundPigment[0]).toBeGreaterThan(beach.groundPigment[1])
+    expect(field.groundPigment[1]).toBeGreaterThan(field.groundPigment[0])
+    expect(bank.groundPigment[2]).toBeGreaterThan(bank.groundPigment[0])
+    expect(bank.moisture).toBeGreaterThan(field.moisture)
+    expect(cliff.hydrangeaSlope).toBeGreaterThan(.5)
+    expect(sampleEcology(easels[1].x, easels[1].z).hydrangeaSlope).toBeGreaterThan(.5)
+    expect(field.hydrangeaSlope).toBe(0)
+    expect(ridge.elevation).toBeGreaterThan(150)
+    expect(ridge.windExposure).toBeGreaterThan(.75)
+    expect(sampleEcology(islands.reef.x, islands.reef.z).windExposure).toBeGreaterThan(.75)
+    expect(spring.groundPigment[1]).toBeGreaterThan(autumn.groundPigment[1])
+    expect(autumn.groundPigment[0]).toBeGreaterThan(autumn.groundPigment[1])
+    expect(sampleEcology(0, 59.7).groundPigment[0]).toBeLessThan(beach.groundPigment[0])
+  })
+
+  it('紫阳花崖权重覆盖主路、站点与建筑预留区之外可接地的花坡', () => {
+    let available = 0
+    for (let x = 52; x <= 165; x += 2) for (let z = -165; z <= -45; z += 2) {
+      const site = sampleEcology(x, z)
+      if (site.hydrangeaSlope <= .5) continue
+      expect(site.island).toBe('main')
+      expect(site.elevation).toBeGreaterThan(36)
+      expect(site.elevation).toBeLessThan(68)
+      if (!reserved({ x, z }, 'main') && validateGrounding(x, z, .55, .35).ok) available++
+    }
+    expect(available).toBeGreaterThan(20)
+  })
+
+  it('溪流取投影水位，八处椭圆潭取潭面，汐见邮便舍前和海上无溪岸染色', () => {
+    for (const pool of inlandPools) {
+      const p = sampleEcology(pool.x + pool.rx * .7, pool.z)
+      expect(p.creekDistance).toBe(0)
+      expect(p.waterLevel).toBe(pool.y)
+      expect(sampleEcology(pool.x, pool.z).biome).toBe('riparian_moss')
+    }
+    for (const [a, b] of [[bambooCreek[0], bambooCreek[1]], [westEstuary[2], westEstuary[3]],
+      [aqueductPath[8], aqueductPath[9]], [mapleCreek[35], mapleCreek[36]]]) {
+      const s = sampleEcology((a.x + b.x) / 2, (a.z + b.z) / 2)
+      expect(s.creekDistance).toBeCloseTo(0, 6)
+      expect(s.waterLevel).toBeCloseTo((a.y + b.y) / 2, 6)
+    }
+    for (const p of [buildings.post, spawn, { x: 8, z: 58 }, { x: 0, z: 155 }, summits.spring]) {
+      const s = sampleEcology(p.x, p.z)
+      expect(s.creekDistance).toBe(Infinity)
+      expect(s.waterLevel).toBe(0)
+      expect(s.weights.riparian_moss).toBe(0)
+    }
+    expect(sampleEcology(0, 155).island).toBeUndefined()
+  })
+})
+
 describe('四季群岛 · 海岸与道路', () => {
   it('按海岸逐格积分，四岛陆地投影落在设计区间', () => {
     expect([LIMIT, FOG_LINE, CLOUD_LINE]).toEqual([550, 112, 148])
@@ -173,6 +497,24 @@ describe('汐见港开局与跨海旅行', () => {
 })
 
 describe('溪谷和接地', () => {
+  it.each(cliffLedges)('$label 可沿原朝向攀至上层并站稳', ledge => {
+    const player = new PlayerPhysics(ledge)
+    player.capacity = player.fluff = ledge.y < 40 || ledge.climbHeight <= 8 ? 2 : 4
+    const uphill = { ...idle(), forward: 1, yaw: ledge.yaw }
+    const summit = ledge.y + ledge.climbHeight
+    let gripped = false, rested = false
+    for (let i = 0; i < 1500; i++) {
+      player.step(STEP, uphill)
+      gripped ||= player.mode === 'climb'
+      if (player.settled && player.y >= summit - .35) break
+      if (!rested && player.settled && player.y > ledge.y + 6 && player.y < summit - 2) {
+        for (let j = 0; j < .82 / STEP; j++) player.step(STEP, idle())
+        rested = true
+      }
+    }
+    expect(gripped && player.settled).toBe(true)
+    expect(player.y).toBeGreaterThanOrEqual(summit - .35)
+  })
   it('八处潭面、海水、太鼓桥及陆地使用同一个高程查询', () => {
     expect(inlandPools).toHaveLength(8)
     for (const p of inlandPools) {
@@ -343,6 +685,7 @@ describe('溪谷和接地', () => {
       }
     }
     check(Object.values(buildings), 2, .35)
+    check(Object.values(residentSites), .45, .22)
     // A circular check alone can miss the two front corners beside the flume.
     for (const site of blockers) {
       for (const side of [-1, 1]) for (const along of [-1, 0, 1]) {

@@ -1,14 +1,20 @@
 """Build and check flora.glb in Blender 4.5. Game metres, Y up, Z towards us.
 
 Run with --background --factory-startup --python scripts/kit_flora.py.
-Point BLENDER_USER_CONFIG, TEMP and TMP to .blender-tmp/v21_assets/flora before launch.
+Append -- --render to proof the exported meshes in .blender-tmp/v22_flora.
+Use -- --sync-hash for a standalone flora rebuild with manifest update.
 """
 from functools import lru_cache
 import runpy
-from math import cos, sin, pi, tau, atan2, sqrt
+import sys
+import tempfile
+from math import cos, sin, pi, tau, atan2, sqrt, exp, cosh, sinh
 from pathlib import Path
 
+import hashlib
+import json
 import os
+import shutil
 import bpy
 from mathutils import Vector
 
@@ -17,7 +23,16 @@ OUT = Path(__file__).resolve().parents[1] / "public" / "models" / "flora.glb"
 HEIGHTS = dict(SummerCamphorA=6.2, SummerCamphorB=6.2, WeepingSakura=6.0,
                AutumnMaple=5.8, GoldenGinkgo=6.5, SugiCedar=9.5, BambooClump=8.5,
                LushShrub=1.1, TeaHedge=1.2, Sunflower=1.35, HydrangeaBush=1.05,
-               MossRock=1.16, CoastalPine=4.9, LayeredCliffRock=2.34, MeadowGrass=.54)
+               MossRock=1.16, CoastalPine=4.9, LayeredCliffRock=2.34, MeadowGrass=.54,
+               GrassTuftSoft=.38, CloverPatch=.22, DuneGrass=.62, WatersideReeds=.88,
+               SusukiPlume=.96, FallenLeaves=.035)
+DEPTH = dict.fromkeys(HEIGHTS,.75)
+DEPTH.update(BambooClump=.55, TeaHedge=.38, Sunflower=.38, LushShrub=.38,
+             HydrangeaBush=.38, MossRock=.55, LayeredCliffRock=.55, MeadowGrass=.09,
+             GrassTuftSoft=.09, CloverPatch=.08, DuneGrass=.14, WatersideReeds=.18,
+             SusukiPlume=.16, FallenLeaves=.04)
+GROUNDCOVER = dict(GrassTuftSoft=(72,105), CloverPatch=(115,165), DuneGrass=(90,135),
+                   WatersideReeds=(130,185), SusukiPlume=(130,185), FallenLeaves=(75,115))
 V = Vector
 UP = V((0, 1, 0))
 X = V((1, 0, 0))
@@ -67,14 +82,60 @@ class Plant:
         self.pts, self.faces, self.colors = [], [], []
         self.studies = []
         self.dome_normals = {}
+        self.leaf_normals = {}
 
-    def add(self, pts, faces, colors, tile=5):
+    def add(self, pts, faces, colors, tile=5, *, dome=None, leaf=None):
         assert len(pts) == len(colors)
         k = len(self.pts)
+        if dome is not None or leaf is not None:
+            field = self.dome_normals if dome is not None else self.leaf_normals
+            directions = dome if dome is not None else leaf
+            assert len(pts) == len(directions) and tile in (3,5)
+            field.update((k+i, v.normalized()) for i,v in enumerate(directions))
         self.faces.extend(tuple(k+i for i in face) for face in faces)
         self.studies.extend([tile]*len(faces))
         self.pts.extend(pts)
         self.colors.extend(colors)
+
+    def light_canopy(self, mesh, sx, sy, sz):
+        """One direction per painted vertex, even across UV and sharp-edge splits."""
+        field = self.leaf_normals.copy()
+        if self.dome_normals:
+            # Measure the envelope from foliage alone, including windward offsets.
+            bounds = [tuple(op(self.pts[i][axis] for i in self.dome_normals)
+                            for axis in range(3)) for op in (min,max)]
+            lo, hi = map(V,bounds)
+            center, radii = (lo+hi)*.5, (hi-lo)*.5
+            for i,local in self.dome_normals.items():
+                delta = self.pts[i]-center
+                macro = V(tuple(x/(r*r) for x,r in zip(delta,radii))).normalized()
+                x,y,z = (3*x/r for x,r in zip(delta,radii))
+                wave = V((sin(x+1.7*z),cos(y-1.2*x),sin(z-1.4*y)))
+                wash = (local+.52*wave).normalized()
+                field[i] = .28*macro + .58*local + .14*wash
+
+        # Transform by the inverse transpose of the actual fit. On a rolled
+        # rim the analytic normal may graze a triangle. Constrain it against
+        # *all* incident planes together so no new split is introduced there.
+        planes = {i:[] for i in field}
+        for tri in mesh.loop_triangles:
+            for i in tri.vertices:
+                if i in field:
+                    planes[i].append(tri.normal.copy())
+        for i,(x,y,z) in field.items():
+            v = V((x/sx,-z/sz,y/sy)).normalized()
+            for _ in range(12):
+                plane = min(planes[i], key=v.dot)
+                dot = v.dot(plane)
+                if dot >= .025:
+                    break
+                v = (v+plane*(.045-dot)).normalized()
+            field[i] = v
+        for edge in mesh.edges:
+            if edge.vertices[0] in field:
+                edge.use_edge_sharp = False
+        # A zero vector tells Blender to retain its original split normal.
+        mesh.normals_split_custom_set([field.get(loop.vertex_index, (0,0,0)) for loop in mesh.loops])
 
     def finish(self, pigment):
         high = max(p[1] for p in self.pts)
@@ -102,19 +163,12 @@ class Plant:
         for face in mesh.polygons:
             face.use_smooth = True
         mesh.set_sharp_from_angle(angle=.78 if "Rock" in self.name else 1.22)
-        if self.dome_normals:
-            # Only the rounded crowns use the ellipsoid normal field. Keep
-            # bark, folded leaves and petals on their original split normals.
-            normals = [V(n.vector) for n in mesh.corner_normals]
-            for i,loop in enumerate(mesh.loops):
-                if loop.vertex_index in self.dome_normals:
-                    x,y,z = self.dome_normals[loop.vertex_index]
-                    normals[i] = normals[i].lerp(V((x,-z,y/sy)).normalized(),.76).normalized()
-            mesh.normals_split_custom_set(normals)
+        if self.dome_normals or self.leaf_normals:
+            self.light_canopy(mesh,sx,sy,sz)
         attr = mesh.color_attributes.new(name="Color", type='FLOAT_COLOR', domain='POINT')
         for v, col, (_,_,y) in zip(attr.data,self.colors,pts,strict=True):
             # Soft occlusion gradient in the damp collar and the earth below.
-            f = min(1,max(0,(.35-y)/.4)) if self.name != 'MeadowGrass' else 0.
+            f = 0. if self.name in GROUNDCOVER or self.name=='MeadowGrass' else min(1,max(0,(.35-y)/.4))
             ao = f*f*(3-2*f)*(.58+.22*min(1,max(0,-y/.55)))
             v.color = tuple(b*ao+a*(1-ao) for a,b in zip(col,linear('20352f')))
         mesh.color_attributes.active_color_index = 0
@@ -122,43 +176,31 @@ class Plant:
         bpy.context.scene.collection.objects.link(obj)
 
 
-def crown(plant, p, radii, colors, seed, n=11, rows=3, yaw=0, lift=0, tilt=0):
-    """Scalloped canopy quilt. Flat cool underside, broken rim, offset sun-facing dome."""
+def crown(plant, p, radii, colors, seed, n=12, rows=3, yaw=0, lift=0, tilt=0,
+          *, fan=0, bow=0, relief=1):
+    """Rounded overlapping lobes. A flared, arched cross-section makes a cedar bough."""
     rx,ry,rz = radii
-    blossom = plant.name=='WeepingSakura'
-    rounded = blossom or (plant.name in ('CoastalPine','AutumnMaple') and p[1]>HEIGHTS[plant.name]*.68)
-    if rounded:
-        ry *= 1.09 if blossom else 1.34
     along,back = radial(yaw), radial(yaw+pi/2)
-    pts, cols = [],[]
-    levels = {1:[(.06,1,.53)],2:[(-.32,1,.31),(.49,.82,.72)],
-              3:[(-.48,.79,.13),(-.04,1,.42),(.62,.71,.77)]}[rows]
-    if rounded:
-        levels = ([(-.56,.79,.21),(.34,.94,.66)] if rows==2 else
-                  [(-.61,.72,.15),(-.04,1,.42),(.64,.77,.79)])
-    for h,r,light in [(-.91 if rounded else -.68,0,.02),*levels,(1,0,.96)]:
+    pts, cols, normals = [],[],[]
+    levels = {2: [(-.47,.86,.23),(.44,.89,.72)],
+              3: [(-.63,.76,.16),(-.03,1,.45),(.65,.76,.79)],
+              4: [(-.76,.63,.11),(-.31,.96,.32),(.29,.97,.65),(.77,.65,.87)]}
+    for h,r,light in [(-.96,0,.035),*levels[rows],(1,0,.96)]:
         for i in range(n if r else 1):
-            a = tau*i/n+seed+.14*h
-            fold = sin(3*a+seed)+.56*cos(5*a+seed-h)+.34*sin(7*a+2*h)
-            if rounded:
-                fold *= .42
-            radius = r*(1+.12*fold+.044*cos(2*a+seed))
+            a = tau*i/n+seed+.085*h+(.82*pi/n if abs(h)<.4 else 0)
+            fold = .65*sin(3*a+seed)+.35*cos(5*a+seed-h)
+            radius = r*(1+relief*(.073*fold+.033*cos(2*a+seed)))
             u,v = radius*cos(a),radius*sin(a)
-            x,z = u-.18*h+.09*sin(seed)*h, v+.14*h*cos(seed)
-            y = h+.115*r*sin(4*a+2*seed+h)+.07*r*cos(3*a)+lift*x+tilt*z
-            if rounded:
-                x,z = u-.058*h,v+.041*h*cos(seed)
-                y = h+.042*r*sin(4*a+2*seed+h)+lift*x+tilt*z
-                plant.dome_normals[len(plant.pts)+len(pts)] = (
-                    along*((u-h*lift)/rx)+back*((v-h*tilt)/rz)+UP*(h/ry))
-            pts.append(V(p)+along*(x*rx)+back*(z*rz)+UP*(ry*y))
-            cols.append(shade(colors,light+.114*fold*r+.128*sin(seed+x*4+v*3)-.10*u+.063*cos(7*a+seed)))
-    plant.add(pts,rings(n,rows,True),cols)
+            width = 1+fan*u
+            z = v*width
+            y = h+relief*.043*r*sin(3*a+2*seed+h)+lift*u+tilt*z-bow*u*u
+            pts.append(V(p)+along*(rx*u)+back*(rz*z)+UP*(ry*y))
+            # Gradient of the ellipsoid after the fan sweep and downward arc.
+            du = u-fan*v*v/width-h*(lift-2*bow*u)
+            normals.append(along*(du/rx)+back*((v/width-h*tilt)/rz)+UP*(h/ry))
+            cols.append(shade(colors,light+.079*r*fold+.077*sin(seed+3*u+2*v)-.045*u))
+    plant.add(pts,rings(n,rows,True),cols,dome=normals)
     return pts
-
-
-def cloud(plant, center, scale, ramp, seed, detail=(5,3), lean=0):
-    return crown(plant,center,scale,ramp,seed,detail[0]*2,detail[1],lift=lean)
 
 
 def stroke(plant, points, ramp, n=5, rooted=False):
@@ -260,56 +302,47 @@ def limb(plant, route, width, ramp, n=5):
                   for i,p in enumerate(route)],ramp,n)
 
 
-def spray(plant,p,d,ramp,length,count=3,wide=.26):
-    """Loose brush tips which break the outline, each with a folded midrib."""
-    for i in range(count):
-        angle = d+.55*(i-(count-1)/2)
-        v = radial(angle)
-        end = p+(v+UP*(.24+.33*sin(4*i+d)))*length*(1+.21*cos(i*5+d))
-        blade(plant,p,end,length*wide,ramp,(UP+v*.58).normalized(),length*.23)
-
-
 def broadleaf(name, line, forks, bark, palette, shape):
     plant = Plant(name)
     trunk(plant,line,bark)
-    pink,fan,flat = shape=='blossom',shape=='fan',shape in ('palm','wind')
+    pink,wind,fan = shape=='blossom',shape=='wind',shape=='fan'
     for i,(j,elbow,knee,tip,span) in enumerate(forks):
         start = V(line[j][:3])
         elbow,knee,tip = map(V,(elbow,knee,tip))
         angle = atan2(tip.z-start.z,tip.x-start.x)
         ray,side = radial(angle),radial(angle+pi/2)
         s = (-1)**i
-        height = span*{'palm':.46,'wind':.485,'blossom':.565,'fan':.76,'fork':.67,'spreading':.61}[shape]
-        fullness = {'palm':1.16,'wind':1.22,'blossom':1.108,'fork':1.055}.get(shape,1)
+        height = span*{'palm':.53,'wind':.46,'blossom':.62,'fan':.8,'fork':.71,'spreading':.66}[shape]
+        fullness = {'palm':1.16,'wind':1.32,'blossom':1.108,'fork':1.055}.get(shape,1)
         ramp = palette[i%len(palette)]
-        # The ridge of a branch crosses the gap to the next mass of foliage.
         limb(plant,[start,elbow,knee,tip],min(line[j][3]*.92,.204),bark,6)
-        shell = crown(plant,tip,(span*fullness,height,span*.82*fullness),ramp,1.73*i,9 if pink else 12,3,angle,.18*s,.16)
-        for j in range(3 if pink else 4):
-            d = radial(1.63*j+i*.71)
-            pos = max(shell,key=lambda p:(p-tip).dot(d+UP*(.49+.27*cos(j))))
-            if pink:
-                flower(plant,pos,(d+UP*.72).normalized(),.144+.049*sin(i+j),3,
-                       ('ed8393','ffebdf'),'efa46d',j*2.36)
-            else:
-                spray(plant,pos-d*.072,1.63*j+i*.71,ramp,span*(.19+.049*sin(i+j)),1,.44)
+        # Pine cushions stretch along the prevailing wind, across the grain of
+        # the crooked branches. Keep a step of open sky between the shelves.
+        yaw = .16*sin(i) if wind else angle
+        mass = tip + X*(span*.28 if wind else 0)
+        shell = crown(plant,mass,(span*fullness,height,span*(.85 if wind else .84*fullness)),
+                      ramp,1.73*i,14,3 if pink else 4,yaw,.16*s,.12)
         if pink:
+            for j in range(3):
+                d = radial(1.63*j+i*.71)
+                pos = max(shell,key=lambda p:(p-tip).dot(d+UP*(.49+.27*cos(j))))
+                flower(plant,pos,(d+UP*.72).normalized(),.144+.049*sin(i+j),4,
+                       ('ed8393','ffebdf'),'efa46d',j*2.36)
             for k in (-1,1):
                 c = tip+side*.46*k*span+UP*(.37*height)+ray*.18
-                crown(plant,c,(.61*span,.72*height,.53*span),SAKURA,i+k,6,2,angle)
+                crown(plant,c,(.61*span,.72*height,.53*span),SAKURA,i+k,11,3,angle)
         for k in (-1,1):
             a = angle+k*(1.03+.22*sin(3*i))
             offset = side*k*(.79+.17*sin(i*4+k))+ray*(.32+.33*k*s)
             branch = tip+span*offset+UP*height*(.37*k*s-.51)
             origin = elbow.lerp(knee,.27 if k<0 else .84)
             joint = origin.lerp(branch,.58)-UP*(.21+.11*cos(i))
-            limb(plant,[origin,joint,branch],.094 if not pink else .069,bark,4)
+            limb(plant,[origin,joint,branch],.069 if pink else .094,bark,4)
             shade1 = palette[(i+k)%len(palette)]
-            crown(plant,branch,(span*.67*fullness,height*.72,span*.48*fullness),shade1,
-                  2.64*i+k,8 if pink else 9,2,a,.34*k,-.13)
+            crown(plant,branch,(span*.67*fullness,height*.74,span*.51*fullness),shade1,
+                  2.64*i+k,12,3,yaw if wind else a,.19*k,-.13)
             fringe = branch+radial(a)*span*.43
             if pink:
-                # Small irregular curtains of blossom follow the arc of the twig.
                 curl = .63+.31*(1+sin(i*5+k*2))
                 def droop(f):
                     return (fringe+radial(a)*(.48*f*(2-f)) + side*(.082*k*sin(pi*f))
@@ -321,29 +354,31 @@ def broadleaf(name, line, forks, bark, palette, shape):
                     c = droop(f)+side*(.028*sin(4.3*t+i+k)) + UP*(.025*cos(3*t+i))
                     size = (.382-.181*f)*(.85+.2*cos(i+t*4.1))
                     face = (radial(a+sin(i+t)*1.13)+UP*(.36+.69*cos(4*t+i))).normalized()
-                    # Lobed sprays with a second blush tone on the folded centres.
-                    flower(plant,c,face,size,3,SAKURA,'eb8190',i+t*2.3)
+                    flower(plant,c,face,size,4,SAKURA,'eb8190',i+t*2.3)
             else:
-                c = fringe+UP*(.12*s-.09)
-                crown(plant,c,(span*.45*fullness,height*.55,span*.38*fullness),shade1,
-                      3.3*i+k,7,2,a,.22*k)
-                for u in (-1,1):
-                    q = branch+radial(a+u*.83)*(.4*span)
-                    if fan:
-                        # Flared, notched fans in the silhouette of the maidenhair.
-                        d = radial(a+.86*u)
-                        w = d.cross(UP)
-                        pts = [q]+[q+(d*(.38-.04*abs(m))+UP*(.41-.047*m*m-.105*(m==0))
-                                     + w*.124*m)*span for m in range(-2,3)]
-                        plant.add(pts,[(0,m,m+1) for m in range(1,5)],
-                                  [shade(shade1,v) for v in (.34,.75,.98,.82,.97,.7)])
-                    else:
-                        spray(plant,q,a+u*.83,shade1,span*(.54 if flat else .43))
-        # Perched tufts sit on the lit shoulder rather than on the axis.
+                edge = branch+X*(span*.65) if wind else fringe
+                c = edge+UP*(.12*s-.09)
+                crown(plant,c,(span*.48*fullness,height*.57,span*.39*fullness),shade1,
+                      3.3*i+k,10,4,yaw if wind else a,.23*k,fan=.21 if fan else 0)
+                # Join each outer shelf to the shoulder with a smaller lobe.
+                bud = mass+span*(side*.64*k+ray*.51)+UP*(height*(.23+.17*s*k))
+                if wind:
+                    bud = mass+span*V((.91,.04*k,.4*k))
+                crown(plant,bud,(span*.44*fullness,height*.49,span*.38),
+                      ramp,4.35*i+k,9,3,yaw if wind else a,.19*k)
+                if fan:
+                    # A paired, notched ginkgo fan curling out of the yellow mass.
+                    d = radial(a)
+                    q = c+d*(.27*span)+UP*(.11*span)
+                    w = d.cross(UP)
+                    pts = [q]+[q+span*(d*(.27-.025*m*m)+w*.09*m+
+                           UP*(.35-.033*m*m-.09*(m==0))) for m in range(-3,4)]
+                    plant.add(pts,[(0,m+1,m) for m in range(1,7)],
+                              [shade(shade1,v) for v in (.36,.6,.83,.96,.74,.99,.8,.61)],
+                              dome=[UP*.8-d+w*(m*.13) for m in (0,*range(-3,4))])
         if not pink:
-            tuft = tip+side*(.31*span)+UP*height*.57-ray*.19
-            crown(plant,tuft,(span*.54,height*.61,span*.46),ramp,2.34*i,8,2,angle)
-            spray(plant,tip+ray*.78*span,angle,ramp,span*.41,4)
+            tuft = mass+side*(.31*span)+UP*height*.62-ray*.19
+            crown(plant,tuft,(span*.58*fullness,height*.63,span*.48),ramp,2.34*i,11,3,yaw)
     return plant
 
 
@@ -426,28 +461,46 @@ def cedar():
         length = (1.86-1.08*(j/18)**1.62)*(.92+.12*sin(j*4))
         start = V((0,3.1+.305*j+.12*cos(4*j),0))
         d = radial(a)
-        joint = start+length*d*.58-UP*.235
-        end = joint+length*d*.42+UP*(.21+.081*cos(j))
+        joint = start+length*d*.53-UP*.21
+        end = joint+length*d*.39+UP*(.09+.063*cos(j))
         limb(plant,[start,joint,end],.086,REDWOOD,4)
         colors = NEEDLE if j%3 else JADE
-        crown(plant,joint+UP*.21,(length*.74,.48,length*.45),colors,j,9,2,a,-.56)
+        # A lifted ridge over the branch, trailing into two pendant fans.
+        h = .26+.118*length
+        crown(plant,joint+UP*.23,(length*.73,h,length*.47),colors,j,
+              12,3,a,-.35,fan=.26,bow=.26)
         for k in (-1,1):
-            p = joint+d*length*.21+radial(a+k*1.46)*length*.28
-            crown(plant,p,(length*.44,.282,length*.21),colors,j+k,6,1,a+.54*k,-.59)
-            spray(plant,p,a+k*.57,colors,length*.49,2,.19)
-    crown(plant,(.03,8.76,0),(.58,1.08,.53),JADE,.77,10,3)
+            p = joint+d*length*.26+radial(a+k*pi/2)*length*.305+UP*(.053*cos(j+k))
+            crown(plant,p,(length*.49,h*.63,length*.25),colors,j+k,
+                  7,3,a+.46*k,-.47,.11*k,fan=.27,bow=.25)
+    # Three short whorls continue the pendant branch fans up the leader.
+    # The last ridge keeps the original 9.74 m pre-fit tip.
+    for j,(y,span,h) in enumerate(((8.71,.79,.38),(9.07,.60,.33),(9.46,.365,.28))):
+        a = 2.39*j+.48
+        d,w = radial(a),radial(a+pi/2)
+        hub = V((.03,y,0))
+        crown(plant,hub,(span,h,.81*span),JADE,1.27+j,10,3,a,-.19,
+              fan=.19,bow=.46,relief=.78)
+        for sign in (-1,1):
+            p = hub + span*(w*(sign*.57)-d*.42) - UP*(h*.46)
+            crown(plant,p,(span*.69,h*.72,span*.37),NEEDLE if j==0 else JADE,
+                  j+.43*sign,6,2,a+sign*2.15,-.48,.09*sign,fan=.27,bow=.31)
     return plant
 
 
-def blade(plant, p, end, width, ramp, normal=UP, arc=.05):
-    """A tapering leaf with a folded midrib and two swept shoulders."""
-    p, end = V(p), V(end)
+def bamboo_leaf(plant, p, end, width, ramp, normal):
+    """A supple lanceolate leaf, rolled slightly about its long axis."""
     v = end-p
-    w = v.cross(normal).normalized()*width
-    center = p + .45*v + normal*arc
-    pts = [p, center-w, center+normal*(width*.44), center+w, end]
-    plant.add(pts, [(0,2,1), (0,3,2), (1,2,4), (2,3,4)],
-              [shade(ramp,t) for t in (.18,.51,.85,.35,.94)])
+    w = normal.cross(v).normalized()
+    pts, cols, normals = [], [], []
+    for t,r in ((0,0),(.22,.76),(.48,1),(.76,.65),(1,0)):
+        center = p+v*t+UP*(.235*sin(pi*t))
+        tangent = v+UP*(.235*pi*cos(pi*t))
+        for side in ((-1,1) if r else (0,)):
+            pts.append(center+w*(width*r*side))
+            cols.append(shade(ramp,.17+.72*t+.084*side))
+            normals.append(tangent.cross(w).normalized()+w*(.17*side))
+    plant.add(pts,[(0,1,2),(1,3,4,2),(3,5,6,4),(5,7,6)],cols,leaf=normals)
 
 
 def bamboo():
@@ -482,23 +535,32 @@ def bamboo():
                 base = p.lerp(tip,.18+.115*j)
                 d = radial(a+side*(1.32-.20*j))
                 dst = base+d*(1.01+.219*sin(3.7*j+i+k))+UP*(.31-.145*j+.15*cos(i+j))
-                blade(plant,base,dst,.135+.041*sin(j+k),(JADE,LEAF,GREEN)[(i+j+k)%3],
-                      (UP+radial(a+pi/2)*(1.25*side)).normalized(),.22)
+                bamboo_leaf(plant,base,dst,.12+.033*sin(j+k),(JADE,LEAF,GREEN)[(i+j+k)%3],
+                            (UP+radial(a+pi/2)*(1.25*side)).normalized())
     return plant
 
 
-def flower(plant, p, normal, r, count, color, eye, angle):
+def flower(plant, p, normal, r, count, color, eye, angle, *, globe=None):
     """A little cupped corolla with a contrasting throat and scalloped petals."""
     normal = normal.normalized()
     u = normal.cross(Z if abs(normal.z)<.92 else X).normalized()
     w = normal.cross(u)
-    pts, cols = [p - normal*(r*.14)], [linear(eye)]
+    profile = ((-.5,.38),(-.29,.93),(0,1),(.29,.91))
+    if globe is not None:
+        profile = ((-.5,.42),(-.34,.78),(-.21,.96),(.012,1),(.23,.957),(.34,.77))
+    pts, cols, normals = [p], [linear(eye)], [normal]
     for i in range(count):
-        for t, size in ((-.5,.39), (-.285,1), (.285,.96)):
+        for t, size in profile:
             a = (i+t)*tau/count + angle
-            pts.append(p + r*size*(u*cos(a)+w*sin(a)+normal*.145))
-            cols.append(shade(color, .95 if size>.5 else .23))
-    plant.add(pts, [(0,j+1,(j+1)%(3*count)+1) for j in range(3*count)], cols)
+            ray = u*cos(a)+w*sin(a)
+            cup = .14*size+.038*sin(i+angle)
+            q = p + r*size*ray
+            outward = (q-globe).normalized() if globe is not None else normal
+            pts.append(q+normal*(r*size*cup))
+            cols.append(shade(color, .14+.79*size+.073*sin(i*3+angle)))
+            normals.append(outward-ray*(.23*size))
+    n = len(profile)*count
+    plant.add(pts,[(0,j+1,(j+1)%n+1) for j in range(n)],cols,tile=3,dome=normals)
 
 
 def shrub():
@@ -507,22 +569,17 @@ def shrub():
             (-.46,.38,-.12,.56,.48,.61,JADE), (.37,.39,-.26,.6,.51,.57,LEAF),
             (.56,.32,.27,.49,.37,.47,GREEN), (-.12,.34,.42,.67,.44,.52,GREEN),
             (-.11,.63,-.08,.67,.51,.64,LIME)]):
-        start = len(plant.pts)
         p = V((x,y,z))
-        cloud(plant, p, (rx,ry,rz), ramp, i*1.31, (5,3), .17*cos(i))
-        shell = plant.pts[start:]
+        shell = crown(plant,p,(rx,ry,rz),ramp,i*1.31,14,3,lift=.17*cos(i))
         for j in range(3):
             d = radial(atan2(z,x)+j*.94-1)+UP*(.5+.45*j)
             pos = max(shell, key=lambda v: d.dot(v-p))
             flower(plant, pos, (pos-p).normalized(), .057+.015*sin(i*3+j),
                    5, CREAM, 'f7ab27', i+j)
-    for i in range(14):
+    for i in range(11):
         a = i*2.4
-        p = radial(a)*(.46+.08*cos(a*2))+UP*.19
-        reach = .63+.067*sin(i)+.15*max(0,sin(a))**6
-        for j in (-1,1):
-            tip = p+radial(a+j*.42)*reach+UP*(.24+.15*cos(i*3+j))
-            blade(plant, p, tip, .129, LEAF if j==1 else GREEN, (UP+radial(a)).normalized(), .092)
+        p = radial(a)*(.81+.11*cos(a*2))+UP*(.33+.105*sin(3*a))
+        crown(plant,p,(.34,.23+.04*cos(i),.29),LEAF if i%3 else GREEN,i,10,3,a,.28)
     return plant
 
 
@@ -534,7 +591,7 @@ def hedge():
     outline = [(-1,-.74),(-.73,-1),(.8,-1),(1,-.78),(1,.79),(.74,1),(-.77,1),(-1,.72)]
     core = [V((x*f,y,z*f)) for y,f in ((-.38,.617),(-.09,.94),(.05,1),(.5,1))
             for x,z in ((-.732,-.434),(.732,-.434),(.732,.434),(-.732,.434))]
-    plant.add(core,rings(4,4),[linear('4f5549')]*len(core))
+    plant.add(core,rings(4,4),[linear('4f5549')]*len(core),tile=2)
     for row, cuts in enumerate([[-.775,-.38,.048,.49,.775], [-.755,-.16,.31,.755]]):
         for k, (left,right) in enumerate(zip(cuts,cuts[1:])):
             pts, cols = [], []
@@ -546,123 +603,216 @@ def hedge():
                     y = .243*row+.249*t+.013*sin(j+s)*min(1,row+t)
                     pts.append(V((x,y,z)))
                     cols.append(shade(stone[s%4], .15+.63*t+.15*cos(5*j+3*s)))
-            plant.add(pts, rings(8,4), cols)
+            plant.add(pts,rings(8,4),cols,tile=2)
     # Rounded tea plucking table. Short, nearly planar end sections allow tiling.
     section = [(0,.409),(-.42,.42),(-.594,.54),(-.655,.74),(-.585,.947),
                (-.39,1.095),(-.175,1.146),(0,1.156),(.215,1.127),(.43,1.071),
                (.604,.937),(.655,.72),(.601,.549),(.4,.423)]
-    pts, cols = [], []
-    for j,x in enumerate((-.774,-.726,-.49,-.19,.15,.45,.727,.774)):
-        scale = .84 if j in (0,7) else 1
-        for k,(z,y) in enumerate(section):
-            noise = sin(3.6*j + 2.35*k)
-            pts.append(V((x, .79 + (y-.79)*scale + .023*noise, z*scale)))
-            cols.append(shade(('0e5543','38913d','82c12e','b9de48'),
-                              (y-.43)*1.21+.116*noise-.09*abs(x)))
-    plant.add(pts, [f[::-1] for f in rings(len(section),8)], cols)
-    for i in range(6):
-        s = (-1)**i
-        cloud(plant, (-.475+.471*(i//2), .901+.047*cos(i*2), s*.344),
-              (.31,.226,.272), ('287536','78b732','b8db46'), i*.51, (4,2))
-    for j in range(9):
-        x = -.61 + j*.152
-        z = .36*sin(2.38*j)
-        base = V((x,1.105-.48*z*z,z))
-        for s in (-1,1):
-            blade(plant, base, base+V((s*.095,.09+.035*cos(j+s),.065*s)), .064, LIME, arc=.038)
+    # Raise the shoots in the plucking surface itself. Each broad flush of
+    # new growth shares both vertices and gradients with the older leaves.
+    shoots = [(-.59+.233*i+.032*sin(i*4), side*(.23+.095*cos(4*i+side)),
+               .046+.016*sin(4*i+side)) for i in range(6) for side in (-1,1)]
+    def flush(x,z):
+        return sum(h*exp(-((x-cx)/.175)**2-((z-cz)/.233)**2) for cx,cz,h in shoots)
+
+    xs = (-.774,-.726,-.49,-.19,.15,.45,.727,.774)
+    pts, cols, normals, faces, bands = [], [], [], [], []
+    ramp = ('0e5543','38913d','82c12e','b9de48')
+    # Retain the original underside, collar and fitting extents so the
+    # masonry has exactly the same world positions and baked occlusion.
+    for k,(z,y) in enumerate(section):
+        top = 4 <= k <= 10
+        steps = 4 if top else 1
+        band = []
+        for i in range(7*steps+1):
+            j = min(i//steps,6)
+            t = i/steps-j
+            x = xs[j]+t*(xs[j+1]-xs[j])
+            scale = .84+.16*min(1,i/steps,7-i/steps)
+            noise = sin(3.6*(j+t)+2.35*k)
+            q = V((x,.79+(y-.79)*scale+.023*noise,z*scale))
+            light = (y-.43)*1.21+.116*noise-.09*abs(x)
+            normal = V(((x/.77)**11,(y-.79)/.37,z/.65))
+            if top:
+                bud = flush(x,z)
+                q.y = .79+(y-.79)*scale + bud + .009*sin(7*x+5*z)
+                q.x -= .014926*(1-min(1,i/steps))*max(0,1-abs(z)*2)
+                dx = (flush(x+.001,z)-flush(x-.001,z))*500
+                dz = (flush(x,z+.001)-flush(x,z-.001))*500
+                normal += V((-.72*dx,0,-.72*dz))
+                light = .998*(y-.43)+2.53*bud+.033*noise-.046*abs(x)
+            band.append(len(pts))
+            pts.append(q)
+            normals.append(normal)
+            cols.append(shade(ramp,light))
+        bands.append(band)
+    offset = 1.207-max(p.y for p in pts)
+    for band in bands[4:11]:
+        for idx in band:
+            pts[idx].y += offset
+    for a,b in zip(bands,bands[1:]+bands[:1]):
+        if len(a)==len(b):
+            faces.extend((b[j],b[j+1],a[j+1],a[j]) for j in range(len(a)-1))
+        else:
+            # Fan out only at the two shoulders of the dense upper strip.
+            lo,hi = (a,b) if len(a)<len(b) else (b,a)
+            for j in range(7):
+                u,v = lo[j:j+2]
+                l,m,c,n,r = hi[4*j:4*j+5]
+                seam = [(l,m,u),(m,c,u),(c,v,u),(c,n,v),(n,r,v)]
+                faces.extend(seam if lo is a else [f[::-1] for f in seam])
+    # Keep the lower end planar where the outside shoots overhang the wall.
+    left = [b[0] for b in bands]
+    faces.extend((tuple(reversed(left[:5]+left[10:])),tuple(reversed(left[4:11])),
+                  tuple(b[-1] for b in bands)))
+    plant.add(pts,faces,cols,dome=normals)
     return plant
 
 
 def heart_leaf(plant, p, a, size, lift=0):
+    """Paired basal lobes and a broad midrib arching down to a soft point."""
     d, side = radial(a), radial(a+pi/2)
-    # The two basal lobes fold back past the petiole, then narrow to a curled tip.
-    outline = [(0,0),(-.07,.19),(.08,.36),(.31,.404),(.61,.306),(.83,.16),
-               (1,0),(.83,-.16),(.61,-.306),(.31,-.404),(.08,-.36),(-.07,-.19)]
-    def at(t,w,raise_by=0):
-        y = .258*sin(3.76*t) - .39*abs(w) + .31*w*sin(4*a) + raise_by + lift*t
-        return p + size*(d*t+side*w+UP*y)
-    pts = [at(t,w) for t,w in outline] + [at(.28,0,.046),at(.61,0,.032)]
-    faces = [(0,1,12), (1,2,12), (2,3,12), (3,4,12), (4,13,12), (4,5,13), (5,6,13)]
-    faces += [tuple(12-k if 0<k<12 else k for k in reversed(f)) for f in faces]
-    plant.add(pts, faces, [shade(LEAF,.25+.46*t+.3*w) for t,w in outline] +
-              [shade(LEAF,.88), shade(LEAF,.98)])
+    pts, cols, normals, faces = [], [], [], []
+    for j,(t,width) in enumerate(((0,.17),(.096,.345),(.29,.412),(.51,.36),(.73,.248),(.9,.114))):
+        for k in (-1,0,1):
+            u = t-.071*abs(k) if not j else t
+            w = k*width
+            y = .25*sin(3.64*u)-.72*w*w+.2*w*sin(4*a)+lift*u-.09*u*u
+            pts.append(p+size*(d*u+side*w+UP*y))
+            slope = .91*cos(3.64*u)+lift-.18*u
+            normals.append(UP-d*slope+side*(1.44*w-.2*sin(4*a)))
+            cols.append(shade(LEAF,.28+.37*t+.09*k+(.23 if not k else 0)))
+        if j:
+            for b in (3*j-3,3*j-2):
+                faces.append((b,b+1,b+4,b+3))
+    pts.append(p+size*(d+UP*(lift-.21)))
+    normals.append(UP+d*(.83-lift))
+    cols.append(shade(LEAF,.8))
+    faces.extend([(15,16,18),(16,17,18)])
+    if plant.name=='HydrangeaBush':
+        plant.add(pts,faces,cols,dome=normals)
+    else:
+        plant.add(pts,faces,cols,leaf=normals)
+
+
+def ray_petal(plant, p, face, d, reach, width, curl, ramp):
+    """Three longitudinal rails keep both edges curled around a shallow channel."""
+    w = face.cross(d)
+    pts, cols, normals = [p+d*.085], [shade(ramp,.04)], [face]
+    faces = [(0,1,2),(0,2,3)]
+    for j,(t,r) in enumerate(((.24,.69),(.53,1),(.81,.85),(.945,.44))):
+        q = p+d*(.085+(reach-.085)*t)+face*(.072*t*t+curl*t**5)
+        slope = (.144*t+5*curl*t**4)/(reach-.085)
+        for k in (-1,0,1):
+            pts.append(q+w*(width*r*k)+face*(.012*r*k*k))
+            normals.append(face-d*slope-w*(.28*k))
+            cols.append(shade(ramp,.11+.79*t+.085*k*k))
+        if j:
+            for b in (3*j-2,3*j-1):
+                faces.append((b,b+3,b+4,b+1))
+    pts.append(p+d*reach+face*(.072+curl))
+    normals.append(face-d*((.144+5*curl)/(reach-.085)))
+    cols.append(shade(ramp,1))
+    plant.add(pts,faces+[(10,13,11),(11,13,12)],cols,tile=3,leaf=normals)
 
 
 def sunflower():
     plant = Plant("Sunflower")
     line = [(0,0,0,.033),(-.025,.21,-.01,.032),(-.072,.44,0,.028),
-            (-.056,.63,.01,.024),(.021,.79,0,.022),(.058,.96,.027,.019),(.061,1.04,.08,.017)]
+            (-.056,.63,.01,.024),(.021,.79,0,.022),(.058,.96,.027,.019),(.061,1.04,.144,.017)]
     stem(plant, [(0,-.38,0,.023),*line], LEAF, 7, True)
-    for j,a,size in [(1,.34,.45),(2,2.87,.44),(3,-1.32,.36),(4,.55,.33),(5,2.89,.236)]:
+    for j,a,size in [(1,.34,.45),(2,2.87,.44),(3,-1.18,.36),(4,-.27,.33),(5,3.69,.236)]:
         base = V(line[j][:3])
-        p = base + radial(a)*(.33*size) + UP*(.26*size)
+        p = base + radial(a)*(.33*size) + UP*((.26 if j<4 else .052)*size)
         stem(plant, [(*base,.014), (*p,.009)], LEAF, 4)
-        heart_leaf(plant, p, a, size)
+        heart_leaf(plant, p, a, size, -.22 if j>3 else -.08)
     p = V(line[-1][:3])
     face = V((.1,.326,1)).normalized()
     u = UP.cross(face).normalized()
     v = face.cross(u)
     for i in range(8):
         d = u*cos(i*pi/4)+v*sin(i*pi/4)
-        blade(plant, p-face*.021, p+d*.211-face*.058, .056, GREEN, -face, .023)
-    # The two whorls cup towards the viewer, with amber showing in the gaps.
-    for tier,count,ramp in [(0,11,('c7540d','ff9907','ffcf10')),
-                            (1,14,('ec7606','ffd015','fff064'))]:
+        w = face.cross(d)
+        pts = [p-face*.021]+[p+d*t+w*.052*k-face*h for t,h in ((.11,.064),(.18,.069))
+                              for k in (-1,1)]+[p+d*.217-face*.055]
+        plant.add(pts,[(0,2,1),(1,2,4,3),(3,4,5)],
+                  [shade(GREEN,t) for t in (.17,.35,.47,.68,.77,.85)],leaf=[-face]*6)
+    for tier,count,ramp in [(0,11,('bd5412','f8930c','ffcd32')),
+                            (1,14,('de6b0d','ffca12','fff175'))]:
         for i in range(count):
-            a = tau*(i+.33*tier)/count
+            a = tau*(i+.42*tier)/count
             d = u*cos(a)+v*sin(a)
-            w = face.cross(d)
-            reach = (.304+.014*tier+.018*sin(5*a))
-            pts, cols = [], []
-            for t,r in ((0,0),(.36,.9),(.77,1),(1,0)):
-                center = p+d*(.085+(reach-.085)*t)+face*(tier*.028+.051*t*t-.018*sin(4*t))
-                for k in range(5 if r else 1):
-                    b = tau*k/5
-                    pts.append(center+r*(w*(.061*cos(b))-face*(.024*sin(b))))
-                    cols.append(shade(ramp, .14+.73*t+.14*cos(b)))
-            plant.add(pts, rings(5,2,True), cols)
-    pts, cols = [], []
-    for h,r,c in [(-.054,0,'477c28'),(-.021,.115,'8a7023'),(.039,.144,'bc6716'),
-                  (.066,.129,'71331b'),(.088,.091,'984c19'),(.092,0,'4e2722')]:
-        for k in range(16 if r else 1):
-            a = tau*k/16
-            pts.append(p+face*h+u*(r*cos(a))-v*(r*sin(a)))
+            ray_petal(plant,p+face*(.029*tier),face,d,.305+.011*tier+.018*sin(5*a),
+                      .057-.01*tier,-.032+.022*cos(3*a+tier),ramp)
+    pts, cols, normals = [], [], []
+    profile = [(-.054,0,'477c28'),(-.021,.113,'82702a'),(.035,.144,'aa5d21'),
+               (.071,.122,'a56430'),(.098,.074,'7b4227'),(.107,0,'542e24')]
+    for h,r,c in profile:
+        for k in range(18 if r else 1):
+            a = tau*k/18
+            ray = u*cos(a)-v*sin(a)
+            pts.append(p+face*h+ray*r)
+            normals.append(ray*(r/.144)+face*((h-.028)/.079))
             cols.append(linear(c))
-    plant.add(pts, rings(16,4,True), cols)
-    for i in range(14):
-        a,r = 2.4*i,.035+.076*(i/13)**.5
-        # Match the shallow dome of the seed head.
-        h = .092-.004*r/.091 if r<.091 else .088-.022*(r-.091)/.038
-        center = p+face*(h-.00039)+r*(u*cos(a)+v*sin(a))
-        flower(plant, center, face, .011, 3, ('a95d12','ffb32b'), '51252a', a)
+    plant.add(pts,rings(18,4,True),cols,tile=3,leaf=normals)
+    # Phyllotaxis on the actual faceted cap. Small flush, warm discs instead
+    # of raised cones, with deeper ochre towards the centre.
+    from mathutils.bvhtree import BVHTree
+    disc = BVHTree.FromPolygons(pts,rings(18,4,True))
+    for i in range(33):
+        a,r = 2.399963*i,.119*sqrt((i+.5)/33)
+        ray = u*cos(a)+v*sin(a)
+        q,normal,_,_ = disc.ray_cast(p+ray*r+face*.2,-face)
+        right = normal.cross(ray).normalized()
+        along = right.cross(normal)
+        radius = .006+.004*r/.12
+        dots = [q+normal*.0006+radius*(right*sin(b)+along*cos(b)*.81)
+                for b in (tau*k/7 for k in range(7))]
+        pigment = ('71361e','ad6028','dc9843')
+        plant.add(dots,[tuple(range(7))],
+                  [shade(pigment,.38+.29*r/.12+.16*sin(tau*k/7)) for k in range(7)],
+                  tile=3,leaf=[q-p+face*.082]*7)
     return plant
 
 
 def hydrangea():
+    from mathutils.bvhtree import BVHTree
     plant = Plant("HydrangeaBush")
-    blue = ('383d99','5571db','83dffc')
-    violet = ('653a95','9570de','e5aeff')
-    pink = ('973c92','ce70c8','ffc6f0')
-    cyan = ('244e94','53a3e6','a0f6f8')
-    cloud(plant, (0,.32,.01), (.736,.42,.663), JADE, 1.51, (6,3))
+    blue = ('444696','657bcd','a3cbff')
+    violet = ('594799','9278d3','dac6ff')
+    pink = ('8c518e','ca85c8','ffd7ee')
+    cyan = ('375a99','6eabe0','bdeffc')
+    crown(plant,(0,.32,.01),(.736,.42,.663),JADE,1.51,14,3)
     for j in range(12):
         a = tau*j/12
         start = radial(a)*.345+UP*.21
-        heart_leaf(plant, start, a, .62+.087*cos(5*a), .28+.21*cos(5*a))
+        heart_leaf(plant, start, a, .62+.087*cos(5*a), .38+.18*cos(5*a))
+    for j in range(7):
+        a = tau*j/7+.26
+        heart_leaf(plant,radial(a)*.38+UP*.139,a,.51+.07*sin(j),.122)
     for i,(x,y,z,r,ramp) in enumerate([(-.49,.62,.09,.325,blue),(-.24,.67,-.37,.321,pink),
             (.34,.62,-.34,.328,cyan),(.49,.6,.21,.305,violet),(-.061,.62,.44,.321,cyan),
             (.02,.833,.013,.342,violet)]):
         p = V((x,y,z))
-        start = len(plant.pts)
-        cloud(plant, p, (r,r*.93,r), ramp, 1.28*i, (5,2))
-        shell = plant.pts[start:]
-        for j in range(6):
-            a = atan2(z,x)+(j-2.5)*(.69 if i<5 else pi/3)
-            d = radial(a)+UP*(.23 if j%2 else 1.28)
-            pos = max(shell, key=lambda v: (v-p).dot(d))
-            shell.remove(pos)
-            flower(plant, pos, (pos-p).normalized(), r*(.27+.045*sin(j+2*i)),
-                   4, (ramp[1],ramp[2]), 'fff3bd', i*1.3+j)
+        shell = crown(plant,p,(r,r*.93,r),ramp,1.28*i,12,3,relief=.15)
+        surface = BVHTree.FromPolygons(shell,rings(12,3,True))
+        # Stagger one summit and two rings of florets over the exposed half.
+        axis = (radial(atan2(z,x))+UP*.78).normalized() if i<5 else UP
+        u = axis.cross(X if abs(axis.x)<.9 else Z).normalized()
+        w = axis.cross(u)
+        for j in range(18):
+            ring = 0 if not j else 1 if j<=6 else 2
+            a = (j-1)*tau/(6 if ring==1 else 11)+1.31*i+.31*ring
+            angle = ring*.62+.07*cos(3*j+i)
+            normal = axis*cos(angle)+(u*cos(a)+w*sin(a))*sin(angle)
+            pos,plane,_,_ = surface.ray_cast(p,normal)
+            # A cup spans several triangles. Support its entire base on one
+            # tangent plane so a high vertex can't cut through the petals.
+            normal = normal.lerp(plane,.52).normalized()
+            pos += normal*max((q-pos).dot(normal) for q in shell)
+            tint = (ramp[1],(blue,violet,cyan,pink)[(i+j)%4][2] if j%4==2 else ramp[2])
+            flower(plant,pos+normal*.002,normal,r*(.356+.029*sin(4*j+i)),
+                   4,tint,'ffedae',i*1.3+j*2.4,globe=p)
     return plant
 
 
@@ -690,13 +840,10 @@ def rock():
             fall = drip*(1,.99,.48,.17,0)[j]
             pts.append(surface(i,y-fall if j else .547,r+fall*.74 if j else .69))
             cols.append(shade(moss, .18*j+.12*sin(1.91*i+j)+.14))
-    plant.add(pts, rings(18,5), cols)
+    plant.add(pts,rings(18,5),cols,dome=[V((p.x,(p.y-.73)*3,p.z)) for p in pts])
     for i in range(5):
-        a = i*2.41
-        p = surface(i*3,.97,.367)
-        for j in (-1,0,1):
-            tip = p+radial(a+.68*j)*(.16+.069*j)+UP*(.255-.075*abs(j))
-            blade(plant, p, tip, .051, LEAF, (UP+radial(a)).normalized(), .033)
+        p = surface(i*3,.96,.367)
+        crown(plant,p,(.169,.118+.034*cos(i),.145),LEAF,i,9,2,2.41*i,.19)
     return plant
 
 
@@ -708,7 +855,7 @@ def rootball(plant,rx,rz):
             f = 1+.07*cos(4*a+.3)+.08*sin(3*a)
             pts.append(V((rx*r*f*cos(a), y, rz*r*f*sin(a))))
             cols.append(shade(('253932','4d5033','567331','7c9d3c'),t+.1*sin(6*a)))
-    plant.add(pts,rings(14,5),cols)
+    plant.add(pts,rings(14,5),cols,leaf=[V((x/rx,y/.39,z/rz)) for x,y,z in pts])
 
 
 def cliff():
@@ -732,9 +879,9 @@ def cliff():
     for j in range(9):
         a = j*tau/9
         p = V((-.46+1.02*cos(a),1.97+.134*cos(a)-.075*sin(a),.17+.74*sin(a)))
-        crown(plant,p,(.62,.22+.057*cos(j*3),.47),LEAF,j,9,3,a+.7)
-        spray(plant,p+UP*.1,a,LIME,.39,4)
-    crown(plant,(-.48,2.07,.12),(.93,.23,.83),LEAF,3,13,3)
+        crown(plant,p,(.62,.22+.057*cos(j*3),.47),LEAF,j,12,3,a+.7)
+        crown(plant,p+radial(a)*.32+UP*.075,(.36,.17,.29),LIME,j+.3,10,2,a,-.28)
+    crown(plant,(-.48,2.07,.12),(.93,.23,.83),LEAF,3,14,3)
     return plant
 
 
@@ -776,10 +923,350 @@ def meadow():
     return plant
 
 
-DEPTH = {name:.75 for name in HEIGHTS}
-DEPTH['MeadowGrass'] = .09
-DEPTH.update(BambooClump=.55, TeaHedge=.38, Sunflower=.38, LushShrub=.38,
-             HydrangeaBush=.38, MossRock=.55, LayeredCliffRock=.55)
+def strip(plant, rails, ramp, *, tile=5, camber=None, dome=False):
+    """Sweep (center, half span, shading normal, wash) rails into one leaf.
+    A raised interior vertex on a broad span gives it a convex cross section.
+    Narrower sections carry the same roll in their interpolated normals."""
+    pts, cols, normals, faces = [], [], [], []
+    for j,(p,w,n,light) in enumerate(rails):
+        left = len(pts)
+        for sign in ((-1,1) if w.length_squared else (0,)):
+            pts.append(p+w*sign)
+            cols.append(shade(ramp,light+.041*sign))
+            normals.append(n+w.normalized()*(sign*.19))
+        right = len(pts)-1
+        if j:
+            if a==b:
+                faces.append((a,right,left))
+            elif left==right:
+                faces.append((a,b,left))
+            elif j==camber:
+                q,v,m,f = rails[j-1]
+                mid = len(pts)
+                pts.append((p+q)*.5+(n+m).normalized()*(.083*(v.length+w.length)))
+                cols.append(shade(ramp,(light+f)*.5+.064))
+                normals.append(m+n)
+                faces.extend(((a,b,mid),(b,right,mid),(right,left,mid),(left,a,mid)))
+            else:
+                faces.append((a,b,right,left))
+        a,b = left,right
+    if dome:
+        plant.add(pts,faces,cols,tile,dome=normals)
+    else:
+        plant.add(pts,faces,cols,tile,leaf=normals)
+
+
+def blade(plant, base, d, reach, rise, fall, width, roll, ramp, segments=5):
+    """Sample a quadratic arch more densely where its tangent turns fastest."""
+    depth = DEPTH[plant.name]
+    start = base-UP*depth
+    end = base+d*reach+UP*(rise-fall)
+    # The control point sets the height of the apex, independent of droop.
+    control = base+d*(.087*reach)+UP*(rise+sqrt(fall*(rise+depth)))
+    u,v = control-start,end-control
+    rails = []
+    # Split the angle as well as time so a strongly recurved tip never
+    # inherits the entire turn of the arch in its last two triangles.
+    alpha,beta = (atan2(r.dot(d),r.y) for r in (u,v))
+    for j in range(segments+1):
+        f = j/segments
+        a = alpha+(beta-alpha)*f
+        ray = d*cos(a)-UP*sin(a)
+        t = f if j in (0,segments) else .2*f+.8*u.dot(ray)/(u-v).dot(ray)
+        p = start*(1-t)**2+control*(2*t*(1-t))+end*t*t
+        tangent = u.lerp(v,t).normalized()
+        side = d.cross(UP)
+        twist = roll*(.87+.13*t)+.11*sin(pi*t)
+        w = side*cos(twist)+tangent.cross(side)*sin(twist)
+        normal = w.cross(tangent).lerp(UP,.38-.18*t).normalized()
+        r = width*(1-t**2.45)*(.88+.31*sin(pi*t)) if 0<j<segments else 0
+        rails.append((p,w*r,normal,.045+.908*t**.82))
+    strip(plant,rails,ramp,camber=3 if plant.name=='GrassTuftSoft' else None,dome=True)
+
+
+def stalk(plant, base, head, d, width, bend, ramp):
+    """Two narrow crossed rushes stay visible from every viewing direction."""
+    for sign in (-1,1):
+        w = (d*sign+d.cross(UP)).normalized()
+        rails = []
+        for t in ((0,.53,1) if bend else (0,1)):
+            p = base.lerp(head,t)-d*(4*bend*t*(1-t))
+            tangent = head-base-d*(4*bend*(1-2*t))
+            normal = w.cross(tangent).normalized().lerp(UP,.22)
+            rails.append((p,w*(width*(1-.37*t)),normal,.15+.53*t))
+        strip(plant,rails,ramp)
+
+
+def seed_head(plant, origin, axis, radius, n, ramp, *, rush=False, phase=0):
+    """Closed, inclined inflorescences with two staggered rings and round caps."""
+    up = axis.normalized()
+    u = up.cross(Z).normalized()
+    w = u.cross(up)
+    if rush:
+        profile = ((.088,1,.21),(.916,.96,.73))
+    else:
+        profile = ((.33,.97,.38),(.64,.84,.78))
+    pts,cols,normals = [origin],[shade(ramp,.04)],[-up]
+    for j,(t,r,light) in enumerate(profile):
+        for k in range(n):
+            a = tau*(k+(.09 if rush else .48)*j)/n+phase
+            out = u*cos(a)+w*sin(a)
+            pts.append(origin+axis*t+out*(radius*r))
+            slope = (.34 if rush else .19)*(2*j-1)
+            normals.append(out+up*slope)
+            cols.append(shade(ramp,light+.08*sin(a*3+phase)-.074*out.x))
+    pts.append(origin+axis)
+    normals.append(up)
+    cols.append(shade(ramp,1))
+    plant.add(pts,rings(n,2,True),cols,5 if rush else 3,leaf=normals)
+
+
+def frond(plant, angle, span, rise, tilt, ramp):
+    """Five opposite pinna pairs along a shared, hanging midrib.
+    Each pair spans one interval of the rachis. Scallop the two margins
+    directly, leaving no free-standing shaft or extra paper underneath."""
+    d,w = radial(angle),radial(angle+pi/2)
+    def curve(t,b):
+        # An inverted catenary, with a shallow transverse vault and twist.
+        s = 2.62*(t-.615)
+        y = rise*(1-(cosh(s)-1)/(cosh(2.62*.615)-1))-.016
+        return d*(.022+span*t)+w*b+UP*(y+tilt*b-1.95*b*b)
+    def normal(t,b):
+        dy = -2.62*rise*sinh(2.62*(t-.615))/(cosh(2.62*.615)-1)
+        return (UP-d*(dy/span)-w*(tilt-3.9*b)).normalized().lerp(UP,.28)
+    pts,cols,normals,faces = [],[],[],[]
+    def point(t,b,light):
+        pts.append(curve(t,b))
+        cols.append(shade(ramp,light))
+        normals.append(normal(t,b))
+        return len(pts)-1
+    knots = (0,.21,.397,.567,.72,.855)
+    spine = [point(t,0,.38+.59*t) for t in knots]
+    for j,(a,b) in enumerate(zip(knots,knots[1:])):
+        for sign in (-1,1):
+            size = span*(.125,.227,.234,.185,.126)[j]*(1+.075*sign*cos(j+angle))
+            # Sweep the pinna forward. The high shoulder and the rolled end
+            # are lit by the same continuous field as its mate across the rib.
+            l = .17+.51*b+.033*sign
+            ids = [point(a+(b-a)*f,size*sign*r,l+c) for f,r,c in
+                   ((.67,.81,.068),(1.09,1,.21),(1.37,.81,.15))]
+            m,n,o = ids
+            tris = [(spine[j],m,spine[j+1]),(m,n,spine[j+1]),(n,o,spine[j+1])]
+            faces.extend(tris if sign>0 else [tri[::-1] for tri in tris])
+    tip = point(1.07,0,.96)
+    for sign in (-1,1):
+        edge = point(.968,sign*span*.054,.84)
+        faces.append((spine[-1],edge,tip) if sign>0 else (spine[-1],tip,edge))
+    plant.add(pts,faces,cols,leaf=normals)
+
+
+def silvergrass(plant, base, d, length, phase):
+    """Four offset silk sprays curl out of a common spindle in different planes."""
+    side = d.cross(UP)
+    ramp = ('ae793b','e5b869','f8e8bc','fffef4')
+    for k in range(4):
+        a = phase+tau*k/4+.096*sin(k+phase)
+        extent = (1,.855,.912,.732)[k]
+        spread = (.041,.077,.079,.067)[k]
+        rails = []
+        spans = 4 if k else 5
+        for j in range(spans+1):
+            f = j/spans
+            t = extent*f
+            center = base+length*(d*(.39*t+.47*t*t)+UP*(1.28*t-.74*t*t))
+            tangent = (d*(.39+.94*t)+UP*(1.28-1.48*t)).normalized()
+            arch = side.cross(tangent)
+            radial_dir = arch*cos(a)+side*sin(a)
+            p = center+radial_dir*(spread*f*(1.72-.78*f))
+            w = tangent.cross(radial_dir)+radial_dir*(.17*sin(pi*f+phase))
+            # The four lobes share an ellipsoidal lighting envelope, while
+            # alternating widths and lengths keep their flyaway tips visible.
+            n = (radial_dir+tangent*((t-.39)*.93)).normalized().lerp(UP,.4)
+            width = (.004*(1-f)+.016*sin(pi*f)**1.25)*(1-.09*cos(phase+k)) if j<spans else 0
+            rails.append((p,w*width,n,.32+.68*f+.064*cos(a)))
+        strip(plant,rails,ramp,tile=3)
+
+
+def grasses(name):
+    plant = Plant(name)
+    summer = name=='GrassTuftSoft'
+    beach = name=='DuneGrass'
+    reed = name=='WatersideReeds'
+    depth = DEPTH[name]
+    palette = {'GrassTuftSoft':('205d3e','66a43b','c7de61'),
+               'DuneGrass':('426858','8ea778','efd794'),
+               'WatersideReeds':('15483f','308565','a4c954'),
+               'SusukiPlume':('556332','a39b45','f8d882')}[name]
+    # Azimuth, reach, apex height, fall, half-width, axial roll. Alternate
+    # short outer leaves with taller inner blades and leave air between tips.
+    if summer:
+        leaves = [(.27,.297,.179,.071,.031,.63),(2.68,.252,.229,.051,.032,-.53),
+                  (3.98,.148,.365,.003,.021,.14),(.94,.206,.154,.061,.028,1.32),
+                  (5.77,.246,.305,.032,.028,.48),(3.28,.205,.29,.025,.026,-.69),
+                  (2.33,.228,.137,.052,.026,-1.14),(.58,.217,.262,.021,.024,1.09)]
+    elif beach:
+        leaves = [(-.24,.57,.256,.117,.031,.63),(-.86,.297,.29,.059,.024,.44),
+                  (.67,.466,.258,.101,.028,1.23),(.12,.436,.346,.054,.032,.97),
+                  (-.44,.388,.359,.045,.024,.65),(.93,.308,.181,.061,.025,1.37)]
+    elif reed:
+        leaves = [(-.18,.346,.539,.063,.032,.51),(3.26,.297,.607,.056,.031,-.38),
+                  (.71,.31,.417,.055,.03,1.28),(5.14,.19,.674,.022,.022,.18)]
+    else:
+        leaves = [(.18,.509,.35,.147,.026,.71),(3.52,.362,.433,.126,.028,-.59),
+                  (-.82,.368,.537,.082,.032,.26),(1.02,.376,.29,.112,.024,1.22),
+                  (2.67,.24,.568,.049,.025,-1.06),(.62,.419,.479,.104,.029,1.06),
+                  (4.11,.269,.594,.04,.022,-.41)]
+    for i,(a,reach,h,drop,width,roll) in enumerate(leaves):
+        base = radial(2.4*i+.53)*(depth*(.36+.21*sin(3.7*i)))
+        blade(plant,base,radial(a),reach,h,drop,width,roll,palette,5 if reed else 6)
+    if summer:
+        return plant
+    for j in range(2 if reed or beach else 3):
+        d = radial((-.26,.26,-.05)[j])
+        base = V(((-.101,.093,-.014)[j],-depth,(-.041,.028,.078)[j]))
+        h = (.609,.706)[j] if reed else (.436,.49)[j] if beach else (.685,.768,.492)[j]
+        lean = (.24,.36)[j] if beach else (.015,.095)[j] if reed else (.022,.337,.052)[j]
+        head = base+UP*(h+depth)+d*lean
+        stalk(plant,base,head,d,.009 if reed else .007,0 if reed else .04,palette)
+        if reed:
+            seed_head(plant,head-UP*.01,(UP+d*(.046+.07*j))*(.171+.017*j),
+                      .029,6,('573126','965431','d89b5a'),rush=True,phase=j)
+        elif beach:
+            seed_head(plant,head-(d+UP)*.011,(d*(.69+.084*j)+UP*(.81-.16*j))*.222,
+                      .026,7,('8d572a','d19940','ffe9a0'),phase=j)
+        else:
+            silvergrass(plant,head,d,.347+.033*cos(3*j),(.47,.63,.52)[j])
+    if reed:
+        frond(plant,.09,.49,.248,-.35,('14564a','389357','acd955'))
+        frond(plant,2.97,.46,.265,.34,('104737','4b9950','c2db5e'))
+        frond(plant,1.43,.371,.17,-.08,JADE)
+    return plant
+
+
+def clover_head(plant, base, r, phase):
+    """A globe of cream florets. Spend more vertices at the equator than
+    near the poles, with small alternating rises in the upper calyx."""
+    ramp = ('ab793b','dbb97c','fff0c7','fffff5')
+    pts,cols,normals,faces = [],[],[],[]
+    center = base+UP*r*.94
+    belts = []
+    for j,(h,n) in enumerate(((-1,1),(-.68,5),(0,8),(.68,5),(1,1))):
+        belt = []
+        for i in range(n):
+            a = tau*i/n+phase+.27*j
+            petal = .046*sin(3*a+j) if n>1 else 0
+            ray = radial(a)*sqrt(1-h*h)+UP*h
+            belt.append(len(pts))
+            pts.append(center+r*(ray*(1+petal)+UP*(petal-.06*h)))
+            normals.append(ray+UP*(.12+petal))
+            cols.append(shade(ramp,.54+.46*h+2.7*petal))
+        belts.append(belt)
+    # Advance the nearer meridian first, stitching the irregular parallels
+    # without a polar seam. The two caps share the end vertices of each fan.
+    for low,high in zip(belts,belts[1:]):
+        m,n = len(low),len(high)
+        i = j = 0
+        while i<m or j<n:
+            a,b = low[i%m],high[j%n]
+            if j==n or (i<m and (i+.5)/m < (j+.5)/n+.27/tau):
+                if m>1:
+                    faces.append((a,b,low[(i+1)%m]))
+                i += 1
+            else:
+                if n>1:
+                    faces.append((a,b,high[(j+1)%n]))
+                j += 1
+    plant.add(pts,faces,cols,tile=3,leaf=normals)
+
+
+def clover():
+    plant = Plant('CloverPatch')
+    # Each leaflet has two rounded lobes sharing a vein from stem to notch.
+    # Triangulate each half separately to keep the notch open at every yaw.
+    for j,(a,h,size) in enumerate(((.29,.069,.137),(2.5,.055,.122),(4.52,.092,.121))):
+        p = radial(a)*.111+UP*h
+        base = radial(a)*.066-UP*.08
+        strip(plant,[(base,radial(a+1.27)*(.005 if not j else 0),UP,.15),
+                     (p,radial(a+1.27)*.003,UP,.53)],JADE)
+        lobe = ((.36,.348,.53),(.651,.461,.77),(.896,.395,.68),(1,.221,.73),(.967,.089,.79))
+        if j==2:
+            lobe = ((.44,.395,.56),(.744,.455,.77),(.974,.32,.69),(.98,.12,.78))
+        for k in range(3):
+            yaw = a-.51+k*tau/3+.23*sin(j*4)
+            d,w = radial(yaw),radial(yaw+pi/2)
+            length = size*(1+.07*cos(k+j*3))
+            slope,roll = .23+.107*cos(4*k+j),.14*sin(k+j*5)
+            pts,cols,normals,faces = [],[],[],[]
+            def vertex(t,b,light):
+                y = slope*t+.085*sin(pi*t)+roll*b-.33*b*b
+                pts.append(p+length*(d*t+w*b+UP*y))
+                normals.append(UP-d*(slope+.085*pi*cos(pi*t))-w*(roll-.66*b))
+                cols.append(shade((LEAF,GREEN,JADE)[j],light+.045*sin(yaw)+.092*b))
+            vertex(0,0,.24)
+            vertex(.854,0,.82)
+            for sign in (-1,1):
+                prev = 0
+                for t,b,light in lobe:
+                    i = len(pts)
+                    vertex(t,sign*b,light)
+                    faces.append((prev,i,1) if sign>0 else (prev,1,i))
+                    prev = i
+            plant.add(pts,faces,cols,leaf=normals)
+    for i,a in enumerate((1.19,3.91)):
+        p = radial(a)*.099+UP*(.141+.019*i)
+        base = radial(a)*.052-UP*.08
+        w = radial(a+pi/2)
+        strip(plant,[(base,w*.005,UP-radial(a),.27),
+                     (p,w*.003,UP-radial(a),.72)],LEAF)
+        clover_head(plant,p-UP*.005,.045-.005*i,i+.33)
+    return plant
+
+
+def litter():
+    """A few rolled leaf tips among lightly cupped, notched petals."""
+    plant = Plant('FallenLeaves')
+    for i in range(8):
+        a = 2.4*i+.41
+        d = radial(a+.86*sin(i*4)+1.1)
+        w = d.cross(UP)
+        p = radial(a)*(.116*sqrt(i))
+        petal = i in (1,2,4,5,7)
+        length = (.112 if petal else .159)+.025*cos(i*2)
+        width = (.042 if petal else .036)+.007*sin(3*i)
+        arch = .024 if not i else .009+.006*(.5+.5*sin(5*i))
+        curl = .004+.006*(.5+.5*cos(4*i))
+        ramp = (('c88962','efdbae','fff2d6'),('cd8b76','f7c9b3','fff3e6'),
+                ('be9062','edd5a1','fff5d8'))[i%3]
+        contour = ((.23,.53),(.5,.89),(.735,1),(.921,.843),(1,.49),(.988,.215)) if petal else (
+                   (.123,.42),(.294,.85),(.466,1),(.643,.886),(.797,.562),(.936,.173))
+        pts,colors,normals = [],[],[]
+        def vertex(t,b,light):
+            bow = .009*sin(pi*t+i*.14)*t
+            y = .001+arch*sin(pi*t)+curl*b*b+.003*b*sin(a)+.006*t**4
+            if not t:
+                y = -.04 if not i else -.001
+            pts.append(p+d*(length*t)+w*(width*b+bow)+UP*y)
+            colors.append(shade(ramp,light+.063*b+.05*sin(a)))
+            dx = (arch*pi*cos(pi*t)+.024*t**3)/length
+            dz = (2*curl*b+.003*sin(a))/width
+            normals.append(UP-.49*(d*dx+w*dz))
+        vertex(.51,0,.81)
+        vertex(0,0,.13)
+        for sign in (1,-1):
+            if sign<0:
+                vertex(.865 if petal else 1.045,0,.78)
+            for t,b in (contour if sign>0 else reversed(contour)):
+                vertex(t,sign*b*(1+.105*sign*sin(i+t*3)),.3+.61*t+.046*sin(t*7))
+        faces = [(0,k,1+k%14) for k in range(1,15)]
+        if not i:
+            # Bend the short buried petiole into the surface before the
+            # blade widens. This avoids a V-shaped cutout at ground level.
+            vertex(.055,0,.26)
+            faces = faces[1:-1]+[(0,15,2),(15,1,2),(0,14,15),(15,14,1)]
+        plant.add(pts,faces,colors,tile=3,leaf=normals)
+    return plant
+
+
 TOOLS = runpy.run_path(str(Path(__file__).with_name('kit_architecture.py')))
 
 
@@ -820,12 +1307,17 @@ def canopy_gaps(p,t,base):
 
 def check_glb(path):
     import numpy as np
-    stats, meshes, doc = TOOLS['read_model'](path,HEIGHTS,2_200_000)
+    stats, meshes, doc = TOOLS['read_model'](path,HEIGHTS,2_800_000)
     assert len(doc['nodes'])==len(HEIGHTS) and doc['materials'][0]['doubleSided']
+    assert all('translation' not in node and 'mesh' in node for node in doc['nodes'])
+    budgets = {**GROUNDCOVER,'Sunflower':(750,1024),'MeadowGrass':(90,150)}
     for name,entry in stats['roots'].items():
         assert abs(entry['min'][1]+DEPTH[name])<.0001 and abs(entry['max'][1]-HEIGHTS[name])<.0001
         p,tri,c = meshes[name]
         assert entry['nodes'][name]['colors']>=24
+        if name in budgets:
+            low,high = budgets[name]
+            assert low<=len(tri)<=high,(name,len(tri))
         if name=='TeaHedge':
             assert abs(np.ptp(p[:,0])-1.55)<.0001 and abs(np.ptp(p[:,2])-1.3)<.0001
         if name=='MossRock':
@@ -835,7 +1327,7 @@ def check_glb(path):
         assert clearance>0,(name,clearance)
         entry['rootTipCoverAt32deg']=round(clearance,4)
         if DEPTH[name]==.75 or name=='BambooClump':
-            assert 1500<=len(tri)<=2400,(name,len(tri))
+            assert 1500<=len(tri)<=4000,(name,len(tri))
             gaps = canopy_gaps(p,tri,HEIGHTS[name]*(.32 if name=='SugiCedar' else .418))
             entry['crownSkyPercent_0_45_90_135'] = gaps
             entry['meanCrownSkyPercent'] = round(sum(gaps)/4,2)
@@ -850,7 +1342,9 @@ def build(output):
     mat.diffuse_color = (1,1,1,1)
     mat.roughness = .92
     for plant in (camphor(),camphor(True),sakura(),maple(),ginkgo(),cedar(),bamboo(),
-                  shrub(),hedge(),sunflower(),hydrangea(),rock(),pine(),cliff(),meadow()):
+                  shrub(),hedge(),sunflower(),hydrangea(),rock(),pine(),cliff(),meadow(),
+                  grasses('GrassTuftSoft'),clover(),grasses('DuneGrass'),grasses('WatersideReeds'),
+                  grasses('SusukiPlume'),litter()):
         if plant.name in ('LushShrub','HydrangeaBush'):
             rootball(plant,.72,.6)
         plant.finish(mat)
@@ -866,7 +1360,17 @@ if __name__=='__main__':
     ground = (0,0,'aab879')
     origin = (0,0,0)
     views = [
-        ('camphor',{'SummerCamphorA':origin},(0,3.2,0),(3,1.3,10),10.6,(1240,1024),ground),
+        ('camphor',{'SummerCamphorA':origin},(.17,3.91,0),(2,1.6,10),9.86,(1920,1200),None),
+        ('cedar',{'SugiCedar':origin},(0,5.84,0),(3,1.7,10),7.83,(1520,1800),None),
+        ('hydrangea',{'HydrangeaBush':origin},(0,.48,0),(-3,4.6,10),2.34,(1920,1360),(0,0,'879862')),
+        ('sunflower',{'Sunflower':origin},(0,.673,0),(2.7,3.8,10),1.64,(1560,1800),(0,0,'a5b882')),
+        ('tuft',{'GrassTuftSoft':origin},(.02,.164,0),(1,3.7,10),.75,(1600,1180),(0,0,'9da960')),
+        ('clover',{'CloverPatch':origin},(0,.09,0),(-2,8,10),.59,(1600,1200),(0,0,'82974e')),
+        ('dune',{'DuneGrass':origin},(.245,.29,0),(3,5.5,10),1.18,(1600,1200),(0,0,'dbc28e')),
+        ('reeds',{'WatersideReeds':origin},(.03,.415,0),(2.7,6.5,10),1.43,(1600,1320),(0,0,'749987')),
+        ('susuki',{'SusukiPlume':origin},(.145,.44,0),(-1.5,4.3,10),1.54,(1600,1320),(0,0,'b9a36a')),
+        ('fallen',{'FallenLeaves':origin},(0,.02,0),(1,15,10),1.02,(1600,1280),(0,0,'80874d')),
+        ('tea',{'TeaHedge':origin},(0,.61,0),(4,3,10),2.28,(1600,1240),ground),
         ('collar',{'SummerCamphorA':origin},(.08,.42,0),(6,1.7,7),2.93,(1180,960),(0,.5585,'90a666')),
         ('canopy',{'SummerCamphorB':origin},(0,3.71,0),(-7,-2,8),8.4,(1200,980),None),
         ('sakura',{'WeepingSakura':origin},(0,3.16,0),(-3,1,10),10.6,(1260,1024),ground),
@@ -880,4 +1384,31 @@ if __name__=='__main__':
         ('garden',{'LushShrub':(-3.3,0,0),'TeaHedge':(-1.28,0,0),'Sunflower':(0,0,0),
                    'HydrangeaBush':(1.57,0,0),'MossRock':(3.74,0,0)},
          (0,.55,0),(2,3.3,10),10.2,(1600,570),ground)]
-    TOOLS['publish'](OUT,OUT.parents[2]/'.blender-tmp'/'v21_assets'/'flora',build,check_glb,views)
+    args = sys.argv[sys.argv.index('--')+1:] if '--' in sys.argv else []
+    if '--review' in args:
+        stats = check_glb(OUT)
+    else:
+        # Keep staging and Blender scratch data out of the proof directory.
+        with tempfile.TemporaryDirectory() as tmp:
+            stage = Path(tmp)/OUT.name
+            build(stage)
+            stats = check_glb(stage)
+            if '--sync-hash' in args:
+                manifest = Path(__file__).with_name('models.sha256.json')
+                hashes = json.loads(manifest.read_bytes())
+                assert hashes['flora'] == hashlib.sha256(OUT.read_bytes()).hexdigest()
+                hashes['flora'] = stats['sha256']
+                updated = (json.dumps(hashes,indent=2)+'\n').encode()
+            OUT.parent.mkdir(parents=True, exist_ok=True)
+            if stage.drive == OUT.drive:
+                os.replace(stage,OUT)
+            else:
+                shutil.copyfile(stage,OUT)
+            if '--sync-hash' in args:
+                manifest.write_bytes(updated)
+            assert hashlib.sha256(OUT.read_bytes()).hexdigest()==stats['sha256']
+    print('PASS',OUT.name,stats['sha256'])
+    if '--render' in args:
+        proofs = OUT.parents[2]/'.blender-tmp'/'v22_flora'
+        proofs.mkdir(parents=True,exist_ok=True)
+        TOOLS['studio'](OUT,proofs,views,args)

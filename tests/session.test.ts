@@ -21,7 +21,7 @@ function meet(name: Neighbor) {
 describe('禾风的第一天', () => {
   it('开场交还控制时正对松伯，首句交付主风铃和船匙，菜单与对话分别混音', async () => {
     expect(state()).toMatchObject({
-      version: '2.1.0', residentCount: 16, visited: ['main'], nearbyNPCs: ['松伯'], met: [], ensembleVoices: 1,
+      version: '2.2.0', residentCount: 16, visited: ['main'], nearbyNPCs: ['松伯'], met: [], ensembleVoices: 1,
       tools: { fishingRod: false, sailboat: false, hagoita: false, reedFlute: false },
       journal: { pages: ['map', 'letters'] }, player: { mode: 'walk', bank: 0, wing: 0 },
     })

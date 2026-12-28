@@ -48,6 +48,43 @@ const glassNodes = new Set(['EdoChime_Glass', 'GlassWorkshop_Glass', 'Lighthouse
 const glowNodes = new Map([['SeaFireflyCluster_PigmentGlow', [.1376, .2592, .32]],
   ['PuffFruit_PigmentGlow', [.57, .23256, .01197]]])
 
+const groundCoverBudgets = new Map([
+  ['GrassTuftSoft', [72, 105]], ['CloverPatch', [115, 165]], ['DuneGrass', [90, 135]],
+  ['WatersideReeds', [130, 185]], ['SusukiPlume', [130, 185]], ['FallenLeaves', [75, 115]],
+])
+
+// A UV cut can duplicate both ends of an edge. Compare the two normals at
+// each matching position across the cut, never the normals along a curved leaf.
+function checkFoliage(name, positions, normals, uv, index, fail) {
+  const budget = groundCoverBudgets.get(name)
+  const count = index.length / 3
+  if (budget && (count < budget[0] || count > budget[1])) fail(`${name}: ${count} triangles outside ${budget.join('..')}`)
+  const keys = Array.from({ length: positions.length / 3 }, (_, i) =>
+    `${positions[i*3]},${positions[i*3+1]},${positions[i*3+2]}`)
+  const edges = new Map()
+  const dot = (a, b) => normals[3*a]*normals[3*b] + normals[3*a+1]*normals[3*b+1] + normals[3*a+2]*normals[3*b+2]
+  let shared = 0
+  for (let i = 0; i < index.length; i += 3) {
+    const tile = Math.floor(uv[index[i]*2] / 32)
+    if (tile !== 3 && tile !== 5) continue // exclude wood and stone
+    for (let j = 0; j < 3; j++) {
+      let a = index[i+j], b = index[i+(j+1)%3]
+      if (keys[a] > keys[b]) [a,b] = [b,a]
+      const key = keys[a] + '/' + keys[b]
+      const other = edges.get(key)
+      if (!other) edges.set(key, [a,b])
+      else {
+        shared++
+        if (Math.min(dot(a, other[0]), dot(b, other[1])) < Math.SQRT1_2)
+          fail(`${name}: foliage normal split over 45 degrees at ${key}`)
+      }
+    }
+  }
+  if (!shared) fail('missing shared foliage edges on ' + name)
+  if (budget || name === 'SugiCedar' || name === 'TeaHedge')
+    console.log(`  ${name}: ${count} triangles, 0/${shared} foliage edges split over 45 degrees`)
+}
+
 function checkModel(name) {
   const file = `${name}.glb`
   const bytes = readFileSync(resolve(cwd, 'public/models', file))
@@ -142,8 +179,21 @@ function checkModel(name) {
     child('Torii', 'Cypress')
     child('EdoChime', 'Tanzaku')
   }
-  if (name === 'flora' && (roots.length !== 15 || !roots.some(i => nodes[i].name === 'MeadowGrass' &&
-      nodes[i].mesh !== undefined && !nodes[i].children?.length))) fail('missing single-mesh meadow')
+  if (name === 'flora') {
+    const expected = new Set([
+      'SummerCamphorA', 'SummerCamphorB', 'WeepingSakura', 'AutumnMaple', 'GoldenGinkgo',
+      'SugiCedar', 'BambooClump', 'LushShrub', 'TeaHedge', 'Sunflower', 'HydrangeaBush',
+      'MossRock', 'CoastalPine', 'LayeredCliffRock', 'MeadowGrass', 'GrassTuftSoft',
+      'CloverPatch', 'DuneGrass', 'WatersideReeds', 'SusukiPlume', 'FallenLeaves',
+    ])
+    if (roots.length !== expected.size || new Set(nodes.map(n => n.mesh)).size !== roots.length)
+      fail('expected 21 distinct flora meshes')
+    for (const id of roots) {
+      const n = nodes[id]
+      if (!expected.delete(n.name) || meshes[n.mesh]?.primitives?.length !== 1 || n.children?.length ||
+          n.matrix || n.translation || n.rotation || n.scale) fail('invalid flora root ' + n.name)
+    }
+  }
   if (name === 'neighbors') child('XiaolangHead', 'SummerHat')
   const residents = name === 'neighbors' ? ['Songbo', 'Xiaolang', 'Chashen', 'Ache', 'Momo', 'Yun', 'Liyin']
     : name === 'expansion' ? ['Goro', 'Kuri', 'Mame', 'Gen', 'Saru', 'Nami', 'Kuro', 'Hana'] : []
@@ -217,7 +267,7 @@ function checkModel(name) {
       if (mode !== 4 || !materials[material]) fail(`invalid primitive on ${node.name}`)
       const positions = read(attributes.POSITION, 'VEC3', floats)
       const count = positions.length / 3
-      read(attributes.NORMAL, 'VEC3', floats, count)
+      const normals = read(attributes.NORMAL, 'VEC3', floats, count)
       const color = accessors[attributes.COLOR_0]
       if (!['VEC3', 'VEC4'].includes(color?.type)) fail(`missing vertex colors on ${node.name}`)
       const rgba = read(attributes.COLOR_0, color.type, [5121, 5123, 5126], count, color.componentType !== 5126)
@@ -262,6 +312,7 @@ function checkModel(name) {
         if (tile !== Math.floor(uv[2*index[i+1]]/32) || tile !== Math.floor(uv[2*index[i+2]]/32))
           fail('triangle crosses atlas tiles on ' + node.name)
       }
+      if (name === 'flora') checkFoliage(node.name, positions, normals, uv, index, fail)
       if (node.name === 'MeadowGrass' && (mesh.primitives.length !== 1 || index.length < 270 || index.length > 450))
         fail('meadow geometry budget')
       const bounds = {
@@ -270,6 +321,7 @@ function checkModel(name) {
         KaresansuiGarden_Pigment: [-5.8, -.18, -4.8, 5.8, null, 4.8],
         CaveArch_Pigment: [null, -1.2, null, null, null, null],
         MeadowGrass: [null, -.09, null, null, .54, null],
+        FallenLeaves: [null, -.04, null, null, .035, null],
       }[node.name]
       if (bounds) {
         const min = [Infinity, Infinity, Infinity], max = min.map(x => -x)

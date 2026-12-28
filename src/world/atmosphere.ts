@@ -1,44 +1,50 @@
 import * as THREE from 'three'
 import { daylight, daylightSeaGLSL, daylightSkyGLSL } from './daylightMoods'
 import { noiseGLSL, time } from '../render/pixelRenderer'
-import { CLOUD_LINE, islandIds, islands, shore } from './islandTerrain'
+import { CLOUD_LINE, islandIds, islands, shore, terrainHeight } from './islandTerrain'
+import { sampleEcology } from './ecologyField'
 import type { BoatController } from '../player/boatController'
 import { seaArchPillars, seaGate } from './islandLayout'
 
 const vertexShader = `varying vec3 world;
   void main(){world=(modelMatrix*vec4(position,1.)).xyz;gl_Position=projectionMatrix*viewMatrix*vec4(world,1.);}`
 
+// All four islands and their submerged shelves fit within ±384 m. Keeping
+// this footprint tight gives 75 cm texels even around the smaller headlands.
+const coastSpan = 768
 function bathymetry() {
-  const size = 1024
-  const data = new Uint8Array(size * size)
-  data.fill(255)
-  const step = 1280 / size
-  function paint(x: number, z: number, radius: number, depthAt: (x: number, z: number) => number) {
-    const left = Math.max(0, Math.floor((640 + x - radius) / step))
-    const right = Math.min(size, Math.ceil((640 + x + radius) / step))
-    const top = Math.max(0, Math.floor((640 + z - radius) / step))
-    const bottom = Math.min(size, Math.ceil((640 + z + radius) / step))
-    for (let row = top; row < bottom; row++) for (let col = left; col < right; col++) {
-      const depth = depthAt((col + .5) * step - 640, (row + .5) * step - 640)
-      const index = row * size + col
-      data[index] = Math.min(data[index], Math.max(0, Math.round(8 * depth + 16)))
-    }
-  }
+  const size = 1024, step = coastSpan / size
+  const data = new Uint16Array(size * size * 2), half = THREE.DataUtils.toHalfFloat
+  // RG16F stores metres directly. Positive R is inland, G is vertical
+  // depth. Piers and gate posts disturb waves, never the beach contour.
+  const ocean = half(-12), floor = half(14)
+  for (let i = 0; i < data.length; i += 2) { data[i] = ocean; data[i + 1] = floor }
   for (const id of islandIds) {
     const { x, z, radius } = islands[id]
-    paint(x, z, radius * 1.08 + 31, (east, south) => -shore(id, east, south))
+    const extent = radius * 1.08 + 14
+    const pixel = (m: number) => Math.floor(m / step + size / 2)
+    for (let row = pixel(z - extent); row <= pixel(z + extent); row++) {
+      for (let col = pixel(x - extent); col <= pixel(x + extent); col++) {
+        const u = (col + .5 - size / 2) * step, v = (row + .5 - size / 2) * step
+        const radial = shore(id, u, v)
+        if (radial < -14) continue
+        const index = 2 * (row * size + col)
+        const distance = Math.abs(radial) < 14 ? sampleEcology(u, v).coastDistance : Math.sign(radial) * 12
+        data[index] = half(THREE.MathUtils.clamp(distance, -12, 12))
+        data[index + 1] = half(THREE.MathUtils.clamp(-terrainHeight(u, v), 0, 24))
+      }
+    }
   }
-  for (const { x, z, radius } of seaArchPillars) {
-    paint(x, z, 15, (u, v) => {
-      const d = Math.hypot(u - x, (v - z) * .88) - radius
-      return d * (.74 + .21 * Math.max(0, d))
-    })
+  // Bilinear filtering rounds off tight headlands. Compensate for local
+  // curvature within a texel of the contour, capped at two centimetres.
+  const source = data.slice(), read = (i: number) => THREE.DataUtils.fromHalfFloat(source[i])
+  for (let i = 2 * size; i < data.length - 2 * size; i += 2) {
+    const d = read(i)
+    if (Math.abs(d) > 1.1) continue
+    const curvature = 4 * d - read(i - 2) - read(i + 2) - read(i - 2 * size) - read(i + 2 * size)
+    data[i] = half(d + THREE.MathUtils.clamp(.075 * curvature, -.02, .02))
   }
-  for (const side of [-1, 1]) {
-    const x = seaGate.x + side * 3.02, z = seaGate.z + side * 1.98
-    paint(x, z, 15, (u, v) => .24 * ((u - x) ** 2 + (v - z) ** 2) - .16)
-  }
-  const texture = new THREE.DataTexture(data, size, size, THREE.RedFormat)
+  const texture = new THREE.DataTexture(data, size, size, THREE.RGFormat, THREE.HalfFloatType)
   texture.minFilter = texture.magFilter = THREE.LinearFilter
   texture.needsUpdate = true
   return texture
@@ -66,8 +72,11 @@ export function atmosphere(scene: THREE.Scene) {
   const motion = { value: 0 }
   const vessel = { value: new THREE.Vector4() }
   const gate = { value: new THREE.Vector2(seaGate.x, seaGate.z) }
+  const pillars = seaArchPillars.map(p => new THREE.Vector3(p.x, p.z, p.radius))
   const sea = new THREE.Mesh(new THREE.PlaneGeometry(3600, 3600), new THREE.ShaderMaterial({
-    uniforms: { ...daylight.uniforms, time, trail: { value: trail }, motion, vessel, gate, coast: { value: bathymetry() } }, vertexShader,
+    transparent: true, depthWrite: true,
+    uniforms: { ...daylight.uniforms, time, trail: { value: trail }, motion, vessel, gate,
+      pillars: { value: pillars }, coast: { value: bathymetry() } }, vertexShader,
     fragmentShader: `
       varying vec3 world;
       uniform float time, motion;
@@ -75,21 +84,53 @@ export function atmosphere(scene: THREE.Scene) {
       uniform vec2 trail[19];
       uniform vec4 vessel;
       uniform vec2 gate;
+      uniform vec3 pillars[2];
       ${daylightSeaGLSL}
       ${noiseGLSL}
+      // xy = analytic height gradient, z = crest. Bend the phase along the
+      // wavefront and differentiate that bend as well as the travelling wave.
+      vec3 swell(vec2 point,vec2 axis,float wavelength,float speed,float slope){
+        vec2 across=vec2(-axis.y,axis.x);
+        vec2 p=point*(6.2831853/wavelength);
+        float bend=dot(p,across)*.54+time*speed*.31;
+        float phase=dot(p,axis)-time*speed+.91*sin(bend);
+        return vec3(slope*cos(phase)*(axis+.4914*cos(bend)*across),.5+.5*sin(phase));
+      }
       void main(){
         vec2 point=world.xz;
-        float depth=texture2D(coast,point / 1280. + .5).r*31.875-2.;
-        float large=wash(point*.115+vec2(.04*time,0.));
-        float wave=wash(point*vec2(.74,2.25)+vec2(time*.32,-.52*time));
-        float ripple=wash(point*vec2(1.8,6.)+vec2(-time*.72,.24*time));
-        float shoal=depth+large*4.-1.5;
-        vec3 color=daylightSeaBase(shoal);
-        color+=vec3(.016,.074,.065)*(large+wave-.84);
-        float crest=depth+.4*wave+.42*large+.18*sin(time*1.8+point.x*1.2);
-        float foam=1.-smoothstep(.7,1.05,crest);
-        foam+= (1.-smoothstep(.024,.16,abs(crest-1.6-.36*sin(time*1.5+point.y))))*smoothstep(.2,.6,wave);
-        foam+= (1.-smoothstep(.028,.105,abs(crest-3.2+.45*sin(time+large*4.))))*smoothstep(.43,.73,wave);
+        vec3 offset=world-cameraPosition;
+        float dist=length(offset);
+        vec2 bed=texture2D(coast,point/${coastSpan}.+.5).rg;
+        float offshore=-bed.r, depth=bed.g;
+        float pixel=length(fwidth(point));
+        float detail=(1.-smoothstep(22.,75.,dist))*(1.-smoothstep(.12,.42,pixel));
+        float windBand=1.-smoothstep(.55,1.9,pixel);
+        // Advect two independent washes through the phase field. Keep the
+        // bathymetry, shoreline and boat wake in unwarped world coordinates.
+        float large=wash(point*.096+vec2(.04*time,0.));
+        vec2 warp=vec2(large,wash(point.yx*.137+vec2(7.3,-.057*time)))-.5;
+        vec3 longWave=swell(point+4.2*warp,vec2(.951057,.309017),18.,1.18,.042);
+        vec3 crossWave=swell(point+3.1*warp.yx,vec2(.798636,-.601815),3.8,2.36,.063);
+        vec3 fine=swell(point+.83*warp,vec2(.438371,.898794),.62,3.7,.038);
+        vec2 slope=longWave.xy+windBand*crossWave.xy+detail*fine.xy;
+        slope*=mix(.38,1.,smoothstep(0.,1.35,depth))*(1.-smoothstep(180.,410.,dist));
+        vec3 waterNormal=normalize(vec3(-slope.x,1.,-slope.y));
+        float wave=mix(.45,.54*crossWave.z+.46*large,windBand);
+        float ripple=mix(.42,.62*fine.z+.38*wash(point*1.6-time*.32),detail);
+        vec3 color=daylightSeaBase(depth*2.05);
+        vec3 glass=mix(seaShallow,skyHorizon,.24)*vec3(1.16,.99,.86);
+        color=mix(glass,color,smoothstep(.08,1.75,depth));
+        color+=vec3(.016,.053,.045)*(large+wave-.93);
+
+        // The advancing lace and the retreating wet trace share the actual
+        // zero contour. Fade both before they can hard-cut the dry triangles.
+        float surge=.5+.5*sin(time*1.17+large*4.3+offshore*1.28);
+        float lace=wash(point*.83+vec2(time*.19,-time*.1));
+        float tongue=offshore-(.16+.75*surge+.43*large+.25*(lace-.5));
+        float foam=(1.-smoothstep(.04,.33,abs(tongue)))*(.36+.46*lace);
+        foam+=.22*(1.-smoothstep(.03,.29,abs(tongue-.86-.48*wave)))*smoothstep(.31,.74,lace);
+        foam*=1.-smoothstep(56.,136.,dist);
+        color+=foamTint*.1*(1.-smoothstep(.04,.85,abs(tongue+.28)))*(1.-surge);
         vec2 delta=point-vessel.xy;
         vec2 local=vec2(dot(delta,vessel.zw),dot(delta,vec2(-vessel.w,vessel.z)));
         float hull=length(local/vec2(2.42,.92));
@@ -97,9 +138,14 @@ export function atmosphere(scene: THREE.Scene) {
         foam+=.64*(1.-smoothstep(.02,.12,abs(hull-1.+wave*.12)));
         for(int side=-1;side<=1;side+=2){
           vec2 leg=point-gate-float(side)*vec2(3.02,1.98);
-          float ring=length(leg)+.086*sin(time*1.7)+.19*wave;
-          foam+=1.-smoothstep(.035,.15,abs(ring-.94));
-          color*=mix(vec3(.38,.7,.83),vec3(1.),smoothstep(.64,1.77,ring));
+          float ring=length(leg)+.09*sin(time*1.7)+.14*wave;
+          foam+=.31*(1.-smoothstep(.02,.28,abs(ring-1.02)))*(.48+.52*lace);
+          color*=mix(vec3(.56,.79,.86),vec3(1.),smoothstep(.62,1.73,ring));
+        }
+        for(int i=0;i<2;i++){
+          float margin=length((point-pillars[i].xy)*vec2(1.,.88))-pillars[i].z;
+          foam+=.44*(1.-smoothstep(.05,.48,abs(margin-.33*wave)))*(.4+.6*lace);
+          color=mix(color,seaMid,.55*(1.-smoothstep(0.,5.,margin)));
         }
         if(motion>.04 && length(delta)<16.){
           for(int index=1;index<19;index++){
@@ -115,36 +161,91 @@ export function atmosphere(scene: THREE.Scene) {
             foam=max(foam,(crestLine+churn)*strength);
           }
         }
-        float flash=smoothstep(.73,.82,wash(point*vec2(.58,5.)+time*.22))*smoothstep(.49,.74,large);
-        color=daylightSeaSurface(color,world-cameraPosition,foam,wave,ripple,flash);
-        gl_FragColor=vec4(color,1.);
+        vec4 clip=seaReflectionMatrix*vec4(world,1.);
+        vec2 uv=clip.xy/max(.001,clip.w)*.5+.5;
+        vec2 bearing=offset.xz/max(.001,length(offset.xz));
+        vec2 drift=vec2(dot(waterNormal.xz,vec2(-bearing.y,bearing.x)),dot(waterNormal.xz,bearing));
+        uv+=drift*vec2(.056,.116);
+        vec2 brush=drift*vec2(.022,.043)+vec2(.00046,.0011);
+        vec2 border=min(uv,1.-uv)-abs(brush);
+        float weight=seaReflectionStrength*step(.001,clip.w)*smoothstep(0.,.024,min(border.x,border.y));
+        vec3 reflectedColor=vec3(0.);
+        if(weight>0.){
+          reflectedColor=.5*textureLod(seaReflection,uv,0.).rgb
+            +.25*textureLod(seaReflection,uv+brush,0.).rgb
+            +.25*textureLod(seaReflection,uv-brush,0.).rgb;
+        }
+        float sun=max(0.,dot(reflect(offset/max(.001,dist),waterNormal),sunDirection));
+        float flash=detail*(.54*pow(sun,128.)+.18*smoothstep(.79,.98,ripple)*smoothstep(.5,.88,wave));
+        // Dampen both inputs to the daylight glitter mask at the same distance.
+        color=daylightSeaSurfaceReflect(color,offset,foam,mix(.4,wave,detail),mix(.4,ripple,detail),
+          flash,waterNormal,reflectedColor,weight);
+        float alpha=smoothstep(0.,.55,depth)*mix(.53,1.,smoothstep(.45,1.75,depth));
+        alpha=mix(alpha,1.,clamp(foam*.88,0.,1.))*smoothstep(0.,.22,offshore);
+        gl_FragColor=vec4(color,alpha);
       }`,
   }))
   sea.rotation.x = -Math.PI / 2
+  sea.name = 'Sea'
+  sea.userData.isSeaSurface = true
+  sea.userData.noReflect = true
+  sea.renderOrder = -2
   scene.add(sea)
   const cloudCover = { value: 0 }
-  const veil = new THREE.Mesh(new THREE.PlaneGeometry(1350, 1350), new THREE.ShaderMaterial({
-    side: THREE.DoubleSide, transparent: true, depthWrite: false, uniforms: { ...daylight.uniforms, time, cloudCover }, vertexShader,
-    fragmentShader: `varying vec3 world;
-      uniform float time,cloudCover;
-      uniform vec3 cloudShadow,cloudHighlight;
-      ${noiseGLSL}
-      void main(){
-        vec2 point=world.xz+vec2(time*.54,120.);
-        float body=wash(point*.047)*.64+wash(point*.13)*.27+wash(point*.43)*.09;
-        float radius=length(world.xz+vec2(0.,120.));
-        float density=smoothstep(.27,.63,body)*smoothstep(36.,88.,radius)*(1.-smoothstep(233.,470.,radius));
-        gl_FragColor=vec4(mix(cloudShadow,cloudHighlight,.28+.72*body),density*cloudCover);
-      }`,
-  }))
-  veil.rotation.x = -Math.PI / 2
-  veil.position.set(islands.main.x, CLOUD_LINE, islands.main.z)
-  scene.add(veil)
+  const veils = [0, 1].map(layer => {
+    const geometry = new THREE.PlaneGeometry(1350, 1350, 112, 112)
+    const points = geometry.getAttribute('position')
+    const valley = new THREE.BufferAttribute(new Float32Array(points.count), 1)
+    for (let i = 0; i < points.count; i++) {
+      const x = islands.main.x + points.getX(i), z = islands.main.z - points.getY(i)
+      const hollow = 1 - THREE.MathUtils.smoothstep(terrainHeight(x, z), 45, CLOUD_LINE)
+      valley.setX(i, hollow)
+      points.setZ(i, -hollow * (layer ? 5 : 9))
+    }
+    geometry.setAttribute('valley', valley)
+    const veil = new THREE.Mesh(geometry, new THREE.ShaderMaterial({
+      side: THREE.DoubleSide, transparent: true, depthWrite: false, forceSinglePass: true,
+      uniforms: { ...daylight.uniforms, time, cloudCover, layer: { value: layer } },
+      vertexShader: `uniform float time,layer;
+        attribute float valley;
+        varying vec3 world;
+        varying float hollow;
+        ${noiseGLSL}
+        void main(){
+          world=(modelMatrix*vec4(position,1.)).xyz;
+          hollow=valley;
+          vec2 wind=world.xz+vec2(time*(.63+.29*layer),time*.16)+layer*74.;
+          world.y+=10.*(wash(wind*.016)-.5)+3.*(wash(wind*.035)-.5);
+          gl_Position=projectionMatrix*viewMatrix*vec4(world,1.);
+        }`,
+      fragmentShader: `varying vec3 world;
+        varying float hollow;
+        uniform float time,cloudCover,layer;
+        uniform vec3 cloudShadow,cloudHighlight;
+        ${noiseGLSL}
+        void main(){
+          vec2 point=world.xz+vec2(time*(.63+.29*layer),time*.16)+layer*74.;
+          float body=wash(point*.016)*.46+wash(point*.047)*.38+wash(point*.13)*.16;
+          float radius=length(world.xz+vec2(0.,120.));
+          float density=smoothstep(.36,.76,body+.14*hollow-.1*layer);
+          density*=smoothstep(28.,83.,radius)*(1.-smoothstep(230.,465.,radius));
+          density*=smoothstep(4.,28.,length(world-cameraPosition));
+          gl_FragColor=vec4(mix(cloudShadow,cloudHighlight,.16+.57*body+.2*layer),
+            density*cloudCover*(.88-.21*layer));
+        }`,
+    }))
+    veil.name = layer ? 'HighValleyMist' : 'LowValleyMist'
+    veil.userData.noReflect = true
+    veil.rotation.x = -Math.PI / 2
+    veil.position.set(islands.main.x, CLOUD_LINE + layer * 8, islands.main.z)
+    scene.add(veil)
+    return veil
+  })
   return (boat: BoatController, camera: THREE.Camera) => {
     sky.position.copy(camera.position)
     cloudCover.value = THREE.MathUtils.smoothstep(camera.position.y, 112, CLOUD_LINE) *
       (.81 - .53 * THREE.MathUtils.smoothstep(camera.position.y, CLOUD_LINE, 185))
-    veil.visible = cloudCover.value > 0
+    for (const veil of veils) veil.visible = cloudCover.value > 0
     motion.value = Math.min(1, Math.abs(boat.speed) * .16)
     vessel.value.set(boat.x, boat.z, Math.sin(boat.yaw), -Math.cos(boat.yaw))
     trail.forEach((point, index) => {

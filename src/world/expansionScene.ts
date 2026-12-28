@@ -1,4 +1,5 @@
 import * as THREE from 'three'
+import { noiseGLSL } from '../render/pixelRenderer'
 import { joint, model } from '../render/models'
 import { seaBreeze } from './breeze'
 import { anchor, arch as seaArch, sunbeams, buildings, docks, sunflowerMeadow } from './islandLayout'
@@ -57,30 +58,65 @@ function trackAnimals(scene: THREE.Scene) {
   return live
 }
 
+// Work in view space after moving the centre, so steam stays soft from
+// every camera angle, including when looking down from a glider.
+export function billowingMist(name: string, count: number, color: number, opacity: number) {
+  const geometry = new THREE.PlaneGeometry(2, 2)
+  const age = new THREE.InstancedBufferAttribute(new Float32Array(count), 1).setUsage(THREE.DynamicDrawUsage)
+  geometry.setAttribute('age', age)
+  const material = new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, uniforms: { tint: { value: new THREE.Color(color) }, opacity: { value: opacity } },
+    vertexShader: `attribute float age; varying vec2 offset; varying float life, seed;
+      void main() {
+        offset = position.xy;
+        life = age;
+        seed = float(gl_InstanceID) * 7.13;
+        vec4 center = modelViewMatrix * instanceMatrix[3];
+        center.xy += offset * instanceMatrix[0][0] * vec2(1.16, .94);
+        gl_Position = projectionMatrix * center;
+      }`,
+    fragmentShader: `uniform vec3 tint; uniform float opacity; varying vec2 offset; varying float life, seed;
+      ${noiseGLSL}
+      void main() {
+        float lobes = wash(offset * 2.5 + vec2(seed, -1.6 * life));
+        float edge = dot(offset, offset) + (lobes - .5) * .26;
+        float feather = 1. - smoothstep(.01, .85, edge);
+        float fade = smoothstep(0., .16, life) * (1. - smoothstep(.23, 1., life));
+        gl_FragColor = vec4(tint, opacity * fade * feather * (.62 + .38 * lobes));
+      }`,
+  })
+  const mesh = new THREE.InstancedMesh(geometry, material, count)
+  mesh.name = name
+  mesh.userData.noReflect = true
+  mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
+  const matrix = new THREE.Matrix4()
+  function puff(i: number, x: number, y: number, z: number, radius: number, life: number) {
+    age.setX(i, life)
+    mesh.setMatrixAt(i, matrix.makeScale(radius, radius, radius).setPosition(x, y, z))
+  }
+  function commit() {
+    mesh.instanceMatrix.needsUpdate = age.needsUpdate = true
+  }
+  return { mesh, puff, commit }
+}
+
 function curry(scene: THREE.Scene) {
   const pot = model('expansion', 'CampfirePot', scene)
+  pot.userData.noReflect = true
   pot.position.copy(camp)
-  const steam = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1), new THREE.MeshBasicMaterial({
-    color: 0xfff9df, transparent: true, opacity: .16, depthWrite: false,
-  }), 12)
-  steam.name = 'CurrySteam'
-  steam.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
+  const { mesh: steam, puff, commit } = billowingMist('CurrySteam', 12, 0xfff9df, .29)
   steam.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 2.5, 0), 3)
   pot.add(steam)
-  const puff = new THREE.Object3D()
   return (seconds: number, focus: Point) => {
     pot.visible = distance(camp, focus) < 85
     if (!pot.visible) return
     const air = seaBreeze(seconds)
     for (let i = 0; i < steam.count; i++) {
       const age = (i / steam.count + seconds * .36) % 1, phase = i * 2.4 + seconds * 2
-      puff.position.set(.14 * Math.cos(phase) + 1.85 * age * age * air.x, .96 + 3.1 * age,
-        .14 * Math.sin(phase) + 1.85 * age * age * air.z)
-      puff.scale.setScalar((.12 + age * .33) * Math.sin(Math.PI * age))
-      puff.updateMatrix()
-      steam.setMatrixAt(i, puff.matrix)
+      puff(i, .14 * Math.cos(phase) + 1.85 * age * age * air.x, .96 + 3.1 * age,
+        .14 * Math.sin(phase) + 1.85 * age * age * air.z, .13 + age * .47, age)
     }
-    steam.instanceMatrix.needsUpdate = true
+    commit()
   }
 }
 
@@ -101,6 +137,7 @@ function hillside(scene: THREE.Scene) {
   for (const site of waysideSpouts) {
     const root = group(scene, site.x, site.y, site.z)
     root.name = 'WaysideSpout'
+    root.userData.noReflect = true
     root.rotation.y = site.yaw
     const basin = model('architecture', 'ShishiOdoshi', root)
     basin.position.x = .43
@@ -111,9 +148,6 @@ function hillside(scene: THREE.Scene) {
     beam(ladle, 0xb97338, [.25, .668, .22], [1.34, .668, .09], .024)
     part(ladle, cup, 0xf1c17a, [.19, .647, .23], [1, 1, 1])
     batch(ladle, true)
-    const shrub = model('flora', 'HydrangeaBush', root)
-    shrub.position.set(.29, -.04, -.95)
-    shrub.scale.setScalar(.72)
     const moss = model('flora', 'MossRock', root)
     moss.position.set(-.78, -.1, .46)
     moss.scale.setScalar(.42)
@@ -121,6 +155,7 @@ function hillside(scene: THREE.Scene) {
   for (const site of hikerCamps) {
     const root = group(scene, site.x, site.y, site.z)
     root.name = 'HikerCamp'
+    root.userData.noReflect = true
     root.rotation.y = site.yaw
     const logs = group(root)
     for (const [x, z, h] of [[-.64, .47, .43], [.68, .16, .51], [.14, -.91, .35]]) {
@@ -153,6 +188,7 @@ function hillside(scene: THREE.Scene) {
     }
     const root = group(scene, base.x, base.y, base.z)
     root.name = top ? 'CliffTopCairn' : 'CliffFootCairn'
+    root.userData.noReflect = true
     root.userData.ledge = ledge.label
     root.rotation.y = -ledge.yaw
     const marker = group(root)
@@ -192,6 +228,7 @@ function landings(scene: THREE.Scene) {
     // The rack includes two woven creels, a stack of barrels and a folded
     // indigo towel. Face the hanging fish towards the approaching skiff.
     const fish = model('wildlife', 'HarborDryRack', scene)
+    fish.userData.noReflect = true
     fish.position.copy(rack)
     fish.rotation.y = direction < 0 ? Math.PI - .15 : .15
     fish.scale.setScalar(.83)
@@ -250,17 +287,22 @@ export function placeExpansion(scene: THREE.Scene) {
   const wingLight = new THREE.PlaneGeometry(1.65, 1.65)
   const butterflies = [sunflowerMeadow, ...sunbeams].map(site => {
     const root = model('expansion', 'CloudButterfly', scene)
+    root.userData.noReflect = true
     root.position.copy(site)
-    root.add(new THREE.Mesh(wingLight, halo))
+    const light = new THREE.Mesh(wingLight, halo)
+    light.userData.noReflect = true
+    root.add(light)
     return { root, site, left: joint(root, 'ButterflyWingL'), right: joint(root, 'ButterflyWingR') }
   })
   const shells = [-1.45, 0, 1.7].map((dx, i) => ({ x: beach.x + dx, z: beach.z - i * .38 }))
   const crabs = [...shells, ...landings(scene)].map(({ x, z }) => {
     const root = model('expansion', 'HermitCrab', scene)
+    root.userData.noReflect = true
     root.position.copy(anchor(x, z))
     return { root, x, z }
   })
   const lights = model('expansion', 'SeaFireflyCluster', scene)
+  lights.userData.noReflect = true
   lights.position.set(seaArch.x, .26, seaArch.z)
   const glow = joint(lights, 'SeaFireflyCluster_PigmentGlow') as THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>
   const original = glow.material

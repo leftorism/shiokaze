@@ -4,7 +4,9 @@ import { houseModels, joint, model } from '../src/render/models'
 import { gouache, PixelRenderer, ShadowCamera, swayDepthMaterial } from '../src/render/pixelRenderer'
 import { idle, PlayerPhysics, STEP } from '../src/player/playerPhysics'
 import { CameraRig } from '../src/player/cameraRig'
+import { islanders } from '../src/entities/npcs'
 import { buildWorld, type WorldStoryState } from '../src/world/worldBuilder'
+import { sampleEcology } from '../src/world/ecologyField'
 import { distantFlora } from '../src/world/glbSceneUpgrade'
 import * as archipelago from '../src/world/archipelagoV2'
 import * as terrain from '../src/world/islandTerrain'
@@ -15,6 +17,63 @@ import {
 } from '../src/world/archipelagoV2'
 
 const arch = archipelago as Record<string, any>
+
+// Independent flood fill on the production indices. Link duplicated seam
+// vertices as well, without depending on the placement code's part labels.
+function components(g: THREE.BufferGeometry) {
+  const p = g.attributes.position, index = g.index!.array
+  const graph = Array.from({ length: p.count }, () => [] as number[])
+  const seen = new Set<number>(), seam = new Map<string, number>()
+  function link(i: number, j: number) {
+    graph[i].push(j)
+    graph[j].push(i)
+  }
+  for (let i = 0; i < index.length; i += 3) {
+    link(index[i], index[i + 1])
+    link(index[i], index[i + 2])
+  }
+  for (let i = 0; i < p.count; i++) {
+    const key = [p.getX(i), p.getY(i), p.getZ(i)].join(',')
+    if (seam.has(key)) link(i, seam.get(key)!)
+    else seam.set(key, i)
+  }
+  const result: number[][] = []
+  for (let i = 0; i < p.count; i++) {
+    if (seen.has(i)) continue
+    const part = [i]
+    seen.add(i)
+    for (const v of part) for (const j of graph[v]) if (!seen.has(j)) {
+      seen.add(j)
+      part.push(j)
+    }
+    result.push(part)
+  }
+  return result
+}
+
+function motionProbe(g: THREE.BufferGeometry, rigid = (_: number) => true) {
+  const p = g.attributes.position, indices = g.index!.array
+  const pose = Array.from({ length: p.count }, (_, i) => new THREE.Vector3().fromBufferAttribute(p, i))
+  const edges: { a: number, b: number, length: number }[] = []
+  for (let i = 0; i < indices.length; i += 3) for (let j = 0; j < 3; j++) {
+    const a = indices[i + j], b = indices[i + (j + 1) % 3]
+    const length = pose[a].distanceTo(pose[b])
+    if (length && rigid(a)) edges.push({ a, b, length })
+  }
+  const stats = { step: 0, strain: 0 }
+  const v = new THREE.Vector3()
+  function sample(move: (point: THREE.Vector3, index: number) => void) {
+    for (let i = 0; i < p.count; i++) {
+      move(v.fromBufferAttribute(p, i), i)
+      v.set(Math.fround(v.x), Math.fround(v.y), Math.fround(v.z))
+      stats.step = Math.max(stats.step, v.distanceTo(pose[i]))
+      pose[i].copy(v)
+    }
+    for (const { a, b, length } of edges)
+      stats.strain = Math.max(stats.strain, Math.abs(pose[a].distanceTo(pose[b]) / length - 1))
+  }
+  return { sample, stats, pose }
+}
 
 describe('水粉材质、蒙皮与投影', () => {
   it('远景简化可以合并同图块的重合点，保留树皮与树叶的 UV 接缝', () => {
@@ -75,17 +134,21 @@ describe('水粉材质、蒙皮与投影', () => {
     }
   })
 
-  it('所有 discard 均受脚下瓦片和胸口射线保护，掠射角使用坡度偏移', () => {
+  it('镜像水下裁剪独立于主镜头，脚下瓦片和胸口射线使用交错梯度噪声', () => {
     const s = gouache(0xffffff, 'painted', true).fragmentShader
-    const guard = 'if(!support && world.y > playerFootY + 0.48 && along > 0.35 && along < reach - 0.78){'
+    const guard = 'if(!support && world.y > playerFootY + 0.48 && along < reach - 0.78){'
     expect(s).toContain(guard)
     expect(s).toContain('lessThanEqual(abs(world.xz-standingRoof.xy),standingRoof.zw)')
-    expect(s).toContain('.36+min(.66,along*.08)')
+    expect(s).toContain('if (reflectionClip < 0.5)')
     expect(s).toContain('turn*disk[i]')
     const block = s.split(guard)[1].split('}')[0]
-    expect(block).toContain('bayer4(')
-    expect(block.match(/discard;/g)).toHaveLength(2)
-    expect(s.replace(block, '')).not.toContain('discard')
+    expect(block).toContain('along > 0.35 ? smoothstep(radius, radius + .58, gap) : 1.0')
+    expect(block).toContain('keep *= smoothstep(1.15, 3.05, dist)')
+    expect(block).toContain('fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715))))')
+    expect(block).toContain('if (noise >= keep) discard;')
+    expect(s.replace(block, '').match(/[^\n]*discard;/g)?.map(line => line.trim())).toEqual([
+      'if (reflectionClip > 0.5 && world.y < -0.12) discard;',
+    ])
     expect(s).toContain('max(0.00034, 0.00115 * (1.0 - abs(dot(normal, sun))))')
     expect(s).toContain('step(coord.z-bias,')
   })
@@ -137,6 +200,8 @@ describe('五倍群岛实模总装', () => {
   let world: ReturnType<typeof buildWorld>, scene: THREE.Scene
   const treeNames = new Set(['SummerCamphorA', 'SummerCamphorB', 'WeepingSakura', 'AutumnMaple',
     'GoldenGinkgo', 'SugiCedar', 'BambooClump', 'CoastalPine'])
+  const grasses = ['GrassTuftSoft', 'CloverPatch', 'MeadowGrass', 'DuneGrass', 'WatersideReeds', 'SusukiPlume']
+  const groundCover = [...grasses, 'FallenLeaves']
   const dip = vi.fn(), player = new PlayerPhysics(), camera = new THREE.PerspectiveCamera()
   const update = (seconds: number, story: WorldStoryState = {}) =>
     world.update(player, seconds, camera, player, { worldStory: story })
@@ -145,6 +210,199 @@ describe('五倍群岛实模总装', () => {
     scene = world.scene
     update(0)
   }, 30000)
+
+  it('旋风花从激活到两次跨周，逐微步核算花托、茎与花芯的全部顶点和三角边', () => {
+    const flower = world.factory.pinwheel()
+    const stem = joint(flower.root, 'PinwheelStem_Pigment') as THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>
+    const g = stem.geometry, label = g.attributes.rotorPart, parts = components(g)
+    const { sample, stats } = motionProbe(g)
+    expect(stem.material.vertexShader).toContain('if (rotorPart > .5)')
+    expect(stem.material.vertexShader).toContain('mat2(cos(spin), -sin(spin), sin(spin), cos(spin))')
+    expect(parts.filter(part => label.getX(part[0]) === 1)).toHaveLength(11)
+    for (const part of parts) {
+      const top = part.some(i => g.attributes.position.getY(i) > 1.15)
+      expect(part.every(i => label.getX(i) === Number(top))).toBe(true)
+    }
+    let previous = 0, wraps = 0
+    const up = new THREE.Vector3(0, 1, 0)
+    for (let frame = 0; frame <= 600; frame++) {
+      flower.update(frame / 120, frame > 0)
+      flower.root.updateMatrixWorld()
+      const angle = stem.material.uniforms.spin.value
+      expect(angle).toBe(flower.rotor.rotation.y)
+      if (angle < previous) wraps++
+      previous = angle
+      sample((v, i) => {
+        if (label.getX(i)) v.applyAxisAngle(up, angle)
+        v.applyMatrix4(stem.matrixWorld)
+      })
+    }
+    console.info('旋风花跨周次数、最大微步位移 (m)、最大边长形变率', wraps, stats.step, stats.strain)
+    expect(wraps).toBeGreaterThanOrEqual(2)
+    expect(stats.step).toBeLessThan(.015)
+    expect(stats.strain).toBeLessThan(.03)
+  })
+
+  it('三枚横风铃分挂点刚性摆动，斜撑和木架静止，纸片下缘可弯曲', () => {
+    const mesh = joint(world.props.chimes[0], 'ChimeStand_Pigment') as THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>
+    const g = mesh.geometry, p = g.attributes.position, tag = g.attributes.chimePart
+    const { sample, stats, pose } = motionProbe(g, i => tag.getZ(i) !== 2)
+    const pivots = [new Set<number>(), new Set<number>(), new Set<number>()]
+    expect(mesh.material.vertexShader).toContain('if (chimePart.z > 1.5)')
+    expect(mesh.material.vertexShader).toContain('transformed.yz = roll * transformed.yz')
+    for (const part of components(g)) {
+      const label = new THREE.Vector3().fromBufferAttribute(tag, part[0])
+      expect(part.every(i => tag.getX(i) === label.x && tag.getY(i) === label.y && tag.getZ(i) === label.z)).toBe(true)
+      pivots[label.z].add(label.x)
+      if (part.some(i => Math.abs(p.getX(i)) >= 1.16 || p.getY(i) > 3.16)) expect(label.z).toBe(0)
+      if (label.z) expect(label.y).toBeCloseTo(3.12)
+    }
+    expect(pivots.map(set => set.size)).toEqual([1, 3, 3])
+    for (const i of [7176, 7216]) {
+      expect(tag.getX(i)).toBeCloseTo(-.808)
+      expect(tag.getZ(i)).toBe(1)
+    }
+    const hiker = new PlayerPhysics()
+    hiker.awake.add(winds[0].id)
+    const axisX = new THREE.Vector3(1, 0, 0), axisZ = new THREE.Vector3(0, 0, 1)
+    const original = new THREE.Vector3()
+    let frameMotion = 0, ringMotion = 0
+    for (const seconds of [0, .12, .31, .6, .85, 1, 1.5, 2.15]) {
+      world.update(hiker, seconds, camera, hiker)
+      const uniforms = mesh.material.uniforms, time = uniforms.time.value, ringing = uniforms.ringing.value
+      expect(ringing).toBe(1)
+      expect(time).toBe(seconds)
+      sample((v, i) => {
+        const pivot = tag.getX(i), hook = tag.getY(i), kind = tag.getZ(i)
+        if (!kind) return
+        const swing = (.028 + .21 * ringing) * Math.sin(time * 5.8 + pivot * 2.3) + uniforms.breeze.value.x * .052
+        const pitch = (.035 + .12 * ringing) * Math.sin(time * 4.1 + pivot)
+        if (kind === 2) {
+          const mid = pivot < 0 ? 1.77 : pivot > 0 ? 1.87 : 1.38
+          const bend = THREE.MathUtils.smoothstep(mid - v.y, 0, pivot === 0 ? .42 : .26)
+          v.z += (.013 + .042 * ringing) * bend * Math.sin(time * 9.2 + pivot)
+        }
+        v.set(v.x - pivot, v.y - hook, v.z).applyAxisAngle(axisZ, swing).applyAxisAngle(axisX, -pitch)
+        v.set(v.x + pivot, v.y + hook, v.z)
+      })
+      for (let i = 0; i < p.count; i++) if (!tag.getZ(i))
+        frameMotion = Math.max(frameMotion, pose[i].distanceTo(original.fromBufferAttribute(p, i)))
+      ringMotion = Math.max(ringMotion, pose[7176].distanceTo(original.fromBufferAttribute(p, 7176)))
+    }
+    console.info('横风铃木架位移 (m)、铜环位移 (m)、刚性边最大形变率', frameMotion, ringMotion, stats.strain)
+    expect(frameMotion).toBe(0)
+    expect(ringMotion).toBeGreaterThan(.05)
+    expect(stats.strain).toBeLessThan(.02)
+    update(0)
+  })
+
+  it('海面镜像按港口、东坡和秋岛视锥统计绘制批次与三角面', () => {
+    const flora = scene.children.filter((o): o is THREE.InstancedMesh => o instanceof THREE.InstancedMesh && o.userData.island)
+    const trees = flora.filter(o => treeNames.has(o.name))
+    console.info('植被批次、乔木批次、秋岛落叶簇', flora.length, trees.length,
+      flora.filter(o => o.name === 'FallenLeaves' && o.userData.island === 'autumn').reduce((n, o) => n + o.count, 0))
+    expect(flora.length).toBeLessThan(800)
+    expect(trees.length).toBeLessThan(50)
+    for (const tree of trees) {
+      expect(tree.userData.noReflect).not.toBe(true)
+      expect(tree.userData.reflectGeometry).toBeInstanceOf(THREE.BufferGeometry)
+      expect(tree.userData.reflectGeometry.attributes.position).toBe(tree.geometry.attributes.position)
+    }
+    for (const mesh of flora) if (!treeNames.has(mesh.name) && mesh.name !== 'LayeredCliffRock')
+      expect(mesh.userData.noReflect, mesh.name).toBe(true)
+    for (const name of ['ChimeStand', 'PinwheelFlower', 'PuffFruit', 'DockBell', 'Signboard', 'SketchEasel', 'KoiFish',
+      'ShimaEnaga', 'CalicoCat', 'OnsenCapybara', 'HarborDryRack', 'HikerCamp', 'CampfirePot', 'WaysideSpout',
+      'CliffFootCairn', 'CliffTopCairn', 'CloudButterfly', 'HermitCrab', 'AcheVane', 'RallyBanner', 'FisheryCurtain',
+      'YunTea', 'LiyinChimes']) {
+      const nodes = scene.getObjectsByProperty('name', name)
+      expect(nodes.length, name).toBeGreaterThan(0)
+      expect(nodes.every(o => o.userData.noReflect), name).toBe(true)
+    }
+    for (const name of ['Seagull', 'FishingSkiff', 'SeaArch', 'Lighthouse', 'Torii', 'TimberPierModule', 'PostOffice'])
+      expect(joint(scene, name).userData.noReflect, name).not.toBe(true)
+    const eye = new THREE.PerspectiveCamera(55, 16 / 9, .1, 1200)
+    for (const [x, y, z, tx, ty, tz] of [[0, 5, 67, 5, 3, 44], [114, 49, -92, 135, 48, -110], [272, 8, 108.5, 294, 6, 110]]) {
+      eye.position.set(x, y, z)
+      eye.lookAt(tx, ty, tz)
+      const hiker = new PlayerPhysics({ x, y, z })
+      world.update(hiker, 0, eye, hiker, { worldStory: { summitChimeHung: true } })
+      scene.updateMatrixWorld()
+      eye.position.y *= -1
+      eye.quaternion.x *= -1
+      eye.quaternion.z *= -1
+      eye.updateMatrixWorld()
+      const frustum = new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(eye.projectionMatrix, eye.matrixWorldInverse))
+      let calls = 0, triangles = 0
+      function visit(o: THREE.Object3D) {
+        if (!o.visible || o.userData.noReflect) return
+        if (o instanceof THREE.Mesh && o.layers.test(eye.layers) && (!o.frustumCulled || frustum.intersectsObject(o))) {
+          const g = o.userData.reflectGeometry ?? o.geometry
+          if (o.material.visible && (!(o instanceof THREE.InstancedMesh) || o.count)) {
+            calls++
+            triangles += (g.index?.count ?? g.attributes.position.count) / 3 * (o instanceof THREE.InstancedMesh ? o.count : 1)
+          }
+        }
+        o.children.forEach(visit)
+      }
+      visit(scene)
+      console.info('镜像视锥估算', x, calls, triangles)
+      expect(calls).toBeGreaterThan(0)
+      if (x === 0) {
+        // Same harbour lens before regrouping: 339 batches, 2,420,140 faces.
+        expect(calls).toBeLessThan(220)
+        expect(triangles).toBeLessThan(1500000)
+      }
+    }
+    update(0)
+  })
+
+  it('十六位岛民的根节点统一退出镜像', () => {
+    const residents = new THREE.Scene()
+    vi.stubGlobal('document', { createElement: () => ({}), getElementById: () => ({ append() {} }) })
+    try {
+      islanders(residents)
+      expect(residents.children).toHaveLength(16)
+      expect(residents.children.every(o => o.userData.noReflect)).toBe(true)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('归港风环在云顶和滑翔时引路，地面随三维距离淡出且不进入镜像', () => {
+    const rings = scene.children.filter(o => o.name.startsWith('HomewardRing')) as THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>[]
+    expect(rings).toHaveLength(5)
+    const hiker = new PlayerPhysics(buildings.tower)
+    const render = (homecoming = false) => world.update(hiker, 0, camera, hiker,
+      { worldStory: { summitChimeHung: true, homecoming } })
+    render()
+    for (const ring of rings) {
+      expect(ring.visible && ring.userData.noReflect).toBe(true)
+      expect(ring.material.opacity).toBeGreaterThanOrEqual(.59)
+      expect(joint(ring, 'EdoChime').visible).toBe(true)
+    }
+    Object.assign(hiker, buildings.post)
+    for (const mode of ['walk', 'boat', 'glide'] as const) {
+      hiker.mode = mode
+      render()
+      for (const ring of rings) {
+        const glow = ring.children[0] as THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>
+        expect(ring.visible).toBe(true)
+        expect(ring.material.opacity > 0).toBe(mode === 'glide')
+        expect(glow.material.opacity > 0).toBe(mode === 'glide')
+        expect(joint(ring, 'EdoChime').visible).toBe(mode === 'glide')
+      }
+    }
+    hiker.mode = 'walk'
+    const first = rings[0]
+    for (const [height, opacity] of [[168, .72], [112, .72], [103.5, .36], [95, 0]]) {
+      Object.assign(hiker, { x: first.position.x, z: first.position.z, y: height })
+      render()
+      expect(first.material.opacity).toBeCloseTo(opacity, 5)
+    }
+    render(true)
+    expect(rings.every(o => !o.visible)).toBe(true)
+    update(0)
+  })
 
   it('两个旧入口使用同一地形，地形分块共享顶点，边界球仅包围本块', () => {
     for (const api of [terrain, layout]) {
@@ -162,8 +420,10 @@ describe('五倍群岛实模总装', () => {
         expect(mesh.layers.mask).toBe(3)
         expect(mesh.frustumCulled).toBe(true)
         for (const attr of ['position', 'color', 'normal']) expect(g.attributes[attr]).toBe(parts[0].geometry.attributes[attr])
-        expect(g.boundingBox!.getSize(v).x).toBeLessThanOrEqual(64)
-        expect(g.boundingBox!.getSize(v).z).toBeLessThanOrEqual(64)
+        // The small reef includes one continuous 7.5 m submerged shelf.
+        const limit = id === 'reef' ? 2 * (islands.reef.radius * 1.08 + 7.5 + terrain.gridStride(id)) : 64
+        expect(g.boundingBox!.getSize(v).x).toBeLessThanOrEqual(limit)
+        expect(g.boundingBox!.getSize(v).z).toBeLessThanOrEqual(limit)
         let radiusSq = 0
         for (const i of g.index!.array) radiusSq = Math.max(radiusSq, v.fromBufferAttribute(g.attributes.position, i).distanceToSquared(g.boundingSphere!.center))
         expect(Math.sqrt(radiusSq)).toBeCloseTo(g.boundingSphere!.radius, 6)
@@ -242,7 +502,7 @@ describe('五倍群岛实模总装', () => {
     expect(below).toHaveLength(waterfallTiers.length)
     for (const i of waterfallTiers.keys()) {
       const fall = joint(creeks, 'WaterfallTier' + (i + 1))
-      expect(row(above[i], 12)).toEqual(row(fall, 0))
+      expect(row(above[i], (above[i] as THREE.Mesh).geometry.attributes.position.count / 19 - 1)).toEqual(row(fall, 0))
       expect(row(below[i], 0)).toEqual(row(fall, 32))
       const direction = new THREE.Vector3().copy(waterfallTiers[i].pool).sub(waterfallTiers[i].foot).setY(0)
       for (let r = 1; r <= 7; r++) for (const side of [0, 16])
@@ -250,7 +510,9 @@ describe('五倍群岛实模总装', () => {
     }
     if (arch.westEstuary?.length) {
       const west = joint(creeks, 'WestEstuary') as THREE.Mesh
-      const start = row(west, 0)[8], end = row(west, arch.westEstuary.length - 1)[8]
+      // Adaptive bank sampling inserts extra rows on the long bends.
+      const rows = west.geometry.attributes.position.count / 19
+      const start = row(west, 0)[8], end = row(west, rows - 1)[8]
       expect(start.distanceTo(center('KoiPool'))).toBeLessThan(.03)
       expect(end.distanceTo(center('EstuaryLagoon'))).toBeLessThan(.05)
       expect(center('EstuaryLagoon').y).toBeCloseTo(.03)
@@ -262,11 +524,12 @@ describe('五倍群岛实模总装', () => {
         expect(pos.getY(pos.count - 1)).toBeCloseTo(tier.foot.y)
         // Both ends and both banks must coincide, without a second sheet
         // of straight water cutting across the arc.
-        const lip = (arch.westEstuary as typeof layout.bambooCreek).findIndex(a => layout.distance(a, tier.lip) < .001)
+        const lip = Array.from({ length: rows }, (_, i) => i)
+          .findIndex(i => layout.distance(row(west, i)[8], tier.lip) < .001)
         expect(lip).toBeGreaterThan(0)
         expect(row(west, lip)).toEqual(row(curtain, 0))
         expect(row(west, lip + 1)).toEqual(row(curtain, 32))
-        expect(west.geometry.index!.count).toBe((arch.westEstuary.length - 1 - tiers.length) * 18 * 6)
+        expect(west.geometry.index!.count).toBe((rows - 1 - tiers.length) * 18 * 6)
       }
     }
     const spray = joint(scene, 'WaterfallSpray') as THREE.InstancedMesh
@@ -279,7 +542,7 @@ describe('五倍群岛实模总装', () => {
       expect(drops.filter(v => v.distanceTo(new THREE.Vector3().copy(p)) < 2.5).length).toBeGreaterThan(0)
   })
 
-  it('泉潭岸石和花丛落在低岸，溪流与潭水外沿下折入土', () => {
+  it('泉潭岸石和花丛落在低岸，干岸下折入土，汇流处沿水面淡出', () => {
     const creeks = joint(scene, 'Creeks')
     const matrix = new THREE.Matrix4(), point = new THREE.Vector3()
     const banks = ['BambooCreek', 'Runout', 'Aqueduct', 'WestEstuary', 'MapleCreek']
@@ -302,15 +565,27 @@ describe('五倍群岛实模总装', () => {
       const g = (mesh as THREE.Mesh).geometry, p = g.attributes.position
       const used = new Set(g.index!.array)
       const rows = pool ? 48 : p.count / 19
+      if (pool) expect(p.count).toBe(1 + 9 * rows)
+      const depths = g.getAttribute('depth')
+      expect(depths.count).toBe(p.count)
       expect(Number.isInteger(rows)).toBe(true)
       for (let i = 0; i < (pool ? rows : rows * 2); i++) {
-        const rim = pool ? i + 1 : Math.floor(i / 2) * 17 + (i % 2) * 16
-        const edge = (pool ? 49 : rows * 17) + i
+        const rim = pool ? p.count - 2 * rows + i : Math.floor(i / 2) * 17 + (i % 2) * 16
+        const edge = (pool ? p.count - rows : rows * 17) + i
         expect(used.has(edge)).toBe(true)
         const x = p.getX(edge), z = p.getZ(edge)
-        expect(Math.hypot(p.getX(rim) - x, p.getZ(rim) - z)).toBeCloseTo(.28, 4)
-        expect(p.getY(edge)).toBeLessThanOrEqual(p.getY(rim) - .379)
-        expect(p.getY(edge)).toBeLessThan(terrainHeight(x, z))
+        expect(Math.hypot(p.getX(rim) - x, p.getZ(rim) - z)).toBeCloseTo(.1, 4)
+        const drop = p.getY(rim) - p.getY(edge)
+        if (terrainHeight(x, z) > p.getY(rim) - .12) {
+          expect(drop).toBeCloseTo(.12, 4)
+          expect(p.getY(edge)).toBeLessThan(terrainHeight(x, z))
+        } else expect(drop).toBeCloseTo(0, 4)
+        // Dry banks clip against the bed. In open water the outer UV
+        // must reach the transparent end of the shallow-water wash.
+        const depth = Math.max(0, p.getY(edge) - terrainHeight(x, z))
+        expect(depths.getX(edge)).toBeCloseTo(depth, 4)
+        const uv = g.getAttribute('uv')
+        expect(pool ? Math.hypot(uv.getX(edge), uv.getY(edge)) : Math.abs(uv.getX(edge))).toBeGreaterThan(1)
       }
     }
     process.stdout.write(`两处泉岸接地实例 ${counts.join(' / ')}\n`)
@@ -421,7 +696,7 @@ describe('五倍群岛实模总装', () => {
     expectClearCanopy(climber, eyes, new THREE.Vector3(climber.x, climber.y + .95, climber.z))
   })
 
-  it('全图十五种原型、乔木间距、八点根圈和实际根尖全数复核', () => {
+  it('全图二十一种原型、乔木间距、八点根圈和实际根尖全数复核', () => {
     const counts: Record<string, number> = {}, faults: string[] = []
     const matrix = new THREE.Matrix4(), tip = new THREE.Vector3()
     const trees: THREE.Vector3[] = []
@@ -443,10 +718,16 @@ describe('五倍群岛实模总装', () => {
       for (let i = 0; i < batch.count; i++) {
         batch.getMatrixAt(i, matrix)
         const p = new THREE.Vector3().setFromMatrixPosition(matrix), { x, y, z } = p
-        const key = [Math.floor(x / 64), Math.floor(z / 64)].join(',')
+        const size = batch.name === 'Sunflower' ? 12 : groundCover.includes(batch.name) ? 24 : tree ? 128 : 64
+        const key = [size, Math.floor(x / size), Math.floor(z / size)].join(',')
         if (tile && key !== tile) faults.push('mixed tiles')
         tile = key
-        if (Math.abs(y - terrainHeight(x, z)) > .00002) faults.push(batch.name + ' base')
+        const sink = terrainHeight(x, z) - y
+        if (batch.name === 'FallenLeaves') {
+          if (Math.abs(sink - .0035) > .01002) faults.push('litter plane')
+        } else if (batch.name === 'HydrangeaBush' && sampleEcology(x, z).hydrangeaSlope > .24) {
+          if (sink < .07998 || sink > .14002) faults.push('hillside bush base')
+        } else if (Math.abs(sink) > .00002) faults.push(batch.name + ' base')
         if (batch.name === 'Sunflower' && (Math.abs(x - sunflowerMeadow.x) > sunflowerMeadow.halfWidth ||
           Math.abs(z - sunflowerMeadow.z) > sunflowerMeadow.halfDepth)) faults.push('flower outside meadow')
         if (!tree) continue
@@ -457,7 +738,7 @@ describe('五倍群岛实模总装', () => {
         if (distanceToBath(p) <= 10.8) faults.push('bath blocked ' + batch.name)
         if (archipelago.hikerCamps.some(site => layout.distance(site, p) < 7.4) ||
           cliffLedges.some(site => layout.distance(site, p) < 6.2) ||
-          sites.some(site => layout.distance(site, p) <= (y >= 110 ? 7.4 : 6.5)))
+          [...sites, ...Object.values(buildings)].some(site => layout.distance(site, p) <= 7.4))
           faults.push(`${batch.name} in camera clearance at ${x}, ${z}`)
         const rim = validateGrounding(x, z, .85, .55)
         const radius = Math.max(1.28, rootRadius * matrix.getMaxScaleOnAxis() * 1.15)
@@ -465,7 +746,7 @@ describe('五倍群岛实模总装', () => {
         maxDrop = Math.max(maxDrop, outer.drop)
         if (!rim.ok || !validateGrounding(x, z, 1, .55).ok || !outer.ok)
           faults.push(JSON.stringify({ x, y, z, rim }))
-        if (batch.name === 'SugiCedar' && (y < 115 || y > 174)) faults.push('cedar altitude')
+        if (batch.name === 'SugiCedar' && (y < 92 || y > 174)) faults.push('cedar altitude')
         for (const j of roots) {
           tip.fromBufferAttribute(positions, j).applyMatrix4(matrix)
           if (tip.y >= terrainHeight(tip.x, tip.z)) faults.push('exposed root ' + batch.name)
@@ -480,23 +761,30 @@ describe('五倍群岛实模总装', () => {
       }
     }
     process.stdout.write(`乔木 ${trees.length}，最大根圈高差 ${maxDrop.toFixed(3)} m，最小间距 ${closest.toFixed(3)} m\n`)
-    expect(Object.keys(counts)).toHaveLength(15)
-    expect(counts.MeadowGrass).toBeGreaterThanOrEqual(2800)
-    expect(counts.MeadowGrass).toBeLessThanOrEqual(4000)
-    const grass = scene.getObjectsByProperty('name', 'MeadowGrass') as THREE.InstancedMesh[]
+    const total = groundCover.reduce((n, name) => n + counts[name], 0)
+    process.stdout.write(`地被 ${total}，各类实测 ${JSON.stringify(counts)}\n`)
+    expect(Object.keys(counts)).toHaveLength(21)
+    expect(total).toBeGreaterThanOrEqual(9500)
+    expect(total).toBeLessThanOrEqual(13500)
+    const grass = scene.children.filter((o): o is THREE.InstancedMesh =>
+      o instanceof THREE.InstancedMesh && groundCover.includes(o.name))
     expect(new Set(grass.map(g => g.userData.island))).toEqual(new Set(islandIds))
     const tufts: THREE.Vector3[] = []
     for (const g of grass) {
       expect(g.isInstancedMesh).toBe(true)
       const material = g.material as THREE.ShaderMaterial
       expect(material.uniforms.sway.value).toBeGreaterThan(0)
-      expect(material.vertexShader).toContain('smoothstep(0.10, 0.48, rawLocalY)')
+      expect(material.vertexShader).toContain('smoothstep(swayStart, swayHeight, rawLocalY)')
       const p = g.geometry.attributes.position
-      const roots = Array.from({ length: p.count }, (_, i) => i).filter(i => p.getY(i) < -.089)
+      const bottom = Math.min(...Array.from({ length: p.count }, (_, i) => p.getY(i)))
+      const roots = Array.from({ length: p.count }, (_, i) => i).filter(i => p.getY(i) <= bottom + .001)
       expect(roots.length).toBeGreaterThan(0)
       for (let i = 0; i < g.count; i++) {
         g.getMatrixAt(i, matrix)
-        tufts.push(new THREE.Vector3().setFromMatrixPosition(matrix))
+        const pt = new THREE.Vector3().setFromMatrixPosition(matrix)
+        tufts.push(pt)
+        if (archipelago.waterSurfaceAt(pt.x, pt.z) !== undefined || pt.y < sampleEcology(pt.x, pt.z).waterLevel)
+          faults.push('submerged ' + g.name)
         for (const j of roots) {
           tip.fromBufferAttribute(p, j).applyMatrix4(matrix)
           if (tip.y >= terrainHeight(tip.x, tip.z)) faults.push('exposed grass root')
@@ -514,11 +802,180 @@ describe('五倍群岛实模总装', () => {
       })
       expect(border.length, JSON.stringify(b)).toBeGreaterThan(8)
     }
-    expect(trees.length).toBeGreaterThan(1000)
+    expect(trees.length).toBeGreaterThanOrEqual(820)
+    expect(trees.length).toBeLessThanOrEqual(1050)
     expect(counts.Sunflower).toBeGreaterThan(400)
     expect(closest).toBeGreaterThanOrEqual(3.8)
     expect(faults.slice(0, 10)).toEqual([])
   }, 15000)
+
+  it('全部地被按水道和池岸实测水位排斥，落叶每簇八片逐顶点贴地', () => {
+    const g = (model('flora', 'FallenLeaves') as THREE.Mesh).geometry, leaves = components(g)
+    expect(leaves).toHaveLength(8)
+    const courses = [layout.bambooCreek, layout.millFeeder, layout.aqueductPath, layout.westEstuary, layout.mapleCreek]
+    const m = new THREE.Matrix4(), v = new THREE.Vector3()
+    let checked = 0, wet = 0, clusters = 0, autumn = 0, landing = 0, floating = 0, buried = 0
+    let highestLow = -Infinity, lowestHigh = Infinity, shortGrass = 0
+    scene.updateMatrixWorld()
+    // Also project onto the actual water triangles: a curved reach, pool
+    // mouth or transition between two cross-sections can miss a line test.
+    const ray = new THREE.Raycaster(new THREE.Vector3(), new THREE.Vector3(0, -1, 0))
+    const waterMeshes = joint(scene, 'Creeks').children.filter((o): o is THREE.Mesh =>
+      o instanceof THREE.Mesh && !!o.geometry.attributes.flow && !!o.geometry.attributes.depth)
+      .map(mesh => ({ mesh, box: new THREE.Box3().setFromObject(mesh) }))
+    expect(waterMeshes.some(({ mesh }) => mesh.name === 'KoiPool')).toBe(true)
+    expect(waterMeshes.some(({ mesh }) => mesh.name === 'MillFeeder')).toBe(true)
+    const underwater: string[] = []
+    scene.traverse(mesh => {
+      if (!(mesh instanceof THREE.InstancedMesh) || !groundCover.includes(mesh.name)) return
+      for (let i = 0; i < mesh.count; i++) {
+        mesh.getMatrixAt(i, m)
+        m.premultiply(mesh.matrixWorld)
+        const { x, y, z } = v.setFromMatrixPosition(m)
+        let level = archipelago.waterSurfaceAt(x, z) ?? 0
+        for (const course of courses) {
+          const water = archipelago.channel(x, z, course)
+          if (water.distance < 3.6) level = Math.max(level, water.level)
+        }
+        for (const pool of archipelago.inlandPools) {
+          if (Math.hypot((x - pool.x) / (pool.rx + .5), (z - pool.z) / (pool.rz + .5)) <= 1)
+            level = Math.max(level, pool.y)
+        }
+        checked++
+        if (y <= level + .02 || y < sampleEcology(x, z).waterLevel) wet++
+        for (const { mesh: water, box } of waterMeshes) {
+          if (x < box.min.x || x > box.max.x || z < box.min.z || z > box.max.z || y >= box.max.y) continue
+          ray.ray.origin.set(x, box.max.y + 1, z)
+          const hit = ray.intersectObject(water, false)[0]
+          if (hit && hit.point.y > y) underwater.push(`${mesh.name} @ ${x},${z} below ${water.name}`)
+        }
+        const dx = x - sunflowerMeadow.x, dz = z - sunflowerMeadow.z
+        if (['GrassTuftSoft', 'CloverPatch'].includes(mesh.name) && Math.abs(dx) < sunflowerMeadow.halfWidth &&
+          Math.abs(dz) < sunflowerMeadow.halfDepth && m.getMaxScaleOnAxis() <= .68) {
+          expect(m.getMaxScaleOnAxis()).toBeGreaterThanOrEqual(.45)
+          expect(Math.abs(dz - .61 * Math.sin(dx * .22))).toBeGreaterThanOrEqual(1.25)
+          shortGrass++
+        }
+        if (mesh.name !== 'FallenLeaves') continue
+        clusters++
+        if (mesh.userData.island === 'autumn') autumn++
+        if (Math.hypot(x - 272, z - 108.5) < 13) landing++
+        for (const part of leaves) {
+          let low = Infinity, high = -Infinity
+          for (const j of part) {
+            v.fromBufferAttribute(mesh.geometry.attributes.position, j).applyMatrix4(m)
+            const gap = v.y - terrainHeight(v.x, v.z)
+            low = Math.min(low, gap)
+            high = Math.max(high, gap)
+          }
+          highestLow = Math.max(highestLow, low)
+          lowestHigh = Math.min(lowestHigh, high)
+          if (low > .01) floating++
+          if (high < .004) buried++
+        }
+      }
+    })
+    console.info('地被、水位违规、落叶片数、悬空、埋没、最高接地点、最低露出点 (m)', checked, wet,
+      clusters * leaves.length, floating, buried, highestLow, lowestHigh)
+    console.info('秋岛落叶、近港落叶、向日葵田矮草', autumn, landing, shortGrass)
+    expect(checked).toBeGreaterThan(12000)
+    expect(wet).toBe(0)
+    expect(underwater).toEqual([])
+    expect(autumn / 1303).toBeGreaterThanOrEqual(1.8)
+    expect(autumn / 1303).toBeLessThanOrEqual(2.4)
+    expect(landing).toBeGreaterThan(40)
+    expect(shortGrass).toBeGreaterThanOrEqual(120)
+    expect(shortGrass).toBeLessThanOrEqual(180)
+    expect(floating).toBe(0)
+    expect(buried).toBe(0)
+    expect(highestLow).toBeLessThanOrEqual(.008)
+    expect(lowestHigh).toBeGreaterThanOrEqual(.004)
+  })
+
+  it('四季林相、紫阳花坡、沙草和湿岸芦苇按实际坐标分布，植被各批次独立染色', () => {
+    const matrix = new THREE.Matrix4(), tint = new THREE.Color()
+    const counts: Record<string, number> = {}, faults: string[] = []
+    const add = (key: string) => { counts[key] = (counts[key] ?? 0) + 1 }
+    const winds: Record<string, number[]> = {
+      Sunflower: [.34, .08, 1.05], DuneGrass: [.34, .08, 1.05], WatersideReeds: [.34, .08, 1.05],
+      SusukiPlume: [.34, .08, 1.05], LushShrub: [.14, .18, 1.05], TeaHedge: [.14, .18, 1.05],
+      HydrangeaBush: [.14, .18, 1.05], FallenLeaves: [.02, 0, .06],
+    }
+    for (const mesh of scene.children) {
+      if (!(mesh instanceof THREE.InstancedMesh) || !mesh.userData.island || mesh.name.endsWith('Rock')) continue
+      const name = mesh.name, id = mesh.userData.island
+      const paint = mesh.material as THREE.ShaderMaterial
+      const { sway, swayStart, swayHeight } = paint.uniforms
+      expect([sway.value, swayStart.value, swayHeight.value], name).toEqual(
+        treeNames.has(name) ? [1, .65, 4.8] : winds[name] ?? [.22, .04, .42])
+      expect(paint.defines.CAMERA_OCCLUDER === 1).toBe(treeNames.has(name))
+      expect(mesh.instanceColor?.count).toBe(mesh.count)
+      if (!treeNames.has(name)) expect(mesh.userData.noReflect).toBe(true)
+      const ground = mesh.geometry.getAttribute('instanceGround')
+      if (grasses.includes(name)) {
+        expect(ground).toBeInstanceOf(THREE.InstancedBufferAttribute)
+        expect(ground.count).toBe(mesh.count)
+        expect(paint.fragmentShader).toContain('mix(base, vGround, 0.78 * root)')
+      }
+      for (let i = 0; i < mesh.count; i++) {
+        mesh.getMatrixAt(i, matrix)
+        mesh.getColorAt(i, tint)
+        const { x, y, z } = new THREE.Vector3().setFromMatrixPosition(matrix)
+        const field = sampleEcology(x, z)
+        add(id + '/' + name)
+        if (field.island !== id) faults.push('island ' + name)
+        if (name !== 'FallenLeaves' && field.foliageTint.some((v, c) => Math.abs(tint.toArray()[c] - v) > 1e-6))
+          faults.push('tint ' + name)
+        if (grasses.includes(name) && field.groundPigment.some((v, c) => Math.abs(ground.getComponent(i, c) - v) > 1e-6))
+          faults.push('ground ' + name)
+        if (name === 'FallenLeaves') {
+          if (id === 'spring' && Math.abs(tint.r - 1.06) < 1e-5 && tint.g >= .8 && tint.g <= .92 && tint.b >= .86 && tint.b <= .95) add('pink')
+          else if (id === 'autumn' && Math.abs(tint.r - 1.08) < 1e-5) {
+            if (tint.g >= .28 && tint.g <= .42 && Math.abs(tint.b - .18) < 1e-5) add('red')
+            else if (tint.g >= .82 && tint.g <= .94 && Math.abs(tint.b - .22) < 1e-5) add('gold')
+            else faults.push('autumn litter')
+          } else faults.push('petals')
+        }
+        if (name === 'HydrangeaBush' && id === 'main' && x >= 52 && x <= 164 && z >= -164 && z <= -46 && y >= 36 && y <= 68 &&
+          field.hydrangeaSlope > .32) {
+          add('cliff')
+          const gap = layout.road(x, z).distance
+          if (x >= 68 && x <= 158 && z >= -158 && z <= -62 && y <= 58 && gap >= 2.35 && gap <= 7.5) {
+            add('roadside')
+            if (Math.hypot(x - 114, z + 92) < 18) add('nearby')
+          }
+          const p = mesh.geometry.attributes.position, tip = new THREE.Vector3()
+          for (let j = 0; j < p.count; j++) if (p.getY(j) <= -.379) {
+            tip.fromBufferAttribute(p, j).applyMatrix4(matrix)
+            if (tip.y >= terrainHeight(tip.x, tip.z)) faults.push('exposed hydrangea root')
+          }
+          if (layout.distance({ x, z }, layout.lookout) < 18) add('lookout')
+          if (layout.distance({ x, z }, cliffLedges[1]) < 18) add('ledge')
+          if (layout.road(x, z).distance < 2 || (Math.abs(x - layout.lookout.x) < layout.lookout.width / 2 &&
+            Math.abs(z - layout.lookout.z) < layout.lookout.depth / 2)) faults.push('blocked lookout')
+        }
+        if (field.biome === 'coastal_dune' && name === 'DuneGrass') add('sand')
+        if (field.biome === 'coastal_dune' && name === 'MeadowGrass') faults.push('beach daisies')
+        if (field.biome === 'riparian_moss' && name === 'WatersideReeds') add('bank')
+        if (id === 'main' && y >= 122 && name === 'SusukiPlume') add('ridge')
+        if (name === 'CoastalPine' && id !== 'main' && field.windExposure <= .68) faults.push('sheltered pine')
+        if (treeNames.has(name)) add(id + '/trees')
+      }
+    }
+    process.stdout.write(`东崖紫阳花 ${counts.cliff}，湿岸芦苇 ${counts.bank}，高山芒草 ${counts.ridge}，落樱/枫叶/银杏 ${counts.pink}/${counts.red}/${counts.gold}\n`)
+    expect(faults.slice(0, 10)).toEqual([])
+    expect(counts.cliff).toBeGreaterThanOrEqual(100)
+    expect(counts.cliff).toBeLessThanOrEqual(120)
+    console.info('东坡路侧绣球、审片机位 18 m 内绣球', counts.roadside, counts.nearby)
+    expect(counts.roadside).toBeGreaterThanOrEqual(30)
+    expect(counts.nearby).toBeGreaterThanOrEqual(3)
+    expect(counts.lookout).toBeGreaterThan(2)
+    expect(counts.ledge).toBeGreaterThan(2)
+    for (const name of ['autumn/AutumnMaple', 'autumn/GoldenGinkgo', 'spring/WeepingSakura', 'autumn/SusukiPlume',
+      'sand', 'bank', 'ridge', 'pink', 'red', 'gold']) expect(counts[name], name).toBeGreaterThan(25)
+    expect(counts['autumn/MeadowGrass'] ?? 0).toBe(0)
+    for (const id of ['spring', 'autumn']) expect((counts[id + '/CoastalPine'] ?? 0) / counts[id + '/trees']).toBeLessThanOrEqual(.12)
+  })
 
   it('远处实例降低三角形数，靠近时恢复原型并保留相同根部缓冲', () => {
     const grove = scene.children.find(m => m instanceof THREE.InstancedMesh && m.name === 'WeepingSakura') as THREE.InstancedMesh
@@ -548,16 +1005,18 @@ describe('五倍群岛实模总装', () => {
     expect(grove.geometry === far).toBe(true)
   })
 
-  it('按包围球边缘切换杉树和向日葵，草花无投影，跨过可视边界后可恢复', () => {
-    for (const [name, limit, range] of [['SugiCedar', 108, Infinity], ['Sunflower', 44, 165], ['MeadowGrass', 85, 86]] as const) {
-      const mesh = joint(scene, name) as THREE.InstancedMesh
+  it('大树分块限制细节半径，草花无投影，跨过可视边界后可恢复', () => {
+    for (const [name, limit, range] of [['SugiCedar', 108, Infinity], ['Sunflower', 18, 165], ['GrassTuftSoft', 14, 62],
+      ['MeadowGrass', 32, 62], ['TeaHedge', 42, 175], ['LushShrub', 42, 175], ['HydrangeaBush', 42, 175], ['MossRock', 42, 175]] as const) {
+      const mesh = scene.children.find(o => o.name === name && o.userData.island) as THREE.InstancedMesh
       const sphere = mesh.boundingSphere!
+      const radius = name === 'Sunflower' ? 0 : name === 'SugiCedar' ? Math.min(48, sphere.radius) : sphere.radius
       const view = (gap: number) => {
         camera.position.copy(sphere.center)
-        camera.position.y += sphere.radius + gap
+        camera.position.y += gap + radius
         update(.05)
-        expect(mesh.layers.mask).toBe(name === 'SugiCedar' && gap <= 56 ? 5 : 1)
-        expect(mesh.visible).toBe(gap <= range)
+        expect(mesh.layers.mask).toBe(name === 'SugiCedar' && gap + radius <= sphere.radius + 56 ? 5 : 1)
+        expect(mesh.visible).toBe(gap + radius <= range + sphere.radius)
         return mesh.geometry
       }
       const full = view(0)
@@ -565,16 +1024,67 @@ describe('五倍群岛实模总装', () => {
       const far = view(limit + .01)
       expect(far.index!.count).toBeLessThan(full.index!.count)
       expect(far.attributes.position).toBe(full.attributes.position)
-      if (Number.isFinite(range)) { view(range - .01); view(range + .01) }
+      if (grasses.includes(name)) expect(far.attributes.instanceGround).toBe(full.attributes.instanceGround)
+      if (name === 'GrassTuftSoft') expect(far.index!.count / 3).toBeLessThanOrEqual(36)
+      if (name === 'Sunflower') {
+        expect(view(41.99)).toBe(far)
+        expect(view(42.01).index!.count).toBeLessThan(far.index!.count)
+      }
+      if (Number.isFinite(range)) {
+        const cutoff = range + (name === 'Sunflower' ? sphere.radius : 0)
+        view(cutoff - .01)
+        view(cutoff + .01)
+      }
       else {
-        view(56.01)
-        view(55.99)
+        view(56.01 + sphere.radius - radius)
+        view(55.99 + sphere.radius - radius)
+        expect(view(185.01)).toBe(mesh.userData.reflectGeometry)
         expect(view(185.01).index!.count).toBeLessThan(far.index!.count)
       }
       expect(view(0)).toBe(full)
     }
     camera.position.set(0, 0, 0)
     update(.06)
+  })
+
+  it('试飞坡向日葵保留降落带，三档株高、泊松间距和双级细节使同屏面数下降六成', () => {
+    const lens = new THREE.PerspectiveCamera(54, 16 / 9, .1, 500)
+    lens.position.copy(flightHill).add(new THREE.Vector3(-4, 3, 0))
+    lens.lookAt(new THREE.Vector3().copy(sunflowerMeadow))
+    lens.updateMatrixWorld()
+    const view = new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(lens.projectionMatrix, lens.matrixWorldInverse))
+    camera.position.copy(lens.position)
+    update(.065)
+    const matrix = new THREE.Matrix4(), pt = new THREE.Vector3()
+    const flowers: THREE.Vector3[] = [], sizes = [0, 0, 0]
+    const prototype = (model('flora', 'Sunflower') as THREE.Mesh).geometry
+    let full = 0, lod = 0, gap = Infinity
+    for (const mesh of scene.getObjectsByProperty('name', 'Sunflower') as THREE.InstancedMesh[]) {
+      if (view.intersectsSphere(mesh.boundingSphere!)) {
+        full += prototype.index!.count / 3 * mesh.count
+        if (mesh.visible) lod += mesh.geometry.index!.count / 3 * mesh.count
+      }
+      for (let i = 0; i < mesh.count; i++) {
+        mesh.getMatrixAt(i, matrix)
+        pt.setFromMatrixPosition(matrix)
+        const dx = pt.x - sunflowerMeadow.x, dz = pt.z - sunflowerMeadow.z
+        expect(Math.abs(dz - .61 * Math.sin(dx * .22))).toBeGreaterThan(1.18)
+        for (const p of flowers) gap = Math.min(gap, layout.distance(p, pt))
+        flowers.push(pt.clone())
+        const size = matrix.getMaxScaleOnAxis()
+        if (size >= .58 && size <= .76) sizes[0]++
+        if (size >= .82 && size <= 1.02) sizes[1]++
+        if (size >= 1.05 && size <= 1.34) sizes[2]++
+      }
+    }
+    process.stdout.write(`试飞坡向日葵面数 ${full} → ${lod}，减少 ${((1 - lod / full) * 100).toFixed(1)}%\n`)
+    expect(gap).toBeGreaterThanOrEqual(.739)
+    expect(Math.min(...sizes)).toBeGreaterThan(20)
+    expect(sizes.reduce((a, b) => a + b)).toBe(flowers.length)
+    expect(lod).toBeGreaterThan(0)
+    expect(lod).toBeLessThan(full * .4)
+    camera.position.set(0, 0, 0)
+    update(.066)
   })
 
   it('出生与云顶远眺的 16:9 视锥内核算植被三角形', () => {
@@ -807,13 +1317,116 @@ describe('五倍群岛实模总装', () => {
     const veil = plane(1350)
     expect(veil.position.toArray()).toEqual([0, 148, -120])
     expect(veil.material.uniforms.cloudCover.value).toBeGreaterThan(.5)
-    const coast = plane(3600).material.uniforms.coast.value.image
+    const sea = plane(3600).material.uniforms, coast = sea.coast.value.image
     expect([coast.width, coast.height]).toEqual([1024, 1024])
-    const pixel = (n: number) => Math.floor((n + 640) / 1.25)
+    expect(sea.coast.value.format).toBe(THREE.RGFormat)
+    expect(sea.coast.value.type).toBe(THREE.HalfFloatType)
+    expect(sea.gate.value.toArray()).toEqual([layout.seaGate.x, layout.seaGate.z])
+    expect(sea.pillars.value.map((v: THREE.Vector3) => v.toArray())).toEqual(seaArchPillars.map(p => [p.x, p.z, p.radius]))
+    const pixel = (n: number) => Math.floor(n / .75 + 512)
     for (const { x, z } of [...seaArchPillars, ...docks.map(d => ({ x: d.x, z: d.start })), layout.seaGate]) {
-      expect(coast.data[pixel(z) * 1024 + pixel(x)]).toBeLessThan(100)
+      const index = 2 * (pixel(z) * 1024 + pixel(x))
+      const p = sampleEcology((pixel(x) - 511.5) * .75, (pixel(z) - 511.5) * .75)
+      expect(THREE.DataUtils.fromHalfFloat(coast.data[index])).toBeCloseTo(THREE.MathUtils.clamp(p.coastDistance, -12, 12), 1)
+      if (p.coastDistance > -12)
+        expect(THREE.DataUtils.fromHalfFloat(coast.data[index + 1])).toBeCloseTo(Math.max(0, -p.elevation), 1)
     }
     update(12)
     for (const name of visible) expect(joint(scene, name).visible).toBe(false)
+  })
+
+  it('旋风花、横风、笛声和拾果按状态切换，风带与光羽不参与镜像', () => {
+    const bud = world.props.buds[0], chime = world.props.chimes[0], fruit = world.props.pickups[0]
+    const hiker = new PlayerPhysics(fruit.site), rewards = new Set<string>()
+    const advance = (seconds: number) => world.update(hiker, seconds, camera, hiker, { rewards })
+    const petals = joint(scene, 'WindPetals') as THREE.InstancedMesh
+    const ribbons = world.windRings, matrix = new THREE.Matrix4()
+    expect(scene.getObjectByName('WindRings')).toBeUndefined()
+    expect(ribbons.geometry).not.toBeInstanceOf(THREE.RingGeometry)
+    expect(ribbons.geometry.index!.count).toBeGreaterThan(600)
+    for (const mesh of [petals, ribbons, joint(scene, 'FlowerVortex'), joint(scene, 'PuffFruitAura')])
+      expect(mesh.userData.noReflect).toBe(true)
+    advance(20)
+    expect(ribbons.count).toBe(0)
+    hiker.awake.add(bud.site.id)
+    advance(20.1)
+    expect(ribbons.count).toBe(3)
+    expect(petals.count).toBe(21)
+    ribbons.getMatrixAt(0, matrix)
+    expect(matrix.elements[5]).toBeCloseTo(hiker.flowerLift(bud.site))
+    expect(joint(scene, 'FlowerVortex').visible).toBe(true)
+    const bronze = joint(chime, 'ChimeStand_Pigment') as THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>
+    expect(bronze.material.uniforms.ringing.value).toBe(0)
+    hiker.awake.add(winds[0].id)
+    advance(20.2)
+    expect(bronze.material.uniforms.ringing.value).toBe(1)
+    expect(ribbons.count).toBe(6)
+    ribbons.getMatrixAt(3, matrix)
+    expect(new THREE.Vector3(0, 0, 1).applyMatrix4(matrix).x).toBeCloseTo(winds[0].to.x, 3)
+    hiker.song = 1
+    advance(20.3)
+    expect(ribbons.count).toBe(9)
+    expect(fruit.root.children.some(node => node instanceof THREE.Mesh && node.geometry instanceof THREE.RingGeometry)).toBe(false)
+    const start = fruit.root.position.clone()
+    rewards.add(fruit.site.id)
+    advance(20.4)
+    expect(fruit.root.visible).toBe(true)
+    expect(fruit.root.position.distanceTo(start)).toBeCloseTo(0)
+    advance(20.725)
+    expect(fruit.progress).toBeCloseTo(.5)
+    expect(fruit.root.position.distanceTo(start)).toBeGreaterThan(.2)
+    hiker.x += 1.2
+    advance(21)
+    expect(fruit.root.position.distanceTo(new THREE.Vector3(hiker.x, hiker.y + .95, hiker.z))).toBeLessThan(.23)
+    advance(21.06)
+    expect(fruit.root.visible).toBe(false)
+    update(21.2)
+    expect(ribbons.visible || petals.visible).toBe(false)
+    advance(21.3)
+    rewards.clear()
+    advance(21.4)
+    expect(fruit.root.scale.x).toBeGreaterThan(0)
+    hiker.song = 0
+    hiker.awake.clear()
+    update(21.5)
+  })
+
+  it('两岛落花落叶有弧度并遍布林冠，雾团面向镜头，港口保留三枚小风铃', () => {
+    for (const name of ['Particles-spring', 'Particles-autumn', 'Particles-autumn-ginkgo']) {
+      const mesh = joint(scene, name) as THREE.InstancedMesh
+      expect(mesh.userData.noReflect).toBe(true)
+      expect(mesh.geometry).not.toBeInstanceOf(THREE.IcosahedronGeometry)
+      mesh.geometry.computeBoundingBox()
+      expect(mesh.geometry.boundingBox!.getSize(new THREE.Vector3()).z).toBeGreaterThan(.1)
+      const bounds = new THREE.Box3(), m = new THREE.Matrix4()
+      for (let i = 0; i < mesh.count; i++) {
+        mesh.getMatrixAt(i, m)
+        bounds.expandByPoint(new THREE.Vector3().setFromMatrixPosition(m))
+      }
+      const span = bounds.getSize(new THREE.Vector3())
+      expect(Math.min(span.x, span.z)).toBeGreaterThan(115)
+    }
+    for (const name of ['Particles-steam', 'CurrySteam', 'WaterfallSpray']) {
+      const mesh = joint(scene, name) as THREE.InstancedMesh
+      expect(mesh.geometry).toBeInstanceOf(THREE.PlaneGeometry)
+      expect(mesh.geometry.getAttribute('age').count).toBe(mesh.count)
+      expect(mesh.userData.noReflect).toBe(true)
+      const material = mesh.material as THREE.ShaderMaterial
+      expect(material.vertexShader).toContain('center.xy += offset')
+      expect(material.fragmentShader).toContain('smoothstep')
+      expect(material.depthWrite).toBe(false)
+    }
+    for (const name of ['LightShaft', 'DappledSunlight']) {
+      const objects = scene.getObjectsByProperty('name', name)
+      expect(objects).toHaveLength(layout.sunbeams.length)
+      expect(objects.every(o => o.userData.noReflect)).toBe(true)
+    }
+    const birds = scene.getObjectsByProperty('name', 'ShimaEnaga')
+    expect(birds).toHaveLength(8)
+    for (const bird of birds) expect(bird.scale.toArray()).toEqual([.42, .42, .42])
+    const bells = joint(scene, 'LiyinChimes').getObjectsByProperty('name', 'EdoChime')
+      .filter(bell => Math.abs(bell.position.z - docks[0].start) < .1)
+    expect(bells).toHaveLength(3)
+    for (const bell of bells) expect(bell.scale.x).toBeCloseTo(.44)
   })
 })

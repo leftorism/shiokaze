@@ -48,6 +48,20 @@ describe('Blender GLB → 水粉着色器', () => {
       'OnsenRyokan_Glass', 'ShishiOdoshi_Glass', 'HinokiBath_Glass', 'SeaGlass_Glass', 'DriftBottle_Glass']))
   })
 
+  it('植物库包含二十一种独立原型，地表草本保留入土段和轻量面数', () => {
+    const root = model('flora', 'Scene')
+    expect(root.children).toHaveLength(21)
+    for (const name of ['GrassTuftSoft', 'CloverPatch', 'DuneGrass', 'WatersideReeds', 'SusukiPlume', 'FallenLeaves']) {
+      const mesh = joint(root, name) as THREE.Mesh
+      expect(mesh.parent).toBe(root)
+      // Budget the authored blades and seed heads independently of runtime LOD.
+      expect(mesh.geometry.index!.count / 3, name).toBeLessThanOrEqual(name === 'GrassTuftSoft' ? 105 : 185)
+      mesh.geometry.computeBoundingBox()
+      expect(mesh.geometry.boundingBox!.min.y).toBeLessThan(0)
+      expect(mesh.geometry.hasAttribute('instanceGround')).toBe(false)
+    }
+  })
+
   it('扩充库保留生灵、营地和波波，海萤发光件使用独立材质', () => {
     const root = model('expansion', 'Scene')
     for (const id of ['CloudButterfly', 'HermitCrab', 'SeaFireflyCluster', 'CampfirePot', 'Nami'])
@@ -79,6 +93,31 @@ describe('Blender GLB → 水粉着色器', () => {
     expect(copy.parent).toBe(parent)
     expect(joint(copy, 'PinwheelPetal').parent).toBe(copy)
     expect(joint(copy, 'PinwheelPetal')).not.toBe(flower.petals[0])
+    flower.update(2, false)
+    expect(flower.root.quaternion.toArray().every(Number.isFinite)).toBe(true)
+    flower.update(2.01, true)
+    const start = flower.rotor.rotation.y
+    flower.update(2.21, true)
+    const peak = flower.petals[0].rotation.x
+    const disk = joint(flower.root, 'PinwheelStem_Pigment') as THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>
+    expect(disk.material.uniforms.spin.value).toBe(flower.rotor.rotation.y)
+    expect(Math.abs(flower.root.rotation.z)).toBeGreaterThan(.001)
+    expect(flower.rotor.rotation.y - start).toBeGreaterThan(.65)
+    flower.update(3.51, true)
+    expect(peak).toBeGreaterThan(flower.petals[0].rotation.x + .1)
+    expect(flower.petals[0].rotation.x).toBeCloseTo(1.27, 2)
+    expect(flower.root.rotation.z).toBeCloseTo(0, 3)
+    flower.update(5, false)
+    expect(flower.petals[0].rotation.x).toBeCloseTo(.17, 2)
+  })
+
+  it('读档时已领取的灯果不重播吸收动画', () => {
+    const player = new PlayerPhysics()
+    const site = { id: 'fruit-1', x: player.x, y: player.y + .94, z: player.z }
+    const props = createGLBPropsFactory(model).place(new THREE.Scene(), { finds: [site] })
+    props.update(0, { player, rewards: new Set([site.id]) })
+    expect(props.pickups[0].root.visible).toBe(false)
+    expect(props.pickups[0].progress).toBe(1)
   })
 
   it('禾风只切换模型自带的草帽，集合与布尔输入都不会挂载额外模型', () => {
@@ -243,8 +282,9 @@ describe('Blender GLB → 水粉着色器', () => {
     expect(leaves.fragmentShader).toContain('gl_FragCoord')
     expect(leaves.fragmentShader).toContain('world.y > playerFootY + 0.48')
     expect(leaves.fragmentShader).not.toContain('if(dist<3.4) discard;')
-    expect(leaves.fragmentShader).toContain('bayer4(gl_FragCoord.xy)')
-    expect(leaves.fragmentShader).toContain('smoothstep(radius*.58,radius,gap)')
+    expect(leaves.fragmentShader).toContain('fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy)')
+    expect(leaves.fragmentShader).toContain('if (noise >= keep) discard;')
+    expect(leaves.fragmentShader).toContain('along > 0.35 ? smoothstep(radius, radius + .58, gap) : 1.0')
     expect(leaves.fragmentShader).not.toContain('USE_INSTANCING')
     expect(gouache(0xffffff, 'leaves', false)).not.toBe(leaves)
     expect(gouache(0xffffff).defines.CAMERA_OCCLUDER).toBeUndefined()

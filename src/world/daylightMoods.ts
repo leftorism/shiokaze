@@ -1,4 +1,4 @@
-import { Color, MathUtils, Vector3 } from 'three'
+import { Color, MathUtils, Matrix4, type Texture, Vector3 } from 'three'
 
 export const MOODS = ['day', 'sunset', 'night'] as const
 export type DaylightMood = typeof MOODS[number]
@@ -11,9 +11,9 @@ export const CYCLE_SECONDS = 18 * 60
 // literals. Light multipliers can exceed 1 before the gouache highlight rolloff.
 const rgb = (r: number, g: number, b: number) => new Color(r, g, b)
 const palette = {
-  warmTint:       [rgb(1.11, 1.035, .895), rgb(1.24, .765, .425), rgb(.52, .695, .97)],
-  coolShadowTint: [rgb(.36, .60, .79),     rgb(.405, .365, .66), rgb(.245, .395, .69)],
-  shadowLift:     [rgb(.025, .073, .132),  rgb(.068, .047, .13), rgb(.032, .073, .17)],
+  warmTint:       [rgb(1.11, 1.035, .895), rgb(1.26, .84, .48),   rgb(.52, .695, .97)],
+  coolShadowTint: [rgb(.36, .60, .79),     rgb(.36, .42, .78),    rgb(.245, .395, .69)],
+  shadowLift:     [rgb(.025, .073, .132),  rgb(.045, .052, .155), rgb(.032, .073, .17)],
   warmLift:       [rgb(.035, .024, .009),  rgb(.09, .036, .012), rgb(.038, .078, .155)],
   rimTint:        [rgb(.32, .29, .16),     rgb(.52, .23, .09),   rgb(.17, .32, .48)],
   hazeColor:      [rgb(.49, .81, .92),     rgb(.92, .47, .355),  rgb(.13, .275, .515)],
@@ -55,7 +55,11 @@ export type DaylightState = Record<keyof typeof palette, Color> & Record<keyof t
   lanternTint: Color
   fireflyTint: Color
 }
-export type DaylightUniforms = { [K in keyof DaylightState]: { readonly value: DaylightState[K] } }
+export type DaylightUniforms = { [K in keyof DaylightState]: { readonly value: DaylightState[K] } } & {
+  seaReflection: { value: Texture | null }
+  seaReflectionMatrix: { value: Matrix4 }
+  seaReflectionStrength: { value: number }
+}
 
 const stops = { day: new Vector3(1, 0, 0), sunset: new Vector3(0, 1, 0), night: new Vector3(0, 0, 1) }
 // Azimuth from +Z towards +X. The shadow camera follows the moon after dusk.
@@ -106,9 +110,15 @@ export class DaylightController {
     this.state = state
     // Bind once, including scalar uniforms. No material traversal or per-frame allocation.
     const keys = Object.keys(state) as (keyof DaylightState)[]
-    this.uniforms = Object.fromEntries(keys.map(key => [key, {
+    const lighting = Object.fromEntries(keys.map(key => [key, {
       get value() { return state[key] },
-    }])) as DaylightUniforms
+    }])) as Pick<DaylightUniforms, keyof DaylightState>
+    // The sea already spreads this dictionary. Keep render targets out of
+    // the interpolated state and save data, with one set of bindings per world.
+    this.uniforms = {
+      ...lighting, seaReflection: { value: null }, seaReflectionMatrix: { value: new Matrix4() },
+      seaReflectionStrength: { value: 0 },
+    }
   }
 
   reset(mood: DaylightMood = 'day', auto = false) {
@@ -203,9 +213,12 @@ export const daylightSkyGLSL = `
     float high=max(ray.y,0.);
     vec3 color=mix(skyHorizon,skyMid,smoothstep(-.08,.36,high));
     color=mix(color,skyTop,smoothstep(.28,.84,high));
-    vec2 uv=ray.xz/max(.03,high);
-    float streak=wash(uv*vec2(1.4,7.))*.7+wash(uv*vec2(2.5,12.))*.3;
-    color+=.16*(1.-.86*starAlpha)*smoothstep(.55,.87,streak)*smoothstep(.05,.35,high);
+    // A bounded dome mapping avoids the radial stretch of a plane at the horizon.
+    vec2 uv=ray.xz/(.72+high) + vec2(.89,-.45) * seconds * 0.008;
+    vec2 downwind=mat2(.94,.342,-.342,.94)*uv;
+    vec2 crosswind=mat2(.866,-.5,.5,.866)*uv;
+    float streak=.58*wash(downwind*vec2(2.3,5.6))+.42*wash(crosswind*vec2(3.1,7.2)+13.);
+    color+=.105*(1.-.86*starAlpha)*smoothstep(.42,.85,streak)*smoothstep(.07,.42,high);
     color+=sunTint*pow(max(dot(ray,sunDirection),0.),12.);
     if(starAlpha>0. && high>0.) {
       vec2 grid=ray.xz/(1.+high)*84.;
@@ -229,12 +242,23 @@ export const daylightSkyGLSL = `
 // the horizontal bearing of the key light, leaving nearby foam untinted.
 export const daylightSeaGLSL = `
   uniform vec3 seaShallow, seaMid, seaDeep, seaHaze, foamTint, glitterTint, sunDirection;
-  uniform float glitterStrength;
+  uniform vec3 skyHorizon, skyMid, skyTop;
+  uniform float glitterStrength, seaReflectionStrength;
+  uniform mat4 seaReflectionMatrix;
+  uniform sampler2D seaReflection;
   vec3 daylightSeaBase(float shoal) {
     vec3 water=mix(seaShallow,seaMid,smoothstep(0.,8.,shoal));
     return mix(water,seaDeep,smoothstep(5.,28.,shoal));
   }
-  vec3 daylightSeaSurface(vec3 water, vec3 offset, float foam, float wave, float ripple, float flash) {
+  vec3 daylightSeaSurfaceReflect(vec3 water, vec3 offset, float foam, float wave, float ripple, float flash,
+                                 vec3 waterNormal, vec3 reflectedColor, float hasReflection) {
+    vec3 viewDir = -offset / max(length(offset), .001);
+    float fresnel = clamp(0.08 + 0.78 * pow(1.0 - clamp(dot(waterNormal, viewDir), 0.0, 1.0), 3.6), 0.0, 0.84);
+    float high = max(0.0, reflect(-viewDir, waterNormal).y);
+    vec3 sky = mix(skyHorizon, skyMid, smoothstep(-.08, .36, high));
+    sky = mix(sky, skyTop, smoothstep(.28, .84, high));
+    vec3 reflection = mix(sky, reflectedColor, .88 * clamp(hasReflection, 0.0, 1.0));
+    water = mix(water, reflection, fresnel);
     float dist=length(offset.xz);
     float facing=max(0.,dot(offset.xz/max(.001,dist),normalize(sunDirection.xz)));
     float path=glitterStrength*pow(facing,38.);
@@ -243,4 +267,14 @@ export const daylightSeaGLSL = `
     water=mix(water,glitterTint,clamp(glint*(1.-.65*glitterStrength+1.25*path),0.,1.));
     water=mix(water,foamTint,clamp(foam,0.,1.));
     return mix(water,seaHaze,smoothstep(62.,470.,dist));
+  }
+  vec3 daylightSeaSurface(vec3 water, vec3 offset, float foam, float wave, float ripple, float flash) {
+    vec3 waterNormal = normalize(vec3((wave - .5) * .18, 1., (ripple - .5) * .14));
+    vec4 clip = seaReflectionMatrix * vec4(cameraPosition + offset, 1.);
+    vec2 uv = clip.xy / max(clip.w, .001) * .5 + .5;
+    uv += waterNormal.xz * vec2(.045, .095);
+    vec2 border = min(uv, 1.0 - uv);
+    float weight = seaReflectionStrength * step(.001, clip.w) * smoothstep(0., .024, min(border.x, border.y));
+    vec3 reflectedColor = weight > 0.0 ? textureLod(seaReflection, uv, 0.0).rgb : vec3(0.0);
+    return daylightSeaSurfaceReflect(water, offset, foam, wave, ripple, flash, waterNormal, reflectedColor, weight);
   }`

@@ -7,9 +7,11 @@ import * as THREE from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import html from '../index.html?raw'
 import { Expedition } from '../src/game/expedition'
+import { boatDeck } from '../src/player/boatController'
 import { idle, PlayerPhysics, STEP } from '../src/player/playerPhysics'
+import { sugarGliderAvatar } from '../src/player/sugarGliderAvatar'
 import { libraries, model } from '../src/render/models'
-import { gouache, setGouacheAtlas } from '../src/render/pixelRenderer'
+import { gouache, setGouacheAtlas, ShadowCamera, swayDepthMaterial } from '../src/render/pixelRenderer'
 import { travelMap, updateTravelHud } from '../src/ui/journal'
 import { StaminaWheel } from '../src/ui/staminaWheel'
 import { placeGLBInstancedFlora } from '../src/world/glbSceneUpgrade'
@@ -369,7 +371,9 @@ describe('水粉图集、接地与材质兼容性', () => {
     for (const kind of ['solid', 'land', 'cloud', 'leaves', 'painted'] as const) {
       const material = gouache(0x8fbd90, kind)
       expect(material.uniforms.shadowMap).toBe(plain.uniforms.shadowMap)
-      if (kind === 'painted' || kind === 'leaves') {
+      expect(material.defines.LAND_GOUACHE).toBe(kind === 'land' ? 1 : undefined)
+      expect(material.defines.LEAF_LIGHTING).toBe(kind === 'leaves' ? 1 : undefined)
+      if (kind === 'painted' || kind === 'leaves' || kind === 'land') {
         expect(material.defines.USE_GOUACHE_ATLAS).toBe(1)
         expect(material.uniforms.gouacheAtlas).toBe(rooted.uniforms.gouacheAtlas)
       } else expect(material.defines.USE_GOUACHE_ATLAS).toBeUndefined()
@@ -378,6 +382,82 @@ describe('水粉图集、接地与材质兼容性', () => {
     expect(rooted.fragmentShader).toContain('wash(world.xz * 1.85)')
     expect(rooted.fragmentShader).toContain('smoothstep(-0.35, 0.58, rootY)')
     expect(rooted.fragmentShader).toContain('color *= contactAO')
+  })
+
+  it('无 UV 地形以世界米制投影三层水粉，峭壁改用两侧岩层，纸纹在 28 米退净', () => {
+    const land = gouache(0xffffff, 'land')
+    expect(land.vertexColors).toBe(true)
+    expect(land.defines.LAND_GOUACHE).toBe(1)
+    const shader = land.fragmentShader
+    const terrain = shader.split('#ifdef LAND_GOUACHE')[1].split('#else')[0]
+    expect(terrain).not.toContain('vAtlasUv')
+    for (const term of [
+      'STONE_MORTAR = 2.0', 'PLASTER_WALL = 3.0', 'FOLIAGE_DAB = 5.0',
+      'world.xz / period', 'world.zy / period', 'world.xy / period', '1.0 - abs(geometricNormal.y)',
+      'landBrush(FOLIAGE_DAB, 14.0', 'landBrush(FOLIAGE_DAB, 1.6', 'landBrush(PLASTER_WALL, 1.6',
+      'landBrush(STONE_MORTAR, 1.6', 'brushRelief(normal', 'landBrush(PLASTER_WALL, 0.32',
+      '1.0 - smoothstep(8.0, 28.0, dist)',
+    ]) expect(terrain).toContain(term)
+    expect(shader).toContain('base = landGouache(base, geometricNormal, normal, dist)')
+    expect(shader.indexOf('base = landGouache')).toBeLessThan(shader.indexOf('discard;'))
+    expect(shader).toContain('smoothstep(.032, .16, base.g - base.r)')
+  })
+
+  it('树皮与石材仅接收两成实例染色，草根使用可选地色，缺省时低岸保留湿沙亮度', () => {
+    const leaves = gouache(0xffffff, 'leaves')
+    expect(leaves.defaultAttributeValues).toMatchObject({ instanceGround: [0, 0, 0], floraRoot: [0] })
+    for (const term of [
+      'attribute vec3 instanceGround', 'dot(instanceGround, instanceGround) > 0.001',
+      'floor(vAtlasUv.x / 32.0)', 'abs(tileId - 4.0) < 0.5 || abs(tileId - 2.0) < 0.5',
+      'mix(vec3(1.0), instanceColor, woody ? 0.20 : 1.0)',
+    ]) expect(leaves.vertexShader).toContain(term)
+    const shader = leaves.fragmentShader
+    for (const term of [
+      'smoothstep(0.0, 0.26, vRawLocalY)', 'mix(base, vGround, 0.78 * root)',
+      'vec3(0.0, 1.0, 0.0), 0.60 * root', 'vec3(0.86, 0.69, 0.42)',
+      'smoothstep(2.4, 3.5, world.y)', 'mix(.055, .24, inland)',
+    ]) expect(shader).toContain(term)
+    expect(shader.indexOf('0.60 * root')).toBeLessThan(shader.indexOf('float lambert='))
+  })
+
+  it('叶簇包裹光、透射与有机近镜淡出独立于镜像裁切，彩色和投影共用可调风摆', () => {
+    const leaves = gouache(0xffffff, 'leaves'), depth = swayDepthMaterial()
+    for (const material of [leaves, depth]) {
+      expect(material.uniforms.swayStart.value).toBe(.65)
+      expect(material.uniforms.swayHeight.value).toBe(4.8)
+      expect(material.vertexShader).toContain('smoothstep(swayStart, swayHeight, rawLocalY)')
+    }
+    expect(leaves.uniforms.reflectionClip).toBe(gouache(0xffffff, 'land').uniforms.reflectionClip)
+    const shader = leaves.fragmentShader
+    for (const term of [
+      'clamp((lambert + 0.44) / 1.44', '0.52 * wrapped + 0.48 * wet',
+      '0.30 * smoothstep(0.04, 0.40', '0.45 * smoothstep(0.28, 0.74', '0.25 * smoothstep(0.62, 0.97',
+      'dot(-view, sun)', '0.16 * warmTint * sunlightFactor', 'reflectionClip > 0.5 && world.y < -0.12',
+      'if (reflectionClip < 0.5)', '.62 + min(1.05, along * .13)', 'smoothstep(radius, radius + .58, gap)',
+      'smoothstep(1.15, 3.05, dist)', 'if (woody) color += vec3(.096, .048, .062)',
+      'fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715))))',
+      'outlineWeight = 0.16', 'outlineWeight = 0.10', 'outlineWeight = 0.95', 'vec4(milk*(1.-.52*moonGlow),0.0)',
+    ]) expect(shader).toContain(term)
+    expect(shader).not.toContain('bayer4')
+    depth.dispose()
+  })
+
+  it('阴影相机在光空间吸附到整纹素，亚纹素位移保持世界投影稳定', () => {
+    const light = new ShadowCamera(), texel = 104 / 2048
+    const focus = new THREE.Vector3(31.26, 82.26, -44.81)
+    light.frame(focus)
+    const origin = new THREE.Vector3().applyMatrix4(light.matrixWorldInverse)
+    for (const offset of [origin.x, origin.y]) expect(offset / texel).toBeCloseTo(Math.round(offset / texel), 9)
+    const right = new THREE.Vector3(1, 0, 0).applyQuaternion(light.quaternion)
+    const up = new THREE.Vector3(0, 1, 0).applyQuaternion(light.quaternion)
+    light.frame(new THREE.Vector3().addScaledVector(right, .4 * texel).addScaledVector(up, -.4 * texel))
+    const stable = new THREE.Vector3().project(light)
+    expect(stable.x).toBeCloseTo(0, 12)
+    expect(stable.y).toBeCloseTo(0, 12)
+    light.frame(new THREE.Vector3().addScaledVector(right, .6 * texel).addScaledVector(up, -.6 * texel))
+    const moved = new THREE.Vector3().project(light)
+    expect(moved.x).toBeCloseTo(-2 / 2048, 12)
+    expect(moved.y).toBeCloseTo(2 / 2048, 12)
   })
 
   it('8 个周期槽用连续梯度采样，明度微法线和笔触一起退至远景，无 UV 保持原色', () => {
@@ -398,6 +478,7 @@ describe('水粉图集、接地与材质兼容性', () => {
   it('内置图集是 64 × 32 的周期笔触，换图后已缓存的实例化树冠同步更新', () => {
     const uniform = gouache(0xffffff, 'painted').uniforms.gouacheAtlas
     const leaves = gouache(0xffffff, 'leaves').uniforms.gouacheAtlas
+    const land = gouache(0xffffff, 'land').uniforms.gouacheAtlas
     const fallback = uniform.value as THREE.DataTexture
     expect(fallback).toBeInstanceOf(THREE.DataTexture)
     expect(fallback.flipY).toBe(false)
@@ -416,6 +497,7 @@ describe('水粉图集、接地与材质兼容性', () => {
     try {
       setGouacheAtlas(hd)
       expect(leaves.value).toBe(hd)
+      expect(land.value).toBe(hd)
       expect(hd).toMatchObject({ flipY: false, wrapS: THREE.ClampToEdgeWrapping, wrapT: THREE.ClampToEdgeWrapping,
         minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter, colorSpace: THREE.NoColorSpace })
     } finally {
@@ -460,13 +542,212 @@ describe('水粉图集、接地与材质兼容性', () => {
         const material = batch.material as THREE.ShaderMaterial
         expect(material.uniforms.gouacheAtlas).toBe(plain.uniforms.gouacheAtlas)
         expect(material.vertexShader).toContain('if (floraRoot > .5) vRawLocalY = rawLocalY')
-        if (name !== 'SummerCamphorA') expect(material).toBe(plain)
+        if (name === 'MossRock') {
+          expect(material).toBe(plain)
+          expect(material.defines.LEAF_LIGHTING).toBeUndefined()
+          expect(material.uniforms.sway.value).toBe(0)
+        } else {
+          expect(material.defines.LEAF_LIGHTING).toBe(1)
+          if (name === 'LushShrub') expect(material.uniforms).toMatchObject({
+            sway: { value: .14 }, swayStart: { value: .18 }, swayHeight: { value: 1.05 },
+          })
+        }
       }
       const shell = model('props', 'PuffFruit_Pigment') as THREE.Mesh
       expect(shell.geometry.hasAttribute('floraRoot')).toBe(false)
       expect(plain.defaultAttributeValues).toMatchObject({ floraRoot: [0] })
     } finally {
       registerTrunks([])
+    }
+  })
+
+  it('手持竹竿共用水粉图集，正划和倒划全周期双掌始终贴住实模桨柄', () => {
+    const avatar = sugarGliderAvatar(new THREE.Scene())
+    const boat = model('post_skiff', 'PostSkiff')
+    const mixer = new THREE.AnimationMixer(boat)
+    const clip = THREE.AnimationClip.findByName(boat.animations, 'Row')!
+    const action = mixer.clipAction(clip).play()
+    const sides = ['L', 'R'] as const
+    const oars = sides.map(side => boat.getObjectByName('Oar' + side)!)
+    const pivot = oars[0].position.z
+    const grips = { L: new THREE.Vector3(), R: new THREE.Vector3() }
+    const hand = new THREE.Vector3()
+    const motion = { x: 0, y: boatDeck, z: 0, vy: 0, yaw: 0, mode: 'boat' as const, boat: { rowing: true, speed: 5 } }
+    try {
+      const rod = avatar.toolSocket.getObjectByName('FishingRod') as THREE.Mesh
+      expect(rod.material).toBe(gouache(0xffffff, 'painted'))
+      expect(rod.getObjectByName('RodTip')!.parent).toBe(rod)
+      expect(rod.geometry.attributes.color.count).toBe(rod.geometry.attributes.position.count)
+      for (const speed of [5, -7]) {
+        avatar.reset()
+        motion.boat.speed = speed
+        let peak = 0
+        for (let i = 0; i <= 720; i++) {
+          const phase = i * Math.PI / 360
+          action.time = clip.duration * i / 720
+          mixer.update(0)
+          boat.rotation.z = .029 * Math.cos(phase * 3)
+          boat.updateMatrix()
+          for (const [j, side] of sides.entries()) {
+            oars[j].updateMatrix()
+            const grip = grips[side].set(j ? -.71 : .71, 0, 0).applyMatrix4(oars[j].matrix)
+            // Mirror the animated point about the rowlock independently of
+            // the runtime's reverse quaternion tracks.
+            if (speed < 0) grip.z = 2 * pivot - grip.z
+            grip.applyMatrix4(boat.matrix)
+          }
+          avatar.update(motion, i / 120, { paddlePhase: phase, grips })
+          for (const side of sides) {
+            avatar.rig.bones['HandTool' + side].getWorldPosition(hand)
+            peak = Math.max(peak, hand.distanceTo(grips[side]))
+          }
+        }
+        expect(peak, `speed=${speed}`).toBeLessThan(.02)
+      }
+    } finally {
+      mixer.stopAllAction()
+      avatar.dispose()
+    }
+  })
+
+  it('半分辨率镜像保持相机俯仰、材质和可见性，统计与主画面分开，失效时撤销倒影', async () => {
+    vi.resetModules()
+    vi.stubGlobal('innerWidth', 1920)
+    vi.stubGlobal('innerHeight', 1080)
+    vi.stubGlobal('devicePixelRatio', 1)
+    const scene = new THREE.Scene(), focus = new THREE.Vector3(2, 0, -5)
+    const camera = new THREE.PerspectiveCamera(57, 16 / 9, .12, 560)
+    camera.position.set(-4, 8, 11)
+    camera.lookAt(focus)
+    camera.rotateZ(.24)
+    const excluded = new THREE.Group(), invisible = new THREE.Group()
+    excluded.userData.noReflect = invisible.userData.noReflect = true
+    invisible.visible = false
+    scene.add(excluded, invisible)
+    const full = new THREE.BoxGeometry(), lod = new THREE.BufferGeometry()
+    const objects = [new THREE.Mesh(full), new THREE.InstancedMesh(full, new THREE.MeshBasicMaterial(), 1)]
+    for (const mesh of objects) mesh.userData.reflectGeometry = lod
+    scene.add(...objects)
+    let target: THREE.WebGLRenderTarget | null = null
+    let mirrorTarget: THREE.WebGLRenderTarget | undefined
+    let lost = false, fail = false
+    const tally = { calls: 0, triangles: 0 }
+    const passes: string[] = []
+    const renderer = {
+      autoClear: true, setSize() {}, clearDepth() {},
+      info: { render: tally, reset() { tally.calls = tally.triangles = 0; passes.length = 0 } },
+      setRenderTarget(next: THREE.WebGLRenderTarget | null) { target = next },
+      getContext() { return lost ? null : { isContextLost: () => false } },
+      render: vi.fn<(world: THREE.Scene, lens: THREE.Camera) => void>(),
+    }
+    vi.doMock('three', () => ({ ...THREE, WebGLRenderer: class { constructor() { return renderer } } }))
+    try {
+      const { PixelRenderer, gouache, seaReflection, seaReflectionMatrix, seaReflectionStrength } =
+        await import('../src/render/pixelRenderer')
+      const { daylight } = await import('../src/world/daylightMoods')
+      const pixels = new PixelRenderer({} as HTMLCanvasElement)
+      const clip = gouache(0xffffff, 'land').uniforms.reflectionClip
+      expect(daylight.uniforms.seaReflection).toBe(seaReflection)
+      expect(daylight.uniforms.seaReflectionMatrix).toBe(seaReflectionMatrix)
+      expect(daylight.uniforms.seaReflectionStrength).toBe(seaReflectionStrength)
+      renderer.render.mockImplementation((world, lens) => {
+        expect(invisible.visible).toBe(false)
+        const pass = world !== scene ? 'post' : world.overrideMaterial ? 'shadow' : lens === camera ? 'main' : 'mirror'
+        passes.push(pass)
+        for (const mesh of objects) expect(mesh.geometry).toBe(pass === 'mirror' ? lod : full)
+        expect(excluded.visible).toBe(pass !== 'mirror')
+        expect(clip.value).toBe(pass === 'mirror' ? 1 : 0)
+        if (pass === 'mirror') {
+          expect(seaReflection.value).toBeNull()
+          expect(seaReflectionStrength.value).toBe(0)
+          expect(lens.position.toArray()).toEqual([-4, -8, 11])
+          const direction = camera.getWorldDirection(new THREE.Vector3())
+          direction.y *= -1
+          expect(lens.getWorldDirection(new THREE.Vector3()).distanceTo(direction)).toBeLessThan(1e-10)
+          const planePoint = new THREE.Vector3(3, 0, -1)
+          const main = planePoint.clone().project(camera)
+          main.y *= -1
+          expect(planePoint.applyMatrix4(seaReflectionMatrix.value).distanceTo(main)).toBeLessThan(1e-10)
+          mirrorTarget = target!
+          if (fail) throw new Error('mirror interrupted')
+        } else if (pass === 'post') {
+          const post = (world.children[0] as THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial>).material
+          expect(post.fragmentShader).toContain('edge *= outlineWeight')
+          expect(post.fragmentShader).toContain('gl_FragColor=vec4(color,1.)')
+          expect(target).toBeNull()
+        }
+        const count = { shadow: 2, mirror: 3, main: 5, post: 1 }[pass]
+        tally.calls += count
+        tally.triangles += count * 2
+      })
+      const draw = () => pixels.draw(scene, camera, focus)
+      draw()
+      expect(passes).toEqual(['shadow', 'shadow', 'mirror', 'main', 'post'])
+      expect(mirrorTarget).toMatchObject({ width: 960, height: 540 })
+      expect(seaReflection.value).toBe(mirrorTarget!.texture)
+      expect(seaReflection.value).toMatchObject({ minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter })
+      expect(seaReflectionStrength.value).toBe(1)
+      expect(pixels.metrics).toMatchObject({ calls: 13, triangles: 26, shadowCalls: 4, shadowTriangles: 8,
+        reflectionCalls: 3, reflectionTriangles: 6, mainCalls: 5, mainTriangles: 10, postCalls: 1, postTriangles: 2 })
+      pixels.resize(1)
+      draw()
+      expect(mirrorTarget).toMatchObject({ width: 480, height: 270 })
+      const sea = new THREE.Mesh(new THREE.PlaneGeometry(10, 10))
+      sea.userData.isSeaSurface = sea.userData.noReflect = true
+      sea.position.set(0, 0, 100)
+      scene.add(sea)
+      draw()
+      expect(passes).toEqual(['shadow', 'shadow', 'main', 'post'])
+      expect(seaReflection.value).toBeNull()
+      expect(seaReflectionStrength.value).toBe(0)
+      const near = sea.clone()
+      near.position.copy(focus)
+      near.visible = false
+      scene.add(near)
+      draw()
+      expect(passes).toEqual(['shadow', 'shadow', 'main', 'post'])
+      near.visible = true
+      draw()
+      expect(passes).toEqual(['shadow', 'shadow', 'mirror', 'main', 'post'])
+      expect(near.visible).toBe(true)
+      expect(seaReflectionStrength.value).toBe(1)
+      near.rotation.x = -Math.PI / 2
+      near.scale.setScalar(360)
+      const look = camera.quaternion.clone()
+      camera.lookAt(10, 40, 0)
+      draw()
+      expect(passes).toEqual(['shadow', 'shadow', 'main', 'post'])
+      expect(seaReflection.value).toBeNull()
+      expect(seaReflectionStrength.value).toBe(0)
+      camera.quaternion.copy(look)
+      camera.position.y = -.5
+      draw()
+      expect(seaReflection.value).toBeNull()
+      expect(seaReflectionStrength.value).toBe(0)
+      expect(pixels.metrics).toMatchObject({ reflectionCalls: 0, reflectionTriangles: 0, mainCalls: 5, mainTriangles: 10 })
+      camera.position.y = 8
+      lost = true
+      draw()
+      expect(passes).toEqual(['shadow', 'shadow', 'main', 'post'])
+      lost = false
+      fail = true
+      expect(draw).toThrow('mirror interrupted')
+      for (const mesh of objects) expect(mesh.geometry).toBe(full)
+      expect(near.visible).toBe(true)
+      expect(target).toBeNull()
+      expect(clip.value).toBe(0)
+      expect(excluded.visible).toBe(true)
+      expect(invisible.visible).toBe(false)
+      expect(seaReflection.value).toBeNull()
+      expect(seaReflectionStrength.value).toBe(0)
+      vi.stubGlobal('innerWidth', 3)
+      pixels.resize(0)
+      draw()
+      expect(passes).toEqual(['shadow', 'shadow', 'main', 'post'])
+    } finally {
+      vi.doUnmock('three')
+      vi.unstubAllGlobals()
+      vi.resetModules()
     }
   })
 

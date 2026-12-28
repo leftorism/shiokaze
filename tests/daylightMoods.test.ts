@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { Color, Vector3 } from 'three'
+import { Color, Matrix4, Vector3 } from 'three'
 import {
   CYCLE_SECONDS, DaylightController, daylightSeaGLSL, daylightSkyGLSL,
   MOOD_NAMES, MOODS, TRANSITION_SECONDS,
@@ -173,6 +173,9 @@ describe('DaylightController', () => {
     const [day, sunset, night] = MOODS.map(mood => new DaylightController(mood).state)
     expect(sunset.sunDirection.x).toBeLessThan(-.8)
     expect(sunset.sunDirection.y).toBeLessThan(day.sunDirection.y)
+    expect(sunset.warmTint.toArray()).toEqual([1.26, .84, .48])
+    expect(sunset.coolShadowTint.toArray()).toEqual([.36, .42, .78])
+    expect(sunset.shadowLift.toArray()).toEqual([.045, .052, .155])
     expect(sunset.skyTop.b).toBeGreaterThan(sunset.skyTop.r)
     expect(sunset.skyMid.r).toBeGreaterThan(sunset.skyMid.b)
     expect(sunset.skyHorizon.g).toBeGreaterThan(sunset.skyMid.g)
@@ -188,6 +191,27 @@ describe('DaylightController', () => {
     expect((.18 * luminance(night.coolShadowTint) + floor) * .935).toBeGreaterThan(.09)
   })
 
+  it('advects two crossed cirrus washes on a bounded sky dome', () => {
+    expect(daylightSkyGLSL).not.toContain('ray.xz/max(.03,high)')
+    expect(daylightSkyGLSL).toContain('seconds * 0.008')
+    expect(daylightSkyGLSL.match(/mat2\(/g)).toHaveLength(2)
+    expect(daylightSkyGLSL).toContain('wash(downwind')
+    expect(daylightSkyGLSL).toContain('wash(crosswind')
+  })
+
+  it('keeps the legacy sea entry point, projects waves into the mirror and applies Fresnel before foam', () => {
+    expect(daylightSeaGLSL).toContain('vec3 daylightSeaSurface(vec3 water, vec3 offset, float foam, float wave, float ripple, float flash)')
+    expect(daylightSeaGLSL).toContain('seaReflectionMatrix * vec4(cameraPosition + offset, 1.)')
+    expect(daylightSeaGLSL).toContain('textureLod(seaReflection, uv, 0.0)')
+    expect(daylightSeaGLSL).toContain('return daylightSeaSurfaceReflect(')
+    expect(daylightSeaGLSL).toContain('vec3 waterNormal, vec3 reflectedColor, float hasReflection')
+    expect(daylightSeaGLSL).toContain('mix(sky, reflectedColor')
+    expect(daylightSeaGLSL).toContain('clamp(0.08 + 0.78 * pow(1.0 - clamp(dot(waterNormal, viewDir), 0.0, 1.0), 3.6), 0.0, 0.84)')
+    const blend = daylightSeaGLSL.indexOf('water = mix(water, reflection, fresnel)')
+    expect(blend).toBeGreaterThan(0)
+    expect(blend).toBeLessThan(daylightSeaGLSL.indexOf('mix(water,foamTint'))
+  })
+
   it('keeps uniform bindings live, typed for both shader chunks and isolated per world', () => {
     const clock = new DaylightController(), other = new DaylightController()
     const bindings = { ...clock.uniforms }
@@ -198,12 +222,17 @@ describe('DaylightController', () => {
     expect(bindings.sunDirection.value).toBe(sun)
     expect(bindings.beamColor.value).toBe(beam)
     expect(bindings.starAlpha.value).toBe(1)
+    expect(bindings.seaReflectionStrength.value).toBe(0)
+    expect(bindings.seaReflectionMatrix.value).not.toBe(other.uniforms.seaReflectionMatrix.value)
+    expect(bindings.seaReflection).not.toBe(other.uniforms.seaReflection)
     expect(snapshot(other.state)).toEqual(initial)
     for (const chunk of [daylightSkyGLSL, daylightSeaGLSL]) {
-      for (const [, type, names] of chunk.matchAll(/uniform (vec3|float) ([^;]+);/g)) {
+      for (const [, type, names] of chunk.matchAll(/uniform (vec3|float|mat4|sampler2D) ([^;]+);/g)) {
         for (const name of names.split(', ')) {
           const value = bindings[name as keyof typeof bindings].value
           if (type === 'float') expect(typeof value).toBe('number')
+          else if (type === 'mat4') expect(value).toBeInstanceOf(Matrix4)
+          else if (type === 'sampler2D') expect(value).toBeNull()
           else expect(value instanceof Vector3 || value instanceof Color).toBe(true)
         }
       }

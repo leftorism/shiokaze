@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
-import { BufferGeometry, Scene, Vector3 } from 'three'
+import { BufferGeometry, Mesh, Scene, ShaderMaterial, SphereGeometry, Vector3 } from 'three'
+import { gouache } from '../src/render/pixelRenderer'
 import {
   ANGLING_TIMING as timing, AnglingController, anglingWaterAt, createAnglingSystem, eligibleGyotakuSpecies,
   findCastTarget, islandPrintCount, GYOTAKU_SPECIES, gyotakuCount, pickGyotakuSpecies, recordGyotaku,
@@ -378,13 +379,26 @@ describe('存档、印版与 Three.js 挂载', () => {
       const models = rig.root.children.slice(start).filter(o => o.visible)
       expect(models).toHaveLength(1)
       expect(models[0].position.y).toBeGreaterThan(player.y)
+      let translucentParts = 0
       models[0].traverse(o => {
+        if (o instanceof Mesh) {
+          const paint = o.material
+          if (!(paint instanceof ShaderMaterial)) throw new Error('鱼获未使用水粉着色器')
+          expect(paint.uniforms.shadowMap).toBe(gouache(0xffffff).uniforms.shadowMap)
+          if (paint.transparent) {
+            translucentParts++
+            expect(paint.depthWrite).toBe(false)
+            expect(paint.uniforms.opacity.value).toBeLessThan(1)
+            expect(paint.uniforms.highlight.value.getHex()).toBe(0xfff7da)
+          } else expect(paint).toBe(gouache(paint.uniforms.tint.value.getHex()))
+        }
         if ('geometry' in o && o.geometry instanceof BufferGeometry) {
           const vertices = o.geometry.getAttribute('position').array
           expect(vertices.length).toBeGreaterThan(0)
           expect(vertices.every(Number.isFinite)).toBe(true)
         }
       })
+      expect(translucentParts).toBe(controller.castState!.caught!.species.id === 'jelly' ? 1 : 0)
       system.step(1.05, player)
       expect(models[0].visible).toBe(false)
       system.step(.1, player)
@@ -401,6 +415,12 @@ describe('存档、印版与 Three.js 挂载', () => {
     const { controller, rig } = system
     const dispose = vi.fn()
     rig.line.geometry.addEventListener('dispose', dispose)
+    expect((rig.rod!.children[0] as Mesh).material).toBe(gouache(0x603729))
+    expect((rig.bobber.children[0] as Mesh).material).toBe(gouache(0xed3525))
+    expect((rig.bobber.children[1] as Mesh).material).toBe(gouache(0xfff4de))
+    expect((rig.bobber.children.at(-1) as Mesh).material).toBe(gouache(0xff452a))
+    const paletteDispose = vi.fn()
+    gouache(0xed3525).addEventListener('dispose', paletteDispose)
     expect(scene.children).toContain(rig.root)
     expect(rig.root.visible).toBe(false)
     system.handleKey('KeyF', port)
@@ -409,6 +429,10 @@ describe('存档、印版与 Three.js 挂载', () => {
     expect(flightHeight).toBeGreaterThan(port.y)
     system.step(timing.cast / 2, port)
     expect(rig.ripples.filter(r => r.visible)).toHaveLength(2)
+    for (const ripple of rig.ripples) {
+      expect(ripple.material).toBeInstanceOf(ShaderMaterial)
+      expect(ripple.material).toMatchObject({ transparent: true, depthWrite: false })
+    }
     expect(rig.bobber.position.y).toBeLessThan(.15)
     const positions = rig.line.geometry.getAttribute('position')
     const end = new Vector3().fromBufferAttribute(positions, positions.count - 1)
@@ -418,17 +442,38 @@ describe('存档、印版与 Three.js 挂载', () => {
     expect(rig.mark.visible).toBe(true)
     expect(rig.bobber.position.y).toBeLessThan(0)
     expect(rig.drops.every(drop => drop.visible)).toBe(true)
+    expect(rig.drops).toHaveLength(16)
+    for (const drop of rig.drops) {
+      expect(drop.geometry).toBeInstanceOf(SphereGeometry)
+      expect(drop.position.y).toBeGreaterThan(controller.castState!.target.y)
+      expect(drop.scale.y).toBeGreaterThan(drop.scale.x)
+    }
+    const dropDispose = vi.fn()
+    rig.drops[0].geometry.addEventListener('dispose', dropDispose)
     const objects = rig.root.children.length
     system.handleKey('Space', port)
-    system.step(.6, port)
+    system.step(.08, port)
+    const rising = rig.drops[0].position.y
+    system.step(.12, port)
+    expect(rig.drops[0].position.y).toBeGreaterThan(rising)
+    system.step(.16, port)
+    expect(rig.drops[0].position.y).toBeLessThan(rising)
+    system.step(.24, port)
+    expect(rig.drops.some(drop => drop.visible)).toBe(false)
     expect(rig.mark.visible).toBe(false)
     expect(rig.root.children.length).toBe(objects + 1)
     expect(rig.root.children.at(-1)!.position.y).toBeGreaterThan(port.y)
     expect(system.renderGallery()).toContain('汐见银竹荚')
-    system.step(1.3, port)
+    system.step(timing.release - .6 - .015, port)
+    expect(rig.ripples[3].visible).toBe(true)
+    expect(rig.ripples[3].material.uniforms.strength.value).toBeLessThan(.02)
+    system.step(.02, port)
     expect(rig.root.visible).toBe(false)
     system.dispose()
     expect(scene.children).not.toContain(rig.root)
     expect(dispose).toHaveBeenCalledTimes(1)
+    expect(dropDispose).toHaveBeenCalledTimes(1)
+    gouache(0xed3525).removeEventListener('dispose', paletteDispose)
+    expect(paletteDispose).not.toHaveBeenCalled()
   })
 })

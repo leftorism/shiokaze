@@ -2,6 +2,7 @@ import * as THREE from 'three'
 import { gouache } from '../render/pixelRenderer'
 import { houseModels } from '../render/models'
 import { seaBreeze } from './breeze'
+import { sampleEcology, type EcologySample } from './ecologyField'
 import { camp, clearForExpansion } from './expansionScene'
 import * as archipelago from './archipelagoV2'
 import * as islandLayout from './islandLayout'
@@ -42,6 +43,37 @@ function meshOf(root: THREE.Object3D, name: string) {
   const mesh = joint(root, name)
   if (!(mesh instanceof THREE.Mesh) || Array.isArray(mesh.material)) throw new Error(`Expected one mesh: ${name}`)
   return mesh as THREE.Mesh<THREE.BufferGeometry, THREE.Material>
+}
+
+// The exporter duplicates vertices at UV and normal seams. Weld exact
+// positions for connectivity only, retaining every original attribute index.
+function connectedParts(geometry: THREE.BufferGeometry) {
+  const p = geometry.getAttribute('position'), index = geometry.index!
+  const parent = new Uint32Array(p.count), seams = new Map<string, number>()
+  for (let i = 0; i < p.count; i++) {
+    const key = `${p.getX(i)},${p.getY(i)},${p.getZ(i)}`
+    if (!seams.has(key)) seams.set(key, i)
+    parent[i] = seams.get(key)!
+  }
+  function root(i: number) {
+    while (parent[i] !== i) i = parent[i] = parent[parent[i]]
+    return i
+  }
+  for (let i = 0; i < index.count; i += 3) {
+    const first = root(index.getX(i))
+    parent[root(index.getX(i + 1))] = first
+    parent[root(index.getX(i + 2))] = first
+  }
+  const parts = new Map<number, { vertices: number[], bounds: THREE.Box3 }>()
+  const point = new THREE.Vector3()
+  for (let i = 0; i < p.count; i++) {
+    const id = root(i)
+    if (!parts.has(id)) parts.set(id, { vertices: [], bounds: new THREE.Box3() })
+    const part = parts.get(id)!
+    part.vertices.push(i)
+    part.bounds.expandByPoint(point.fromBufferAttribute(p, i))
+  }
+  return [...parts.values()]
 }
 
 const houses = { ...houseModels, lighthouse: 'Lighthouse' } as const
@@ -135,6 +167,7 @@ export function placeGLBArchitecture(scene: THREE.Object3D, kits: Kit<'architect
   if (flow) mixer.clipAction(flow).play()
   const bankX = layout.bridges[0].x - 5.1, bankZ = layout.bridges[0].z - 3.2
   const shishi = place(scene, spawn('ShishiOdoshi'), { x: bankX, y: layout.ground(bankX, bankZ), z: bankZ })
+  shishi.userData.noReflect = true
   const tube = joint(shishi, 'ShishiOdoshiPivot')
   function update(seconds: number) {
     // The upper chute spills west of the axle (local X = -2.17).
@@ -159,8 +192,14 @@ export function placeGLBArchitecture(scene: THREE.Object3D, kits: Kit<'architect
 }
 
 const canopy = ['SummerCamphorA', 'SummerCamphorB', 'WeepingSakura', 'AutumnMaple', 'GoldenGinkgo', 'SugiCedar', 'BambooClump', 'CoastalPine'] as const
-const floraNames = [...canopy, 'LushShrub', 'TeaHedge', 'Sunflower', 'HydrangeaBush', 'MossRock', 'LayeredCliffRock', 'MeadowGrass'] as const
+const groundCover = ['GrassTuftSoft', 'CloverPatch', 'MeadowGrass', 'DuneGrass', 'WatersideReeds', 'SusukiPlume'] as const
+const floraNames = [...canopy, 'LushShrub', 'TeaHedge', 'Sunflower', 'HydrangeaBush', 'MossRock', 'LayeredCliffRock',
+  ...groundCover, 'FallenLeaves'] as const
 type Flora = typeof floraNames[number]
+const blades = new Set<string>(groundCover)
+const carpet = new Set<string>([...groundCover, 'FallenLeaves'])
+const tall = new Set<string>(canopy)
+const stone = (name: Flora) => name === 'MossRock' || name === 'LayeredCliffRock'
 
 // Distant foliage uses a smaller index list over the same GLB attributes.
 // Grid planes through the trunk axis keep opposite sides of a thin trunk
@@ -198,70 +237,221 @@ export function distantFlora(source: THREE.BufferGeometry, step: number) {
   return lod
 }
 
+// Alternate static attributes can share the original GLB vertex/index buffers.
+function geometryView(source: THREE.BufferGeometry) {
+  const geometry = new THREE.BufferGeometry()
+  for (const [key, attribute] of Object.entries(source.attributes)) geometry.setAttribute(key, attribute)
+  geometry.setIndex(source.index)
+  geometry.boundingBox = source.boundingBox
+  geometry.boundingSphere = source.boundingSphere
+  return geometry
+}
+
+function foliageView(source: THREE.BufferGeometry, ground?: THREE.InstancedBufferAttribute) {
+  const geometry = geometryView(source)
+  // Fallen petals have no buried stem. Keep their pale faces free of
+  // the generic moss stain that floraRoot applies to woody bases.
+  if (ground) geometry.setAttribute('instanceGround', ground)
+  else geometry.deleteAttribute('floraRoot')
+  return geometry
+}
+
 function foliageDetail(flora: THREE.InstancedMesh[]) {
-  const cache = new Map<THREE.BufferGeometry, { far: THREE.BufferGeometry; horizon: THREE.BufferGeometry }>()
+  const cache = new Map<string, { far: THREE.BufferGeometry; horizon: THREE.BufferGeometry }>()
   const batches = flora.map(mesh => {
-    const full = mesh.geometry, tree = mesh.layers.isEnabled(2)
-    const step = tree ? .66 : mesh.name === 'LayeredCliffRock' ? .36 : mesh.name === 'MeadowGrass' ? .075 : .2
-    if (!cache.has(full)) {
+    const full = mesh.geometry, tree = tall.has(mesh.name), grass = carpet.has(mesh.name)
+    const sunflower = mesh.name === 'Sunflower'
+    if (!cache.has(mesh.name)) {
+      // The revised short tuft carries detailed curved blades. Keep them
+      // at arm's length and reduce to about 32 faces in the middle distance.
+      const step = tree ? .66 : mesh.name === 'LayeredCliffRock' ? .36 :
+        mesh.name === 'GrassTuftSoft' ? .09 : grass ? .075 : sunflower ? .115 : .2
       const far = distantFlora(full, step)
-      // The outer islands need only the tree silhouette. All levels reuse
-      // the original vertex attributes, including UV seams and root flags.
-      cache.set(full, { far, horizon: tree ? distantFlora(full, 1) : far })
+      const horizon = tree ? mesh.userData.reflectGeometry : sunflower ? distantFlora(full, .24) : far
+      cache.set(mesh.name, { far, horizon })
     }
-    const sunflower = mesh.name === 'Sunflower', grass = mesh.name === 'MeadowGrass'
-    const limit = tree ? 108 : sunflower ? 44 : 85
-    const range = tree || mesh.name === 'LayeredCliffRock' ? Infinity : grass ? 86 : sunflower ? 165 : 330
-    return { mesh, full, tree, ...cache.get(full)!, bounds: mesh.boundingSphere!, limit, range }
+    const lod = cache.get(mesh.name)!
+    const ground = full.getAttribute('instanceGround') as THREE.InstancedBufferAttribute | undefined
+    const far = ground ? foliageView(lod.far, ground) : lod.far
+    const horizon = grass ? far : lod.horizon
+    const limit = tree ? 108 : sunflower ? 18 : mesh.name === 'GrassTuftSoft' ? 14 : grass ? 32 : 42
+    const range = tree || mesh.name === 'LayeredCliffRock' ? Infinity : grass ? 62 : sunflower ? 165 : 175
+    return { mesh, full, tree, sunflower, far, horizon, bounds: mesh.boundingSphere!, limit, range }
   })
   return (eye?: Point & { y?: number }) => {
-    for (const { mesh, full, tree, far, horizon, bounds, limit, range } of batches) {
+    for (const { mesh, full, tree, sunflower, far, horizon, bounds, limit, range } of batches) {
       if (!eye) { mesh.visible = true; mesh.geometry = full; if (tree) mesh.layers.enable(2); continue }
-      const gap = Math.hypot(eye.x - bounds.center.x, (eye.y ?? bounds.center.y) - bounds.center.y, eye.z - bounds.center.z)
+      const d = Math.hypot(eye.x - bounds.center.x, (eye.y ?? bounds.center.y) - bounds.center.y, eye.z - bounds.center.z)
+      const gap = d - bounds.radius
       if (tree) {
-        if (gap <= 56 + bounds.radius) mesh.layers.enable(2)
+        if (gap <= 56) mesh.layers.enable(2)
         else mesh.layers.disable(2)
       }
-      mesh.visible = gap <= range + bounds.radius
-      mesh.geometry = gap > 185 + bounds.radius ? horizon : gap > limit + bounds.radius ? far : full
+      mesh.visible = gap <= range
+      // A 128 m hillside tile can have a 110 m radius. Keep its full sphere
+      // for shadows and culling, but only the former half-diagonal plus
+      // crown allowance for LOD, so one outlier cannot promote a whole slope.
+      const view = sunflower ? d : tree ? d - Math.min(48, bounds.radius) : gap
+      mesh.geometry = view > (sunflower ? 42 : 185) ? horizon : view > limit ? far : full
     }
   }
 }
 
-function paintedLeaves(grass = false) {
-  const { uniforms, vertexShader, fragmentShader, defines } = gouache(0xffffff, 'leaves', !grass)
-  // The tallest daisy is only 54 cm. Keep the buried roots and lower stems
-  // stationary, and share the live atlas, lighting and breeze with the canopy.
-  return new THREE.ShaderMaterial({
-    uniforms: grass ? { ...uniforms, sway: { value: .19 } } : uniforms,
-    vertexShader: grass ? vertexShader.replace('smoothstep(0.65, 4.8, rawLocalY)', 'smoothstep(0.10, 0.48, rawLocalY)') : vertexShader,
-    fragmentShader, defines, vertexColors: true, side: THREE.DoubleSide,
+function paintedLeaves(sway: number, swayStart: number, swayHeight: number, occluder = false, ground = false) {
+  const paint = gouache(0xffffff, 'leaves', occluder, ground)
+  const material = new THREE.ShaderMaterial({
+    uniforms: { ...paint.uniforms, sway: { value: sway }, swayStart: { value: swayStart }, swayHeight: { value: swayHeight } },
+    vertexShader: paint.vertexShader, fragmentShader: paint.fragmentShader,
+    defines: paint.defines, vertexColors: true, side: THREE.DoubleSide,
   })
+  Object.assign(material.defaultAttributeValues, paint.defaultAttributeValues)
+  return material
 }
 
-function plantMeadows(scene: THREE.Object3D, plant: (name: Flora, x: number, z: number, size: number, island: Island, yaw: number) => boolean) {
-  const arch = archipelago as Record<string, any>
-  const { buildings, blockers, breakwater, lanterns, signs, docks, benches, roads, bambooCreek, mapleCreek } = archipelago
-  const random = seeded(41682), target = 3460
-  // Seed around the expanded perimeter so the tufts still frame the stonework.
+const foliage = {
+  tree: paintedLeaves(1, .65, 4.8, true), shrub: paintedLeaves(.14, .18, 1.05),
+  flower: paintedLeaves(.34, .08, 1.05), plume: paintedLeaves(.34, .08, 1.05, false, true),
+  grass: paintedLeaves(.22, .04, .42, false, true), litter: paintedLeaves(.02, 0, .06),
+}
+
+function foliageMaterial(name: Flora) {
+  if (stone(name)) return gouache(0xffffff, 'painted')
+  if (tall.has(name)) return foliage.tree
+  if (name === 'FallenLeaves') return foliage.litter
+  if (name === 'Sunflower') return foliage.flower
+  if (name === 'GrassTuftSoft' || name === 'CloverPatch' || name === 'MeadowGrass') return foliage.grass
+  return blades.has(name) ? foliage.plume : foliage.shrub
+}
+
+// Interference between smooth waves makes contiguous, roughly 18 m stands.
+// The understory and the canopy use the same boundary, including at the coast.
+export function ginkgoGrove(x: number, z: number) {
+  return Math.sin(x * .17 + Math.cos(z * .091)) + .83 * Math.sin(z * .153 - x * .067) > .18
+}
+
+function forestWindow(x: number, z: number, y: number) {
+  const density = Math.sin(x * .133 + Math.cos(z * .12)) + Math.cos(z * .16 - x * .052)
+  return density < -.96 + 2.4 * archipelago.smooth(152, 175, y)
+}
+
+type Plant = (name: Flora, x: number, z: number, size: number, island: Island, yaw?: number,
+  field?: EcologySample, tilt?: number) => boolean
+
+// A lower pool can be the closest water body while a higher channel still
+// reaches the same bank. Check every overlapping reach, including the feeder.
+const channels = [archipelago.bambooCreek, archipelago.millFeeder, archipelago.aqueductPath,
+  archipelago.westEstuary, archipelago.mapleCreek].map(course => {
+  const xs = course.map(p => p.x), zs = course.map(p => p.z)
+  return { course, left: Math.min(...xs) - 3.6, right: Math.max(...xs) + 3.6,
+    north: Math.min(...zs) - 3.6, south: Math.max(...zs) + 3.6 }
+})
+
+function wetBank(x: number, z: number, y: number) {
+  for (const pool of archipelago.inlandPools) {
+    if (y > pool.y + .02) continue
+    const dx = x - pool.x, dz = z - pool.z
+    if (Math.abs(dx) > pool.rx + .5 || Math.abs(dz) > pool.rz + .5) continue
+    // Conservative half-metre margin even along the ellipse diagonals.
+    if ((dx / pool.rx) ** 2 + (dz / pool.rz) ** 2 <= (1 + .5 / Math.min(pool.rx, pool.rz)) ** 2) return true
+  }
+  for (const reach of channels) {
+    if (x < reach.left || x > reach.right || z < reach.north || z > reach.south) continue
+    const { distance, level } = archipelago.channel(x, z, reach.course)
+    if (distance < 3.6 && y <= level + .02) return true
+  }
+  return false
+}
+
+function litterFitter(geometry: THREE.BufferGeometry) {
+  const p = geometry.getAttribute('position')
+  const leaves = connectedParts(geometry).map(({ vertices, bounds }) => ({
+    vertices, centre: bounds.getCenter(new THREE.Vector3()).setY(0), sample: new THREE.Vector3(),
+  }))
+  const up = new THREE.Vector3(0, 1, 0), v = new THREE.Vector3(), mean = new THREE.Vector3()
+  return (transform: THREE.Object3D, yaw: number) => {
+    // Least squares y = ax + bz + c through the eight footprint samples.
+    // Work relative to the instance origin to avoid subtracting large squares.
+    const origin = transform.position
+    mean.setScalar(0)
+    for (const { centre, sample } of leaves) {
+      sample.copy(centre).applyMatrix4(transform.matrix)
+      sample.y = terrainHeight(sample.x, sample.z)
+      mean.add(sample.sub(origin))
+    }
+    mean.divideScalar(leaves.length)
+    let xx = 0, xz = 0, zz = 0, xy = 0, zy = 0
+    for (const { sample } of leaves) {
+      const { x, y, z } = sample.sub(mean)
+      xx += x * x; xz += x * z; zz += z * z; xy += x * y; zy += z * y
+    }
+    const det = xx * zz - xz * xz
+    if (det < 1e-10) return false
+    const a = (xy * zz - zy * xz) / det, b = (zy * xx - xy * xz) / det
+    const base = origin.y + mean.y - a * mean.x - b * mean.z
+    if (Math.abs(base - origin.y) > .01) return false
+    origin.y = base - .0035
+    transform.quaternion.setFromUnitVectors(up, v.set(-a, 1, -b).normalize())
+    transform.rotateY(yaw)
+    transform.updateMatrix()
+    // A single instance cannot bend across a ridge. Check each blade's
+    // closest and highest point separately, allowing for Float32 rounding.
+    for (const { vertices } of leaves) {
+      let low = Infinity, high = -Infinity
+      for (const i of vertices) {
+        v.fromBufferAttribute(p, i).applyMatrix4(transform.matrix)
+        const gap = v.y - terrainHeight(v.x, v.z)
+        low = Math.min(low, gap)
+        high = Math.max(high, gap)
+      }
+      if (low > .00798 || high < .00402) return false
+    }
+    return true
+  }
+}
+
+function plantMeadows(scene: THREE.Object3D, plant: Plant, trees: (Point & { island: Island })[]) {
+  const { buildings, blockers, breakwater, lanterns, signs, docks, benches, roads, bambooCreek, mapleCreek,
+    westEstuary, inlandPools, hikerCamps, waysideSpouts, lookout } = archipelago
+  // Keep the original budget for other ground cover independent of the
+  // number of rejected leaf clusters on sharp ridges.
+  const random = seeded(41682), target = 10300, autumnTarget = 2866
   const clearings = blockers.map(b => ({
     x: b.x, z: b.z, half: b.width / 2 + .95,
     back: b.depth / 2 + (b.x === buildings.lighthouse.x ? 1.6 : .95), front: b.depth / 2 + 1.6,
   }))
-  clearings.push({ ...buildings.shrine, half: 6.2, back: 5.2, front: 5.2 })
-  let count = 0
-  function sprig(x: number, z: number, size: number, stone = false) {
-    const id = archipelago.islandAt(x, z)
-    if (!id || count >= target || terrainHeight(x, z) < .36) return
-    if (clearings.some(b => Math.abs(x - b.x) <= b.half && z >= b.z - b.back && z <= b.z + b.front)) return
-    if (docks.some(d => archipelago.onPier(d, x, z, .08))) return
-    if (plant(stone ? 'MossRock' : 'MeadowGrass', x, z, size, id, random() * turn) && !stone) count++
+  clearings.push({ ...buildings.shrine, half: 6.2, back: 5.2, front: 5.2 },
+    { ...lookout, half: lookout.width / 2 + .2, back: lookout.depth / 2 + .2, front: lookout.depth / 2 + .2 })
+  const m = sunflowerMeadow
+  let count = 0, autumnLeaves = 0
+  function sprig(x: number, z: number, size: number, accent?: 'MossRock' | 'WatersideReeds' | 'HydrangeaBush' | 'FallenLeaves') {
+    x = Math.fround(x); z = Math.fround(z)
+    if ((count >= target && accent !== 'FallenLeaves') || terrainHeight(x, z) < .36) return false
+    if (clearings.some(b => Math.abs(x - b.x) <= b.half && z >= b.z - b.back && z <= b.z + b.front)) return false
+    if (docks.some(d => archipelago.onPier(d, x, z, .08)) || archipelago.bridgeDeck(x, z) !== undefined) return false
+    const dx = x - m.x, dz = z - m.z
+    if (Math.abs(dx) < m.halfWidth + 2 && Math.abs(dz - .61 * Math.sin(dx * .22)) < 1.25) return false
+    const field = sampleEcology(x, z), id = field.island
+    if (!id || field.elevation <= field.waterLevel || (accent === 'FallenLeaves' && id !== 'autumn')) return false
+    const roll = random()
+    let name: Flora
+    if (accent) name = accent
+    else if (id === 'reef' || field.biome === 'coastal_dune') name = 'DuneGrass'
+    else if (id === 'autumn') name = roll < .52 ? 'FallenLeaves' : roll < .81 ? 'SusukiPlume' : 'GrassTuftSoft'
+    else if (id === 'spring') name = roll < .56 ? 'FallenLeaves' : roll < .84 ? 'GrassTuftSoft' : 'CloverPatch'
+    else if (field.biome === 'riparian_moss') name = roll < .62 ? 'WatersideReeds' : 'GrassTuftSoft'
+    else if (field.elevation >= 122) name = roll < .69 ? 'SusukiPlume' : 'GrassTuftSoft'
+    else name = roll < .72 ? 'GrassTuftSoft' : roll < .92 ? 'CloverPatch' : 'MeadowGrass'
+    const yaw = name === 'DuneGrass' || name === 'SusukiPlume' ? -.49 + (random() - .5) * 1.16 : random() * turn
+    if (!plant(name, x, z, size, id, yaw, field)) return false
+    if (name === 'FallenLeaves' && id === 'autumn') autumnLeaves++
+    else if (carpet.has(name)) count++
+    return true
   }
   function tuft(x: number, z: number, n: number, radius: number, moss = false) {
-    if (moss) sprig(x, z, .18 + .17 * random(), true)
+    if (moss) sprig(x, z, .18 + .17 * random(), 'MossRock')
     for (let i = 0; i < n; i++) {
       const a = random() * turn, r = radius * Math.sqrt(random())
-      sprig(x + r * Math.cos(a), z + r * Math.sin(a), .52 + .64 * random())
+      sprig(x + r * Math.cos(a), z + r * Math.sin(a), .65 + .62 * random())
     }
   }
   // Sample the actual stone plinths. Leave the central approach to each door clear.
@@ -287,19 +477,64 @@ function plantMeadows(scene: THREE.Object3D, plant: (name: Flora, x: number, z: 
     for (const p of docks) tuft(p.x + side * 2.53, p.start - p.direction * .38, 14, .82, true)
     for (const b of benches) tuft(b.x + 1.32 * side * Math.cos(b.yaw), b.z + 1.32 * side * Math.sin(b.yaw), 8, .48, true)
   }
-  for (const p of [camp, ...(arch.hikerCamps ?? []), ...(arch.waysideSpouts ?? [])]) {
+  for (const p of [camp, ...hikerCamps, ...waysideSpouts]) {
     for (let i = 0; i < 10; i++) {
       const a = i * 2.4, r = 1.35 + random() * 1.18
       tuft(p.x + r * Math.sin(a), p.z + r * Math.cos(a), 3, .43)
     }
   }
-  const m = sunflowerMeadow
-  for (let i = 0; i < 92; i++) {
-    const x = m.x + (random() * 2 - 1) * m.halfWidth, z = m.z + (random() * 2 - 1) * m.halfDepth
-    if (Math.abs(z - m.z) > 1.6) tuft(x, z, 4, .63)
+  // The rainy eastern face, with groups beside the climbing shelves and the lookout.
+  const shrubs: Point[] = []
+  const anchors = [archipelago.cliffLedges[1], lookout]
+  for (let i = 0; i < 3500 && shrubs.length < 71; i++) {
+    const site = anchors[i % 2]
+    const cx = i < 48 ? site.x + random() * 18 - 9 : 52 + random() * 112
+    const cz = i < 48 ? site.z + random() * 18 - 9 : -164 + random() * 118
+    if (sampleEcology(cx, cz).hydrangeaSlope <= .32) continue
+    for (let j = 0; j < 12 && shrubs.length < 71; j++) {
+      const a = random() * turn, r = random() * 4.2, x = cx + r * Math.cos(a), z = cz + r * Math.sin(a)
+      if (x < 52 || x > 164 || z < -164 || z > -46 || sampleEcology(x, z).hydrangeaSlope <= .32 ||
+        road(x, z).distance < 2.55 || distance({ x, z }, anchors[0]) < 2.1 ||
+        Math.abs(x - lookout.x) < lookout.width / 2 + 1 && Math.abs(z - lookout.z) < lookout.depth / 2 + 1 ||
+        shrubs.some(p => distance(p, { x, z }) < 1.42)) continue
+      if (!sprig(x, z, .69 + random() * .57, 'HydrangeaBush')) continue
+      shrubs.push({ x, z })
+      if (random() < .46) sprig(x + .91, z, .35 + random() * .32, 'MossRock')
+      sprig(x - .84, z + .38, .62 + random() * .39, 'WatersideReeds')
+    }
   }
-  const courses: Position[][] = [bambooCreek, mapleCreek, arch.westEstuary ?? []]
-  for (const course of courses) {
+  // Follow the actual switchbacks on both sides, including the shelf below
+  // the cliff. Test distance against all bends, not just the sampled segment.
+  const east = roads.main.filter(p => p.x >= 68 && p.z <= -62 && p.y >= 41 && p.y <= 56)
+  for (let i = 0; i < 1800 && shrubs.length < 109; i++) {
+    const j = 1 + Math.floor(random() * (east.length - 1)), a = east[j - 1], b = east[j]
+    const offset = (shrubs.length % 2 ? 1 : -1) * (2.36 + 5.1 * random()) / distance(a, b)
+    const x = b.x + (b.z - a.z) * offset, z = b.z - (b.x - a.x) * offset
+    const gap = road(x, z).distance, y = terrainHeight(x, z)
+    if (x < 68 || x > 158 || z < -158 || z > -62 || y < 34.14 || y > 58 || gap < 2.35 || gap > 7.5 ||
+      sampleEcology(x, z).hydrangeaSlope <= .32 || distance({ x, z }, anchors[0]) < 2.1 ||
+      shrubs.some(p => distance(p, { x, z }) < 1.42)) continue
+    if (!sprig(x, z, .78 + .52 * random(), 'HydrangeaBush')) continue
+    shrubs.push({ x, z })
+    const r = .84 / distance(a, b)
+    sprig(x + r * (b.x - a.x), z + r * (b.z - a.z), .58 + .33 * random(), 'WatersideReeds')
+  }
+  for (let i = 0; i < 48; i++) {
+    const angle = i * 2.4, r = 7 + random() * 3
+    const x = buildings.bath.x + r * Math.sin(angle), z = buildings.bath.z + r * Math.cos(angle)
+    if (road(x, z).distance > 2.6) sprig(x, z, .68 + random() * .42, 'HydrangeaBush')
+  }
+  for (let i = 0; i < 148; i++) {
+    const x = m.x + (random() * 2 - 1) * (m.halfWidth + 1.1)
+    const z = m.z + (random() < .5 ? -1 : 1) * (m.halfDepth - 1.6 + 3.2 * random())
+    tuft(x, z, 5, .88)
+  }
+  // Sample both banks including the plunge pools. The water check is per blade cluster.
+  for (const p of inlandPools) for (let i = 0; i < 32; i++) {
+    const a = i * 2.4, r = .4 + 2.4 * random()
+    tuft(p.x + (p.rx + r) * Math.cos(a), p.z + (p.rz + r) * Math.sin(a), 4, .65)
+  }
+  for (const course of [bambooCreek, mapleCreek, westEstuary]) {
     for (let i = 1; i < course.length; i++) {
       const a = course[i - 1], b = course[i], span = distance(a, b)
       if (!span || a.y - b.y > span) continue
@@ -307,9 +542,14 @@ function plantMeadows(scene: THREE.Object3D, plant: (name: Flora, x: number, z: 
         const r = (random() < .5 ? 1 : -1) * (2.87 + 1.25 * random())
         const x = a.x + ((b.x - a.x) * s + (b.z - a.z) * r) / span
         const z = a.z + ((b.z - a.z) * s - (b.x - a.x) * r) / span
-        if (terrainHeight(x, z) > b.y) tuft(x, z, 3, .42)
+        if (terrainHeight(x, z) > b.y) tuft(x, z, 4, .62)
       }
     }
+  }
+  for (const tree of trees) {
+    if (tree.island === 'main') continue
+    const a = random() * turn
+    tuft(tree.x + Math.cos(a) * 1.3, tree.z + Math.sin(a) * 1.3, 6, 1.2)
   }
   // Alternate little banks of flowers and moss at walking intervals, then
   // fill in shorter tufts. Look on the opposite side if a bend is too steep.
@@ -331,29 +571,95 @@ function plantMeadows(scene: THREE.Object3D, plant: (name: Flora, x: number, z: 
       }
     }
   }
-  // Interleave routes so rejected roots on a steep shoulder never starve a
-  // later island of its share. Candidates are sampled along both normals.
+  // Alternate sunlit windows, ridge turf, coastal tussocks and shaded road verges.
   const paths = [roads.main, roads.spring, roads.main, roads.autumn, roads.main]
   for (let i = 0; i < 12000 && count < target; i++) {
+    if (i % 3 === 0) {
+      const id = i % 15 === 0 ? 'reef' : 'main', site = islands[id]
+      const angle = random() * turn, r = random() * site.radius * 1.08
+      const x = site.x + Math.cos(angle) * r, z = site.z + Math.sin(angle) * r
+      const y = terrainHeight(x, z)
+      if (y < .42 || y > 175 || road(x, z).distance < 3 || (id === 'main' && y < 122 && y > 4 && !forestWindow(x, z, y))) continue
+      tuft(x, z, 15, 1.87)
+      continue
+    }
     const path = paths[i % paths.length]
     const index = Math.floor(random() * (path.length - 1))
     const a = path[index], b = path[index + 1]
     const angle = Math.atan2(b.x - a.x, b.z - a.z)
-    const r = (random() < .5 ? 1 : -1) * (2.16 + 1.48 * random())
+    const r = (random() < .5 ? 1 : -1) * (2.3 + 2.22 * random())
     const x = a.x + r * Math.cos(angle), z = a.z - r * Math.sin(angle)
-    if (road(x, z).distance < 2.06 || Math.abs(terrainHeight(x, z) - a.y) > .85) continue
-    tuft(x, z, 2 + Math.floor(random() * 3), .42)
+    if (road(x, z).distance < 2.21 || Math.abs(terrainHeight(x, z) - a.y) > 1.5) continue
+    tuft(x, z, 6 + Math.floor(random() * 5), .94)
+  }
+  // Scatter additional drifts below maple and ginkgo crowns, along the
+  // island trail and on the open slope above the autumn landing.
+  const grove = trees.filter(p => p.island === 'autumn')
+  for (let i = 0; i < 16000 && autumnLeaves < autumnTarget; i++) {
+    const sites = i % 3 ? grove : roads.autumn
+    const shore = i % 9 === 0
+    const centre = shore ? { x: 272, z: 108.5 } : sites[Math.floor(random() * sites.length)]
+    const angle = random() * turn, radius = .55 + Math.sqrt(random()) * (shore ? 12 : 4.8)
+    const x = centre.x + radius * Math.cos(angle), z = centre.z + radius * Math.sin(angle)
+    if (road(x, z).distance < 1.35 || clearForExpansion({ x, z })) continue
+    sprig(x, z, .72 + .55 * random(), 'FallenLeaves')
+  }
+}
+
+function sunflowerField(plant: Plant) {
+  const random = seeded(91023), m = sunflowerMeadow
+  const grid = new Map<number, Point[]>()
+  function clear(dx: number, dz: number, spacing: number) {
+    const u = Math.floor(dx), v = Math.floor(dz)
+    for (let i = u - 1; i <= u + 1; i++) for (let j = v - 1; j <= v + 1; j++) {
+      const near = grid.get(i * 64 + j)
+      if (near?.some(p => (p.x - dx) ** 2 + (p.z - dz) ** 2 < spacing ** 2)) return false
+    }
+    return true
+  }
+  function occupy(dx: number, dz: number) {
+    const key = Math.floor(dx) * 64 + Math.floor(dz)
+    if (!grid.has(key)) grid.set(key, [])
+    grid.get(key)!.push({ x: dx, z: dz })
+  }
+  function bloom(dx: number, dz: number, leader: boolean) {
+    const edge = Math.min(m.halfWidth - Math.abs(dx), m.halfDepth - Math.abs(dz))
+    if (edge < 0 || Math.abs(dz - .61 * Math.sin(dx * .22)) < 1.19 ||
+      (edge < 1.65 && random() > .37 + edge * .35) || !clear(dx, dz, .74)) return false
+    const size = edge < 1.64 ? .58 + .18 * random() : leader ? 1.05 + .29 * random() : .82 + .2 * random()
+    const yaw = -1.35 + (2 * random() - 1) * THREE.MathUtils.degToRad(38)
+    if (!plant('Sunflower', m.x + dx, m.z + dz, size, 'main', yaw, undefined, (random() - .5) * .22)) return false
+    occupy(dx, dz)
+    return true
+  }
+  for (let i = 0; i < 850; i++) {
+    const dx = (random() * 2 - 1) * m.halfWidth, dz = (random() * 2 - 1) * m.halfDepth
+    if (!bloom(dx, dz, true)) continue
+    const arc = random() * turn
+    for (let j = 0; j < 5; j++) {
+      const a = arc + 2.4 * j, r = .81 + random() * 1.04
+      bloom(dx + Math.cos(a) * r, dz + Math.sin(a) * r, false)
+    }
+  }
+  // Reuse the stem grid to fill only the spaces between flowers.
+  let tufts = 0
+  for (let i = 0; i < 1200 && tufts < 150; i++) {
+    const dx = (random() * 2 - 1) * (m.halfWidth - .5), dz = (random() * 2 - 1) * (m.halfDepth - .5)
+    if (Math.abs(dz - .61 * Math.sin(dx * .22)) < 1.25) continue
+    if (!clear(dx, dz, .36) || !plant(random() < .7 ? 'GrassTuftSoft' : 'CloverPatch', m.x + dx, m.z + dz,
+      .45 + .23 * random(), 'main', random() * turn)) continue
+    occupy(dx, dz)
+    tufts++
   }
 }
 
 export function placeGLBInstancedFlora(scene: THREE.Object3D, floraRoot: Kit<'flora'>) {
   const spawn = library('flora', floraRoot)
   const prototypes = new Map(floraNames.map(name => [name, meshOf(spawn(name), name)]))
-  const leaves = paintedLeaves(), grass = paintedLeaves(true), paint = gouache(0xffffff, 'painted')
-  const tall = new Set<Flora>(canopy)
+  const fitLitter = litterFitter(prototypes.get('FallenLeaves')!.geometry)
   const random = seeded(24196)
-  const batches = new Map<string, { name: Flora, island: Island, transforms: THREE.Matrix4[] }>()
-  const transform = new THREE.Object3D()
+  const batches = new Map<string, { name: Flora, island: Island, transforms: THREE.Matrix4[], fields: EcologySample[] }>()
+  const transform = new THREE.Object3D(), up = new THREE.Vector3(0, 1, 0), normal = new THREE.Vector3()
   const grove = new Map<number, Point[]>()
   // Use the actual root tips, including the outer canes of the bamboo clump.
   const tips = new Map(floraNames.map(name => {
@@ -366,7 +672,7 @@ export function placeGLBInstancedFlora(scene: THREE.Object3D, floraRoot: Kit<'fl
     return [name, { points, radius }] as const
   }))
   const trees: (Position & { scale: number })[] = []
-  const edges: (Point & { name: Flora; island: Island })[] = []
+  const edges: (Point & { island: Island })[] = []
   const tip = new THREE.Vector3()
   function crowded(x: number, z: number) {
     const u = Math.floor(x / 4), v = Math.floor(z / 4)
@@ -377,24 +683,45 @@ export function placeGLBInstancedFlora(scene: THREE.Object3D, floraRoot: Kit<'fl
     }
     return false
   }
-  function plant(name: Flora, x: number, z: number, size: number, island: Island, yaw = random() * turn) {
+  function plant(name: Flora, x: number, z: number, size: number, island: Island, yaw = random() * turn,
+    field?: EcologySample, tilt = 0) {
     x = Math.fround(x)
     z = Math.fround(z)
-    const tree = tall.has(name), rock = name === 'MossRock' || name === 'LayeredCliffRock'
+    const tree = tall.has(name), rock = stone(name)
     const roots = tips.get(name)!
     const radius = tree ? Math.max(1.28, roots.radius * size * 1.15) : Math.max(.22, roots.radius * size)
     // Use the entire permitted ring relief. The transformed GLB root tips
     // below still decide whether a particular trunk can stand on this slope.
-    const drop = tree ? .55 : (rock ? .52 : .34) * size
+    let hillside = false
+    if (name === 'HydrangeaBush') {
+      field ??= sampleEcology(x, z)
+      hillside = field.hydrangeaSlope > .24 ||
+        (x >= 68 && x <= 158 && z >= -158 && z <= -62 && field.elevation >= 34 && field.elevation <= 58)
+    }
+    const drop = tree ? .55 : (hillside ? .62 : rock ? .52 : .34) * size
     const site = validateGrounding(x, z, radius, drop)
-    if (!site.ok || (name !== 'MeadowGrass' && clearForExpansion({ x, z }))) return false
+    if (!site.ok || (!carpet.has(name) && clearForExpansion({ x, z }))) return false
+    if (!rock) {
+      // Shared by sprig() and direct placements (including meadow infill).
+      if (archipelago.waterSurfaceAt(x, z) !== undefined || wetBank(x, z, site.baseY)) return false
+      field ??= sampleEcology(x, z)
+      if (site.baseY <= field.waterLevel && (carpet.has(name) || field.creekDistance < 4)) return false
+    }
     if (tree) {
       if (crowded(x, z) || !validateGrounding(x, z, .85, .55).ok || !validateGrounding(x, z, 1, .55).ok) return false
     }
-    transform.position.set(x, site.baseY, z)
+    const sink = hillside ? .08 + .06 * site.drop / drop : 0
+    transform.position.set(x, site.baseY - sink, z)
     transform.scale.setScalar(size)
-    transform.rotation.y = yaw
+    transform.rotation.set(0, yaw, tilt, 'YXZ')
+    if (field && carpet.has(name)) {
+      normal.copy(field.normal).lerp(up, name === 'FallenLeaves' ? 0 : .54).normalize()
+      transform.quaternion.setFromUnitVectors(up, normal)
+      transform.rotateY(yaw)
+    }
     transform.updateMatrix()
+    if (name === 'FallenLeaves' && (!fitLitter(transform, yaw) ||
+      transform.position.y <= field!.waterLevel || wetBank(x, z, transform.position.y))) return false
     for (const p of roots.points) {
       tip.copy(p).applyMatrix4(transform.matrix)
       if (tip.y >= terrainHeight(tip.x, tip.z) - .008) return false
@@ -404,11 +731,14 @@ export function placeGLBInstancedFlora(scene: THREE.Object3D, floraRoot: Kit<'fl
       if (!grove.has(key)) grove.set(key, [])
       grove.get(key)!.push({ x, z })
       trees.push({ x, z, y: site.baseY, scale: size })
-      edges.push({ name, island, x, z })
+      edges.push({ island, x, z })
     }
-    const key = `${island}:${name}:${Math.floor(x / 64)}:${Math.floor(z / 64)}`
-    if (!batches.has(key)) batches.set(key, { name, island, transforms: [] })
-    batches.get(key)!.transforms.push(transform.matrix.clone())
+    const tile = name === 'Sunflower' ? 12 : carpet.has(name) ? 24 : tree ? 128 : 64
+    const key = `${island}:${name}:${tile}:${Math.floor(x / tile)}:${Math.floor(z / tile)}`
+    if (!batches.has(key)) batches.set(key, { name, island, transforms: [], fields: [] })
+    const batch = batches.get(key)!
+    batch.transforms.push(transform.matrix.clone())
+    if (!rock && field) batch.fields.push(field)
     return true
   }
   function clearForTrees(x: number, z: number, id: Island) {
@@ -416,6 +746,44 @@ export function placeGLBInstancedFlora(scene: THREE.Object3D, floraRoot: Kit<'fl
       (Math.abs(x - teaField.center) < teaField.halfWidth + 2 && z > teaField.north - 2 &&
         z < teaField.north + teaField.rows * teaField.spacing + 2))) return false
     return !islandLayout.reserved({ x, z }, id)
+  }
+  const approaches = [...archipelago.hikerCamps, ...archipelago.cliffLedges]
+  const protectedCenters = [...Object.values(archipelago.residentSites), archipelago.braveMomo,
+    ...Object.values(islandLayout.buildings), ...archipelago.hikerCamps]
+  function forestSite(x: number, z: number, y: number, id: Island) {
+    if (id === 'main' && forestWindow(x, z, y)) return false
+    if (protectedCenters.some(p => (x - p.x) ** 2 + (z - p.z) ** 2 <= 7.4 ** 2)) return false
+    // Keep the south-facing follow camera out of low branches too. The
+    // player can be several metres south of the camp or the climbing wall.
+    if (id === 'main' && approaches.some(p =>
+      Math.abs(x - p.x) < 5.6 && z >= p.z && z - p.z < 12.5)) return false
+    return clearForTrees(x, z, id)
+  }
+  function sapling(x: number, z: number, y: number, id: Island, scale = 1) {
+    const depth = shore(id, x, z)
+    if (depth < 5 || !forestSite(x, z, y, id)) return false
+    const field = sampleEcology(x, z), roll = random()
+    let name: Flora, size: number
+    if (id !== 'main' ? field.windExposure > .68 && roll < .12 : depth < 19 && roll < .76) {
+      const island = islands[id]
+      return plant('CoastalPine', x, z, (.74 + random() * .43) * scale, id, Math.atan2(island.z - z, x - island.x), field)
+    } else if (id === 'spring') {
+      name = 'WeepingSakura'
+      size = .74 + .44 * random() + y / 400
+    } else if (id === 'autumn') {
+      name = ginkgoGrove(x, z) ? 'GoldenGinkgo' : 'AutumnMaple'
+      size = .79 + random() * .5
+    } else if (roll < archipelago.smooth(92, 120, y)) {
+      name = 'SugiCedar'
+      size = 1.08 + random() * .49
+    } else if (x < -43 && x > -154 && z > -183 && z < -50 && roll < .87) {
+      name = 'BambooClump'
+      size = .85 + random() * .42
+    } else {
+      name = roll < .58 ? 'SummerCamphorA' : 'SummerCamphorB'
+      size = .73 + random() * .48
+    }
+    return plant(name, x, z, size * scale, id, random() * turn, field)
   }
   // Reject steep faces before doing the full eight-point check. The opposite
   // pairs are on the minimum root ring, so a pass still needs plant() below.
@@ -456,22 +824,7 @@ export function placeGLBInstancedFlora(scene: THREE.Object3D, floraRoot: Kit<'fl
         const x = Math.fround(island.x - reach + (col + (row * .618034) % 1) * step)
         const y = terrainHeight(x, z)
         if (y > 174 || y < .48 || !levelClearing(x, z) || crowded(x, z)) continue
-        const depth = shore(id, x, z)
-        if (depth < 5 || !clearForTrees(x, z, id)) continue
-        const roll = random()
-        if (depth < 19 && roll < .82) {
-          plant('CoastalPine', x, z, .74 + random() * .43, id, Math.atan2(island.z - z, x - island.x))
-        } else if (id === 'spring') {
-          plant('WeepingSakura', x, z, .74 + .44 * random() + y / 400, id)
-        } else if (id === 'autumn') {
-          plant(roll < .89 - y * .0085 ? 'AutumnMaple' : 'GoldenGinkgo', x, z, .79 + random() * .5, id)
-        } else if (y >= 115) {
-          plant('SugiCedar', x, z, 1.08 + random() * .49, id)
-        } else if (x < -43 && x > -154 && z > -183 && z < -50 && roll < .87) {
-          plant('BambooClump', x, z, .85 + random() * .42, id)
-        } else {
-          plant(roll < .58 ? 'SummerCamphorA' : 'SummerCamphorB', x, z, .73 + random() * .48, id)
-        }
+        sapling(x, z, y, id)
       }
     }
   }
@@ -487,9 +840,8 @@ export function placeGLBInstancedFlora(scene: THREE.Object3D, floraRoot: Kit<'fl
       const x = tree.x + r * Math.sin(angle), z = tree.z + r * Math.cos(angle)
       if (crowded(x, z) || !levelClearing(x, z)) continue
       const y = terrainHeight(x, z)
-      if (y < .48 || y > 174 || (tree.name === 'SugiCedar' && y < 115) || shore(tree.island, x, z) < 5) continue
-      if (!validateGrounding(x, z, 1, .55).ok || !clearForTrees(x, z, tree.island)) continue
-      if (plant(tree.name, x, z, .76 + .21 * edgeRandom(), tree.island, angle)) break
+      if (y < .48 || y > 174 || !validateGrounding(x, z, 1, .55).ok) continue
+      if (sapling(Math.fround(x), Math.fround(z), y, tree.island, .86)) break
     }
   }
   for (let row = 0; row < teaField.rows; row++) for (let column = -6; column <= 6; column++) {
@@ -502,28 +854,67 @@ export function placeGLBInstancedFlora(scene: THREE.Object3D, floraRoot: Kit<'fl
       if (plant('HydrangeaBush', steps[i].x + offset * side, steps[i].z, .82, 'main')) break
     }
   }
-  const meadow = sunflowerMeadow
-  for (let dz = -meadow.halfDepth + .5; dz < meadow.halfDepth - .22; dz += .86) {
-    for (let dx = -meadow.halfWidth + .5; dx < meadow.halfWidth - .22; dx += .94) {
-      const x = meadow.x + dx + (random() - .5) * .42, z = meadow.z + dz + (random() - .5) * .42
-      if (Math.abs(z - meadow.z - .61 * Math.sin(dx * .22)) < .98 || random() < .085) continue
-      plant('Sunflower', x, z, .74 + random() * .52, 'main', -.92 - random() * .86)
-    }
+  // Place the four wayside shrubs in the same wind and colour batches as
+  // their neighbours, using the spout's authored local offset.
+  for (const site of archipelago.waysideSpouts) {
+    const x = site.x + .29 * Math.cos(site.yaw) - .95 * Math.sin(site.yaw)
+    const z = site.z - .29 * Math.sin(site.yaw) - .95 * Math.cos(site.yaw)
+    const id = archipelago.islandAt(x, z)
+    if (id) plant('HydrangeaBush', x, z, .72, id, site.yaw)
   }
-  plantMeadows(scene, plant)
+  sunflowerField(plant)
+  plantMeadows(scene, plant, edges)
   const meshes: THREE.InstancedMesh[] = []
-  for (const batch of batches.values()) {
-    const { name, island, transforms } = batch
-    const material = tall.has(name) ? leaves : name === 'MeadowGrass' ? grass : paint
-    const mesh = new THREE.InstancedMesh(prototypes.get(name)!.geometry, material, transforms.length)
+  const silhouettes = new Map<Flora, THREE.BufferGeometry>()
+  const tint = new THREE.Color(), tintRandom = seeded(3821)
+  const litter = foliageView(prototypes.get('FallenLeaves')!.geometry)
+  // Bank plants may already have been placed by the creek builder.
+  const bankMatrix = new THREE.Matrix4(), bankPoint = new THREE.Vector3()
+  scene.traverse(node => {
+    if (!(node instanceof THREE.InstancedMesh)) return
+    if (node.name === 'MossRock') node.userData.noReflect = true
+    if (!['HydrangeaBush', 'LushShrub'].includes(node.name)) return
+    node.userData.noReflect = true
+    node.material = foliage.shrub
+    node.updateWorldMatrix(true, false)
+    for (let i = 0; i < node.count; i++) {
+      node.getMatrixAt(i, bankMatrix)
+      const { x, z } = bankPoint.setFromMatrixPosition(bankMatrix).applyMatrix4(node.matrixWorld)
+      node.setColorAt(i, tint.fromArray(sampleEcology(x, z).foliageTint))
+    }
+    node.instanceColor!.needsUpdate = true
+    node.computeBoundingSphere()
+    node.boundingSphere!.radius += .04
+  })
+  for (const { name, island, transforms, fields } of batches.values()) {
+    const material = foliageMaterial(name)
+    const source = name === 'FallenLeaves' ? litter : prototypes.get(name)!.geometry
+    const ground = blades.has(name) ? new THREE.InstancedBufferAttribute(new Float32Array(transforms.length * 3), 3) : undefined
+    const mesh = new THREE.InstancedMesh(ground ? foliageView(source, ground) : source, material, transforms.length)
     mesh.name = name
     mesh.userData.island = island
-    if (tall.has(name)) mesh.layers.enable(2)
-    transforms.forEach((matrix, index) => mesh.setMatrixAt(index, matrix))
+    if (tall.has(name)) {
+      if (!silhouettes.has(name)) silhouettes.set(name, distantFlora(source, 1))
+      mesh.userData.reflectGeometry = silhouettes.get(name)!
+      mesh.layers.enable(2)
+    } else if (name !== 'LayeredCliffRock') mesh.userData.noReflect = true
+    transforms.forEach((matrix, index) => {
+      mesh.setMatrixAt(index, matrix)
+      const field = fields[index]
+      if (!field) return
+      tint.fromArray(field.foliageTint)
+      if (name === 'FallenLeaves') {
+        if (island === 'spring') tint.setRGB(1.06, .80 + .12 * tintRandom(), .86 + .09 * tintRandom())
+        else if (ginkgoGrove(matrix.elements[12], matrix.elements[14])) tint.setRGB(1.08, .82 + .12 * tintRandom(), .22)
+        else tint.setRGB(1.08, .28 + .14 * tintRandom(), .18)
+      }
+      mesh.setColorAt(index, tint)
+      if (ground) ground.setXYZ(index, ...field.groundPigment)
+    })
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true
     mesh.instanceMatrix.needsUpdate = true
     mesh.computeBoundingSphere()
-    if (tall.has(name)) mesh.boundingSphere!.radius += .24
-    if (name === 'MeadowGrass') mesh.boundingSphere!.radius += .05
+    mesh.boundingSphere!.radius += .24 * material.uniforms.sway.value
     scene.add(mesh)
     meshes.push(mesh)
   }
@@ -541,6 +932,7 @@ export interface GLBPropState {
   awake?: ReadonlySet<string>
   rewards?: ReadonlySet<string>
   focus?: Point
+  player?: Position
   eye?: Point & { y?: number }
 }
 
@@ -552,8 +944,41 @@ function signYaw(site: Point) {
   return distance(site, islandLayout.board) < 1 ? 0 : Math.PI
 }
 
+// Attach motion to a single copy while keeping the live atlas, time and
+// lighting uniforms shared. The authored GLB joins moving and fixed parts.
+function animatedPigment(mesh: THREE.Mesh, channel: 'spin' | 'ringing', attribute: string, motion: string) {
+  const paint = mesh.material instanceof THREE.ShaderMaterial ? mesh.material : gouache(0xffffff, 'painted')
+  const amount = { value: 0 }
+  const material = new THREE.ShaderMaterial({
+    uniforms: { ...paint.uniforms, [channel]: amount }, defines: paint.defines, vertexColors: true, side: paint.side,
+    fragmentShader: paint.fragmentShader,
+    vertexShader: `uniform float ${channel};\nattribute ${attribute};\n` +
+      paint.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>\n${motion}`),
+  })
+  Object.assign(material.defaultAttributeValues, paint.defaultAttributeValues)
+  mesh.material = material
+  return amount
+}
+
 export function createGLBPropsFactory(propsRoot: Kit<'props'>) {
   const spawn = library('props', propsRoot)
+  // One tagged copy per prototype. Instances share the static labels, never
+  // their animation uniforms, and unanimated clones keep the source geometry.
+  const tagged = new Map<THREE.BufferGeometry, THREE.BufferGeometry>()
+  function labelParts(mesh: THREE.Mesh, name: string, width: number, classify: (box: THREE.Box3) => number[]) {
+    const source = mesh.geometry
+    if (!tagged.has(source)) {
+      const geometry = geometryView(source)
+      const data = new Float32Array(source.getAttribute('position').count * width)
+      for (const { vertices, bounds } of connectedParts(source)) {
+        const label = classify(bounds)
+        for (const i of vertices) data.set(label, i * width)
+      }
+      geometry.setAttribute(name, new THREE.BufferAttribute(data, width))
+      tagged.set(source, geometry)
+    }
+    mesh.geometry = tagged.get(source)!
+  }
   function pinwheel() {
     const root = spawn('PinwheelFlower')
     const template = joint(root, 'PinwheelPetal').removeFromParent()
@@ -567,12 +992,29 @@ export function createGLBPropsFactory(propsRoot: Kit<'props'>) {
       rotor.add(petal)
       return petal
     })
-    let previous = 0, aperture = 0
+    const stem = meshOf(root, 'PinwheelStem_Pigment')
+    // Only the independent centre and its ten beads clear the calyx.
+    labelParts(stem, 'rotorPart', 1, box => [Number(box.min.y > .85)])
+    const spin = animatedPigment(stem, 'spin', 'float rotorPart', `
+      if (rotorPart > .5) {
+        mat2 head = mat2(cos(spin), -sin(spin), sin(spin), cos(spin));
+        transformed.xz = head * transformed.xz;
+        objectNormal.xz = head * objectNormal.xz;
+      }`)
+    let previous = 0, aperture = 0, wasOpen = false, openedAt = -Infinity
     function update(seconds: number, open: boolean) {
       const elapsed = Math.max(0, seconds - previous)
       previous = seconds
-      aperture = THREE.MathUtils.damp(aperture, open ? 1 : 0, 9, elapsed)
-      rotor.rotation.y = (rotor.rotation.y + elapsed * (.33 + aperture * 2.27)) % turn
+      if (open && !wasOpen) openedAt = seconds
+      wasOpen = open
+      const age = open ? Math.max(0, seconds - openedAt) : 0
+      const recoil = open ? Math.exp(-5.8 * age) : 0
+      aperture = open ? 1 - recoil * (Math.cos(15 * age) + .387 * Math.sin(15 * age))
+        : THREE.MathUtils.damp(aperture, 0, 9, elapsed)
+      rotor.rotation.y = (rotor.rotation.y + elapsed * (.33 + aperture * 2.27 + 3.2 * recoil)) % turn
+      spin.value = rotor.rotation.y
+      root.rotation.z = .029 * recoil * Math.sin(15 * age)
+      root.rotation.x = -.012 * recoil * Math.sin(12 * age)
       for (const petal of petals) petal.rotation.x = .17 + aperture * 1.1
     }
     return { root, petals, rotor, update }
@@ -597,23 +1039,88 @@ export function createGLBPropsFactory(propsRoot: Kit<'props'>) {
     const boards = signs.filter(site => grounded(site)).map(site => place(scene, spawn('Signboard'), site, signYaw(site)))
     const sketches = easels.filter(site => grounded(site)).map(site => place(scene, spawn('SketchEasel'), site))
     const bells = docks.map(dock => place(scene, spawn('DockBell'), dock.bell, dock.direction < 0 ? Math.PI : 0))
-    const chimes = winds.filter(site => grounded(site, 1.38)).map(site => place(scene, spawn('ChimeStand'), site))
+    const stands = winds.filter(site => grounded(site, 1.38))
+    const chimes = stands.map(site => place(scene, spawn('ChimeStand'), site))
+    const bellsInWind = chimes.map((root, i) => {
+      const mesh = meshOf(root, 'ChimeStand_Pigment')
+      labelParts(mesh, 'chimePart', 3, ({ min, max }) => {
+        const x = (min.x + max.x) / 2
+        // Caps, lintel, posts and the two diagonal braces are fixed. The
+        // cords end at 3.159, inside the red mounting blocks on the beam.
+        if (max.y > 3.16 || Math.abs(x) > 1.1) return [0, 0, 0]
+        const pivot = x < -.48 ? -.808 : x > .48 ? .818 : 0
+        // Below each clapper, include the strip's painted flower and trim.
+        const paper = min.y < (pivot < 0 ? 2 : pivot > 0 ? 2.04 : 1.7)
+        return [pivot, 3.12, paper ? 2 : 1]
+      })
+      const ringing = animatedPigment(mesh, 'ringing', 'vec3 chimePart', `
+        if (chimePart.z > .5) {
+          vec2 hook = chimePart.xy;
+          float pivot = hook.x;
+          float flutter = sin(time * 5.8 + pivot * 2.3);
+          float swing = (.028 + .21 * ringing) * flutter + breeze.x * .052;
+          float pitch = (.035 + .12 * ringing) * sin(time * 4.1 + pivot);
+          mat2 tilt = mat2(cos(swing), sin(swing), -sin(swing), cos(swing));
+          mat2 roll = mat2(cos(pitch), -sin(pitch), sin(pitch), cos(pitch));
+          if (chimePart.z > 1.5) {
+            float mid = pivot < 0. ? 1.77 : pivot > 0. ? 1.87 : 1.38;
+            float bend = smoothstep(0., pivot == 0. ? .42 : .26, mid - position.y);
+            transformed.z += (.013 + .042 * ringing) * bend * sin(time * 9.2 + pivot);
+          }
+          transformed.xy -= hook;
+          transformed.xy = tilt * transformed.xy;
+          transformed.yz = roll * transformed.yz;
+          transformed.xy += hook;
+          objectNormal.xy = tilt * objectNormal.xy;
+          objectNormal.yz = roll * objectNormal.yz;
+        }`)
+      return { site: stands[i], ringing }
+    })
     const buds = flowers.filter(site => grounded(site)).map(site => {
       const flower = pinwheel()
       place(scene, flower.root, site)
       return { ...flower, site }
     })
     const pickups = (sites.finds ?? []).map(site => ({
-      site, root: place(scene, spawn('PuffFruit'), site),
+      site, root: place(scene, spawn('PuffFruit'), site), from: new THREE.Vector3(),
+      collected: undefined as boolean | undefined, started: -Infinity, progress: 1, initialScale: 1,
     }))
+    for (const prop of [...boards, ...sketches, ...bells, ...chimes]) prop.userData.noReflect = true
+    for (const { root } of [...buds, ...pickups]) root.userData.noReflect = true
     function update(seconds: number, state: GLBPropState = {}) {
       for (const bud of buds) bud.update(seconds, state.awake?.has(bud.site.id) ?? false)
-      for (const { site, root } of pickups) {
-        root.visible = !state.rewards?.has(site.id) && nearby(site, state.focus, 76)
+      for (const { site, ringing } of bellsInWind) ringing.value = Number(state.awake?.has(site.id) ?? false)
+      for (const item of pickups) {
+        const { site, root } = item
+        const collected = state.rewards?.has(site.id) ?? false
+        // An already collected fruit on a loaded save has no pickup edge.
+        if (collected && item.collected === false && state.player) {
+          item.started = seconds
+          item.from.copy(root.position)
+          item.initialScale = root.scale.x
+        }
+        item.collected = collected
+        item.progress = collected ? THREE.MathUtils.clamp((seconds - item.started) / .65, 0, 1) : 1
+        if (collected) {
+          const t = item.progress
+          root.visible = t < 1 && !!state.player
+          if (!root.visible) continue
+          const player = state.player!
+          const arc = Math.sin(Math.PI * t), spin = turn * t
+          root.position.set(player.x, player.y + .95, player.z).lerp(item.from, 1 - archipelago.smooth(0, .88, t))
+          root.position.x += .42 * arc * Math.cos(spin)
+          root.position.z += .42 * arc * Math.sin(spin)
+          root.position.y += .68 * arc
+          root.scale.setScalar(item.initialScale * (1 - archipelago.smooth(.02, .95, t)))
+          root.rotation.y = seconds * 1.58 + spin
+          continue
+        }
+        root.visible = nearby(site, state.focus, 76)
         if (!root.visible) continue
         root.rotation.y = seconds * 1.58
-        root.position.y = site.y + Math.sin(seconds * 2.35) * .157
-        if (site.id === 'fruit-1') root.scale.setScalar(1.16 + .16 * Math.sin(seconds * 4))
+        root.position.copy(site)
+        root.position.y += Math.sin(seconds * 2.35) * .157
+        root.scale.setScalar(site.id === 'fruit-1' ? 1.16 + .16 * Math.sin(seconds * 4) : 1)
       }
     }
     return { boards, sketches, bells, chimes, buds, pickups, update }
@@ -666,14 +1173,21 @@ export function placeGLBWildlifeAndHarbor(scene: THREE.Object3D, wildlifeRoot: K
     perch(scene, 'WeepingSakura', bath), perch(scene, 'WeepingSakura', buildings.ryokan),
     ...[.29, .73].map(fraction => perch(scene, 'HydrangeaBush', steps[Math.floor(fraction * steps.length)])),
   ]
-  const birds = perches.map((site, index) => ({ site, root: place(scene, spawn('ShimaEnaga'), site, index * 2.4) }))
+  const birds = perches.map((site, index) => {
+    const root = place(scene, spawn('ShimaEnaga'), site, index * 2.4)
+    root.scale.setScalar(.42)
+    // The ridge cap is flat. Sink the feet slightly into a curved leaf.
+    return { site, root, feet: site.y - (index < 4 ? .0001 : .012) }
+  })
   const koi = Array.from({ length: 6 }, () => {
     const root = spawn('KoiFish')
     scene.add(root)
     return root
   })
   const boats = fishingBerths.map(site => place(scene, spawn('FishingSkiff'), site, site.yaw))
-  place(scene, spawn('HarborDryRack'), islandLayout.anchor(fishery.x + 2, fishery.z + 4.5), -.16)
+  const rack = place(scene, spawn('HarborDryRack'), islandLayout.anchor(fishery.x + 2, fishery.z + 4.5), -.16)
+  for (const animal of [...cats, ...birds]) animal.root.userData.noReflect = true
+  for (const root of [capybara, rack, ...koi]) root.userData.noReflect = true
 
   function update(seconds: number, player: Point, song: number) {
     const air = seaBreeze(seconds)
@@ -694,11 +1208,12 @@ export function placeGLBWildlifeAndHarbor(scene: THREE.Object3D, wildlifeRoot: K
     })
     capybara.position.y = bath.y + .247 + .028 * Math.sin(seconds * 1.72)
     capybara.rotation.z = .034 * Math.sin(seconds * 1.35)
-    birds.forEach(({ root, site }, index) => {
+    birds.forEach(({ root, site, feet }, index) => {
       const phase = (seconds + index * .53) % 2.35
       const hop = Math.sin(Math.min(1, phase / .38) * Math.PI)
-      const sway = index === 4 || index === 5 ? .24 * Math.sin(site.y * .58 + seconds * 1.7 + site.x * .28 + site.z * .21) : 0
-      root.position.set(site.x + air.x * sway, site.y + hop * .235, site.z + air.z * sway)
+      const amplitude = index < 4 ? 0 : index < 6 ? .24 : .24 * .14
+      const sway = amplitude * Math.sin(site.y * .58 + seconds * 1.7 + site.x * .28 + site.z * .21)
+      root.position.set(site.x + air.x * sway, feet + hop * .105, site.z + air.z * sway)
       root.rotation.y = index * 2.4 + Math.sin(seconds * 1.68 + index) * .48
       root.rotation.x = .16 * Math.sin(seconds * 5 + index) - hop * .24
     })

@@ -1,4 +1,6 @@
 import * as THREE from 'three'
+import { translucentPaint, washRing } from '../entities/festival'
+import { gouache } from '../render/pixelRenderer'
 import { heading } from '../player/boatController'
 import type { Mode } from '../player/playerPhysics'
 import { arch, docks, onPier, seaGate, seaArchPillars, clamp, distance, islandIds, LIMIT,
@@ -316,9 +318,11 @@ export class AnglingController {
 
 // Everything in the rig uses world metres. No canvas, DOM, texture requests or
 // global listeners are needed, even for the overhead bite signal.
+const sharedPaint = new WeakSet<THREE.Material>()
 function solid(parent: THREE.Object3D, geometry: THREE.BufferGeometry, color: string,
   x = 0, y = 0, z = 0, unlit = false) {
-  const material = unlit ? new THREE.MeshBasicMaterial({ color }) : new THREE.MeshStandardMaterial({ color, roughness: .62 })
+  const material = unlit ? new THREE.MeshBasicMaterial({ color }) : gouache(new THREE.Color(color).getHex())
+  if (!unlit) sharedPaint.add(material)
   const mesh = new THREE.Mesh(geometry, material)
   mesh.position.set(x, y, z)
   parent.add(mesh)
@@ -342,15 +346,17 @@ function makeBamboo() {
   return rod
 }
 
+const bobberScale = 1.65, rippleGain = 1.9
 function makeBobber() {
   const bobber = new THREE.Group()
+  bobber.scale.setScalar(bobberScale)
   for (const [i, color] of ['#ed3525', '#fff4de'].entries()) {
     solid(bobber, new THREE.SphereGeometry(.155, 24, 10, 0, 2 * Math.PI, i * Math.PI / 2, Math.PI / 2), color)
   }
-  solid(bobber, new THREE.CylinderGeometry(.157, .157, .02, 24), '#edb04b')
+  solid(bobber, new THREE.TorusGeometry(.156, .012, 8, 32), '#ffe6a6').rotation.x = Math.PI / 2
   solid(bobber, new THREE.CylinderGeometry(.021, .027, .57, 10), '#53322c', 0, .03)
   solid(bobber, new THREE.CylinderGeometry(.027, .027, .085, 10), '#fff6d7', 0, .246)
-  solid(bobber, new THREE.SphereGeometry(.041, 12, 8), '#ff452a', 0, .326, 0, true)
+  solid(bobber, new THREE.SphereGeometry(.041, 12, 8), '#ff452a', 0, .326)
   return bobber
 }
 
@@ -389,11 +395,12 @@ function makeSpecimen({ id, ink, wash, accent }: GyotakuSpecies) {
     }
   }
   if (id === 'jelly') {
-    const bell = solid(model, new THREE.SphereGeometry(.39, 24, 12, 0, Math.PI * 2, 0, Math.PI / 2), wash, 0, .02, 0, true)
+    const bell = new THREE.Mesh(new THREE.SphereGeometry(.39, 32, 14, 0, Math.PI * 2, 0, Math.PI / 2),
+      translucentPaint(new THREE.Color(wash).getHex(), 0xfff7da, .88))
+    bell.position.y = .02
     bell.scale.y = .82
-    bell.material.transparent = true
-    bell.material.opacity = .81
-    solid(model, new THREE.TorusGeometry(.37, .028, 8, 32), '#d9ffff', 0, .026, 0, true).rotation.x = Math.PI / 2
+    model.add(bell)
+    solid(model, new THREE.TorusGeometry(.38, .018, 8, 40), '#fff6d8', 0, .026, 0).rotation.x = Math.PI / 2
     for (let i = -3; i <= 3; i++) {
       const x = i * .093, z = .07 * Math.sin(i * 2)
       curve(i % 2 ? accent : wash, .016, [[x, .04, z], [x + .056, -.15, z], [x - .03, -.31, z], [x + .05, -.54 + Math.abs(x), z]])
@@ -440,22 +447,23 @@ export function createAnglingRig(scene: THREE.Scene, rodTip?: THREE.Object3D) {
   root.add(bobber, mark, line)
 
   const ripples = Array.from({ length: 4 }, () => {
-    const ring = new THREE.Mesh(new THREE.RingGeometry(.961, 1, 56),
-      new THREE.MeshBasicMaterial({ color: '#f4fffc', transparent: true, depthWrite: false, side: THREE.DoubleSide }))
+    const ring = washRing(0xffe7b8, 0xfffbe4, .145 * rippleGain)
     ring.rotation.x = -Math.PI / 2
     root.add(ring)
     return ring
   })
-  const crystal = new THREE.OctahedronGeometry(.047)
-  const dew = new THREE.MeshBasicMaterial({ color: '#e7ffff', transparent: true, depthWrite: false })
+  const bead = new THREE.SphereGeometry(.047, 12, 8)
+  const dew = translucentPaint(0xbdeff6, 0xfffce2, .96)
+  dew.side = THREE.FrontSide
   const drops = Array.from({ length: 16 }, () => {
-    const drop = new THREE.Mesh(crystal, dew)
+    const drop = new THREE.Mesh(bead, dew)
     root.add(drop)
     return drop
   })
   const specimens = new Map<GyotakuId, THREE.Group>()
   let fish: THREE.Group | undefined
   const tip = new THREE.Vector3(), end = new THREE.Vector3()
+  const up = new THREE.Vector3(0, 1, 0), velocity = new THREE.Vector3()
   const arc = (t: number) => 4 * t * (1 - t)
 
   function update(controller: AnglingController, player: Angler) {
@@ -481,7 +489,7 @@ export function createAnglingRig(scene: THREE.Scene, rodTip?: THREE.Object3D) {
       tip.set(0, 2.31, 0).applyQuaternion(rod.quaternion).add(rod.position)
     } else rodTip!.getWorldPosition(tip)
 
-    const sink = .49 * smooth(0, .105, biteAge)
+    const sink = .49 * bobberScale * smooth(0, .105, biteAge)
     const bobY = target.y + .061 + .036 * Math.sin(elapsed * 4.5) - .126 * dip - sink
     const swing = .054 * Math.sin(3.3 * elapsed)
     bobber.position.set(mix(tip.x, target.x - dz * swing, flight),
@@ -506,32 +514,45 @@ export function createAnglingRig(scene: THREE.Scene, rodTip?: THREE.Object3D) {
     mark.scale.setScalar(1 + .33 * (1 - smooth(0, .22, biteAge)))
 
     const returnAt = timing.splash
-    const splashAge = caught ? (lift >= returnAt ? lift - returnAt : lift) : biteAge
+    const returning = !!caught && lift >= returnAt
+    const splashAge = returning ? lift - returnAt : caught ? lift : biteAge
+    const returnLife = timing.release - returnAt
     const ripple = (index: number, age: number, life: number, radius: number) => {
       const ring = ripples[index]
       ring.visible = reached(age, 0) && age < life
       if (!ring.visible) return
       const t = age / life
       ring.position.set(target.x, target.y + .03 + index * .003, target.z)
-      ring.scale.setScalar(.13 + radius * (1 - (1 - t) ** 2))
-      ring.material.opacity = (index === 2 ? .55 : .9) * (1 - t)
+      ring.scale.setScalar(.13 * bobberScale + radius * (1 - (1 - t) ** 2))
+      ring.material.uniforms.flow.value = index * 2.4 + t * 1.6
+      ring.material.uniforms.strength.value = rippleGain * (index === 2 ? .64 : 1.08) * (1 - smooth(.09, 1, t))
     }
     ripple(0, landAge, .93, 1.19)
     ripple(1, landAge, .78, .72)
     ripple(2, peckAge, .5, .54)
-    ripple(3, splashAge, .58, 1.14)
+    ripple(3, splashAge, returning ? returnLife : .58, 1.14)
 
-    const t = clamp(splashAge / .48, 0, 1)
-    dew.opacity = 1 - t * t
+    // Settle the last splash before the controller releases the fish. Each
+    // droplet follows its own ballistic arc, rounding out near the apex.
+    const life = returning ? returnLife : caught ? .56 : .44
+    const force = returning ? .64 : caught ? 1 : .72
+    dew.uniforms.opacity.value = .98 * (1 - smooth(.54, 1, splashAge / life))
     for (let i = 0; i < drops.length; i++) {
       const drop = drops[i]
+      const duration = life * (.72 + (i * 7 % 16) * .018)
+      const t = clamp(splashAge / duration, 0, 1)
       drop.visible = reached(splashAge, 0) && t < 1
       if (!drop.visible) continue
-      const a = i * 2.4, radius = .1 + (.6 + (i % 5) * .16) * t
-      drop.position.set(target.x + Math.sin(a) * radius, target.y + .05 + arc(t) * (.35 + .17 * (i % 4)),
-        target.z + Math.cos(a) * radius)
-      drop.scale.set(.8, 1.64 - t, .8)
-      drop.rotation.z = Math.sin(a) * (t - .5) * 2
+      const angle = i * 2.4 + (returning ? 1.6 : caught ? .8 : 0)
+      const east = Math.sin(angle), south = Math.cos(angle)
+      const reach = force * (.54 + (i % 5) * .19), height = force * (.33 + (i % 4) * .18)
+      const radius = .08 + reach * t
+      drop.position.set(target.x + east * radius, target.y + .035 + arc(t) * height, target.z + south * radius)
+      velocity.set(east * reach, 4 * (1 - 2 * t) * height, south * reach)
+      drop.quaternion.setFromUnitVectors(up, velocity.normalize())
+      const size = (.72 + i % 3 * .16) * (1 - smooth(.76, 1, t))
+      const stretch = 1 + .94 * Math.abs(1 - 2 * t)
+      drop.scale.set(1, stretch, 1).multiplyScalar(size / Math.sqrt(stretch))
     }
 
     if (fish) fish.visible = false
@@ -564,7 +585,8 @@ export function createAnglingRig(scene: THREE.Scene, rodTip?: THREE.Object3D) {
       }
     })
     for (const geometry of geometries) geometry.dispose()
-    for (const material of materials) material.dispose()
+    // Opaque pigments belong to the world palette and may still be in use.
+    for (const material of materials) if (!sharedPaint.has(material)) material.dispose()
     specimens.clear()
     root.clear()
     fish = undefined

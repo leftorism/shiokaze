@@ -4,6 +4,7 @@ import { batch, beam, group, part, pole, seeded, sheet } from './model'
 import type { Parent, XYZ } from './model'
 import { model, joint } from '../render/models'
 import { daylight } from './daylightMoods'
+import { computeRiverSections, inMillFlume } from './ecologyField'
 import { gouache, noiseGLSL, time } from '../render/pixelRenderer'
 import { seaBreeze } from './breeze'
 import { benches, breakwater, buildings, DECK, docks, lanterns, lookout, seaGate, seaArchPillars, waystones } from './islandLayout'
@@ -153,6 +154,7 @@ function bambooPipe(parent: Parent, source: Position) {
   const tap = { x: bath.x + 1.574 * Math.sin(.767), z: bath.z - 1.574 * Math.cos(.767), y: bath.y + 1.216 }
   const pipe = group(parent)
   pipe.name = 'BambooOnsenPipe'
+  pipe.userData.noReflect = true
   const a = new THREE.Vector3().copy(source), b = new THREE.Vector3().copy(tap)
   const length = archipelago.distance(a, b), axis = b.clone().sub(a).setY(0).normalize()
   const across = new THREE.Vector3(axis.z, 0, -axis.x).normalize()
@@ -213,81 +215,159 @@ function bambooPipe(parent: Parent, source: Position) {
 function valley(scene: Parent) {
   const root = group(scene)
   root.name = 'Creeks'
+  root.userData.noReflect = true
   const water = new THREE.ShaderMaterial({
-    side: THREE.DoubleSide, transparent: true, opacity: .89, depthWrite: false, forceSinglePass: true,
+    side: THREE.DoubleSide, transparent: true, depthWrite: false, forceSinglePass: true,
     uniforms: { time, ...daylight.uniforms },
     vertexShader: `
-      attribute vec2 flow;
+      attribute vec3 flow;
+      attribute float depth;
+      varying float vDepth, vBank;
       varying vec2 coords, kind;
+      varying vec3 vWorld, vNormal;
       void main(){
-        coords=uv; kind=flow;
-        gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);
+        coords=uv; kind=flow.xy; vBank=flow.z; vDepth=depth;
+        vWorld=(modelMatrix*vec4(position,1.)).xyz;
+        vNormal=mat3(modelMatrix)*normal;
+        gl_Position=projectionMatrix*viewMatrix*vec4(vWorld,1.);
       }`,
     fragmentShader: `
       uniform float time, moonGlow;
-      uniform vec3 foamTint;
+      uniform vec3 foamTint, skyHorizon, skyMid, sunDirection, glitterTint;
+      varying float vDepth, vBank;
       varying vec2 coords, kind;
+      varying vec3 vWorld, vNormal;
       ${noiseGLSL}
+      // Rounded stones stay fixed on the bed while surface refraction moves.
+      vec3 gravel(vec2 p){
+        vec2 tile=floor(p), f=fract(p);
+        float nearest=2., pigment=0.;
+        for(int j=-1;j<=1;j++) for(int i=-1;i<=1;i++){
+          vec2 cell=vec2(float(i),float(j));
+          float seed=hash21(tile+cell);
+          vec2 d=cell+.2+.6*vec2(seed,hash21(tile+cell+17.))-f;
+          float r=dot(d,d);
+          if(r<nearest){ nearest=r; pigment=seed; }
+        }
+        vec3 stone=mix(vec3(.38,.24,.13),vec3(.18,.32,.31),pigment);
+        return stone*(1.13-.43*smoothstep(.025,.26,nearest));
+      }
       void main(){
-        float rapid=kind.x, basin=kind.y;
-        float radius=length(coords);
-        float edge=mix(abs(coords.x), radius, basin);
-        float along=mix(coords.y,radius*4.,basin);
-        vec2 motion=vec2(coords.x*10.,along-time*(1.3+rapid*5.));
-        float streak=wash(motion*vec2(1.7, .84));
-        float glitter=wash(motion*vec2(3.6,1.9)+time*.8);
-        float wave=sin(12.*along+streak*3.-time*4.);
-        float foam=smoothstep(.81,.98,streak+.18*glitter+.12*rapid);
-        foam+=.45*smoothstep(.92,1.,wave)*(.36+basin*.64);
-        foam+=.42*smoothstep(.8,1.,edge)+.31*rapid;
-        foam=mix(foam,1.,.76*basin*rapid);
-        vec3 tint=mix(vec3(.026,.31,.34), vec3(.23,.78,.71),.27+.42*streak+.3*rapid);
-        gl_FragColor=vec4(mix(tint,foamTint,min(1.,foam))*(1.-.59*moonGlow),
-          (.77+.2*rapid+.2*foam)*(1.-smoothstep(.94,1.03,edge)));
+        float rapid=kind.x;
+        vec3 view=cameraPosition-vWorld;
+        float dist=length(view), nearDetail=1.-smoothstep(12.,49.,dist);
+        view/=max(.001,dist);
+        if(kind.y>1.5){
+          float eddy=wash(vWorld.xz*6.+vec2(time*.9,-time*.54));
+          float fringe=1.-smoothstep(.14,.58,abs(coords.y-.43+.31*(eddy-.5)));
+          float broken=smoothstep(.19,.68,eddy)*(1.-smoothstep(.38,1.,abs(coords.x)));
+          gl_FragColor=vec4(foamTint,.78*broken*fringe*smoothstep(0.,.085,vDepth));
+          return;
+        }
+        float basin=step(.5,kind.y);
+        float edge=mix(abs(vBank),length(coords),basin);
+        // The main current keeps its width across a flood shelf. Water
+        // beyond it moves more slowly, fading only at the actual bank.
+        float margin=smoothstep(.82,1.25,abs(coords.x))*(1.-basin);
+        // Blend two independently advected samples. A speed gradient
+        // inside the UV offset would shear into lines over a long session.
+        vec2 flow=vec2(coords.x*3.9,coords.y-time*(1.16+rapid*3.8));
+        vec2 drift=mix(flow,vWorld.xz-vec2(.26,.13)*time,basin);
+        float broad=wash(drift*vec2(1.35,.78)+.74*wash(vWorld.xz*.68));
+        vec2 current=drift*vec2(3.4,1.83)+vec2(broad*.92,time*.37);
+        float fine=mix(.5,wash(current),nearDetail);
+        vec2 slack=vec2(coords.x*3.4,coords.y-time*.39);
+        broad=mix(broad,wash(slack+fine*.38),margin);
+        fine=mix(fine,wash(slack*2.3+broad*.65),margin*nearDetail);
+        float crest=smoothstep(.55,.96,broad*.54+fine*.46);
+        if(basin>.5 && rapid>0.){
+          float froth=1.-smoothstep(.25,1.,edge+.27*(broad-.5));
+          gl_FragColor=vec4(foamTint,froth*rapid*(.34+.64*fine));
+          return;
+        }
+        vec2 slope=vec2(broad-.5,fine-.5)*vec2(.17,.13);
+        vec3 normal=normalize(vNormal+vec3(slope.x,.001,slope.y));
+        float fresnel=.075+.67*pow(1.-clamp(dot(view,normal),0.,1.),3.8);
+        vec3 ray=reflect(-view,normal);
+        vec3 sky=mix(skyHorizon,skyMid,smoothstep(.04,.74,ray.y));
+        float branches=wash(vWorld.xz*.43+ray.xz*4.+slope*2.);
+        sky=mix(sky,skyMid*vec3(.46,.65,.45),.45*smoothstep(.45,.76,branches));
+        float sun=pow(max(0.,dot(ray,sunDirection)),92.);
+        float deep=smoothstep(.18,1.19,vDepth);
+        vec3 jade=mix(vec3(.14,.59,.46),vec3(.012,.205,.218),deep);
+        if(vDepth<.42 && nearDetail>0. && rapid<.5 && kind.y>=0.){
+          vec3 stones=gravel(vWorld.xz*4.6+slope*1.8);
+          jade=mix(jade,stones,.65*nearDetail*(1.-smoothstep(.09,.42,vDepth)));
+        }
+        vec3 tint=mix(jade*(.9+.17*broad)*(1.-.68*moonGlow),sky,fresnel);
+        tint+=glitterTint*(.52*sun+.12*crest)*nearDetail;
+        float foam=rapid*(.39+.52*broad+.17*fine)+.12*crest;
+        float alpha=smoothstep(0.,.17,vDepth)*mix(.24,.79,smoothstep(.05,1.12,vDepth));
+        alpha=max(alpha,rapid*.93);
+        if(kind.y<0.) alpha=max(alpha,.62);
+        alpha*=1.-smoothstep(.86,1.,edge);
+        gl_FragColor=vec4(mix(tint,foamTint,clamp(foam,0.,1.)),alpha);
       }`,
   })
-  function surface(name: string, xyz: number[], uv: number[], indices: number[], rapid: number, pool = 0) {
+  // flow.y distinguishes a lined trough (-1), stream (0), pool (1) or
+  // upstream foam arc (2). All surfaces use the same depth and light model.
+  function surface(name: string, xyz: number[], uv: number[], indices: number[], rapid: number, kind = 0, banks?: number[]) {
     const geometry = new THREE.BufferGeometry()
-    geometry.setAttribute('position', new THREE.Float32BufferAttribute(xyz, 3))
+    const position = new THREE.Float32BufferAttribute(xyz, 3)
+    geometry.setAttribute('position', position)
     geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2))
-    const flow = new THREE.BufferAttribute(new Float32Array(uv.length), 2)
-    for (let i = 0; i < flow.count; i++) flow.setXY(i, rapid, pool)
+    const flow = new THREE.BufferAttribute(new Float32Array(position.count * 3), 3)
+    const depth = new THREE.BufferAttribute(new Float32Array(position.count), 1)
+    for (let i = 0; i < flow.count; i++) {
+      flow.setXYZ(i, rapid, kind, banks?.[i] ?? uv[2 * i])
+      depth.setX(i, Math.max(0, position.getY(i) - terrainHeight(position.getX(i), position.getZ(i))))
+    }
     geometry.setAttribute('flow', flow)
+    geometry.setAttribute('depth', depth)
     geometry.setIndex(indices)
+    geometry.computeVertexNormals()
     const mesh = new THREE.Mesh(geometry, water)
     mesh.name = name
-    // Draw the foam on top of the translucent water, even from uphill.
-    if (pool && rapid) mesh.renderOrder = 2
+    mesh.userData.noReflect = true
+    if (kind === 2 || (kind === 1 && rapid)) mesh.renderOrder = 2
     root.add(mesh)
   }
-  // Keep the foam opaque at the top of the fold. Fade only on the submerged
-  // side, extending below the nominal fold where the triangulated bank dips.
+  // A short buried return seals the subpixel gap on dry banks. Open water
+  // never needs a vertical curtain all the way down to the bed.
   function skirt(xyz: number[], uv: number[], rim: number, dx: number, dz: number, u: number, v: number) {
-    const x = xyz[3 * rim] + .28 * dx, z = xyz[3 * rim + 2] + .28 * dz
-    const y = Math.min(xyz[3 * rim + 1] - .38, terrainHeight(x, z) - .04)
     const index = xyz.length / 3
-    xyz.push(x, y, z)
+    const x = xyz[3 * rim] + .1 * dx, y = xyz[3 * rim + 1], z = xyz[3 * rim + 2] + .1 * dz
+    // At confluences and sea outlets continue the fade on the water plane.
+    xyz.push(x, terrainHeight(x, z) > y - .12 ? y - .12 : y, z)
     uv.push(u, v)
     return index
   }
   function pool(center: Position, width: number, depth: number, name: string, froth = 0, fanYaw?: number) {
     const xyz = [center.x, center.y, center.z], uv = [0, 0], indices: number[] = []
     const sin = Math.sin(fanYaw ?? 0), cos = Math.cos(fanYaw ?? 0)
-    for (let i = 0; i < 48; i++) {
+    const rings = froth ? 1 : 8
+    // Sampling concentric rings preserves the shallow shelves between the
+    // central well and the shoreline, including the wide koi pond.
+    for (let ring = 1; ring <= rings; ring++) for (let i = 0; i < 48; i++) {
       const a = i * Math.PI / 24, dx = Math.cos(a), dz = Math.sin(a)
-      const r = 1 + .035 * Math.cos(5 * a) + .038 * Math.sin(9 * a)
+      const t = ring / rings, r = t * (froth ? 1 + .035 * Math.cos(5 * a) + .038 * Math.sin(9 * a) : 1)
       const across = dx * width * r * (fanYaw === undefined ? 1 : 1 + .55 * dz)
       const along = dz * depth * r
-      xyz.push(center.x + cos * across + sin * along, center.y, center.z - sin * across + cos * along)
-      const edge = froth ? 1 : .94
+      const k = xyz.length / 3, next = i === 47 ? k - 47 : k + 1
+      // The splash rises 55 mm where the curtain lands, then settles to
+      // 5 mm above the pool before it reaches the reeds on the shallow rim.
+      const y = name === 'ImpactFoam' ? center.y - .05 * t : center.y
+      xyz.push(center.x + cos * across + sin * along, y, center.z - sin * across + cos * along)
+      const edge = t * (froth ? 1 : .94)
       uv.push(dx * edge, dz * edge)
-      indices.push(0, i + 1, (i + 1) % 48 + 1)
+      if (ring === 1) indices.push(0, next, k)
+      else indices.push(k - 48, next, k, k - 48, next - 48, next)
     }
     if (!froth) for (let i = 1; i <= 48; i++) {
-      const next = i % 48 + 1, dx = xyz[i * 3] - center.x, dz = xyz[i * 3 + 2] - center.z
-      const length = Math.hypot(dx, dz)
-      const outer = skirt(xyz, uv, i, dx / length, dz / length, uv[2 * i] * 1.03 / .94, uv[2 * i + 1] * 1.03 / .94)
-      indices.push(i, outer, next, next, outer, next + 48)
+      const rim = (rings - 1) * 48 + i, next = i === 48 ? rim - 47 : rim + 1
+      const dx = xyz[rim * 3] - center.x, dz = xyz[rim * 3 + 2] - center.z, length = Math.hypot(dx, dz)
+      const outer = skirt(xyz, uv, rim, dx / length, dz / length, uv[2 * rim] * 1.03 / .94, uv[2 * rim + 1] * 1.03 / .94)
+      indices.push(rim, next, outer, next, next + 48, outer)
     }
     surface(name, xyz, uv, indices, froth, 1)
   }
@@ -299,72 +379,245 @@ function valley(scene: Parent) {
     if (!rocks.has(key)) rocks.set(key, { name, matrices: [] })
     rocks.get(key)!.matrices.push(matrix)
   }
-  function bank(x: number, z: number, wide: boolean) {
-    const scale = .45 + random() * .53
-    const ground = validateGrounding(x, z, (wide ? .92 : .52) * scale, .52 * scale)
-    if (!ground.ok) return
-    cluster(wide ? 'LayeredCliffRock' : 'MossRock', { x, z }, scale, ground.minY - .04)
+  const foamXYZ: number[] = [], foamUV: number[] = [], foamIndices: number[] = []
+  const scatter = seeded(78739)
+  function bankFamily(p: Position, normal: Point, span: number, side: number, grade: number) {
+    const { x: nx, z: nz } = normal, tx = -nz, tz = nx
+    const radius = .62 + .34 * scatter(), count = scatter() < .6 ? 3 : 4
+    for (let j = 0; j < count; j++) {
+      const scale = j ? radius * (.27 + .27 * scatter()) : radius
+      const along = j ? (j === 1 ? -1 : 1) * radius * (.97 + .24 * scatter() + (j === 3 ? .79 : 0)) : 0
+      const across = side * (span + (j ? (scatter() - .42) * .85 : -.19 * radius))
+      const x = p.x + across * nx + along * tx, z = p.z + across * nz + along * tz
+      const level = p.y + along * grade, bed = terrainHeight(x, z)
+      if (bed > level + .88 || bed < level - .89 * scale) continue
+      cluster('MossRock', { x, z }, scale, bed - .17 * scale)
+      if (bed - level > .13 * scale || level - bed > .75 * scale) continue
+      // An open crescent wraps the upstream shoulder. Its local tangent
+      // plane follows the grade of the water, not the tilted rock.
+      for (let step = 0; step <= 14; step++) {
+        const u = step / 7 - 1, a = u * 1.96
+        for (const v of [0, 1]) {
+          const r = scale * (.69 + .54 * v + .055 * Math.cos(a * 6 + x))
+          const s = r * Math.sin(a), t = -r * Math.cos(a)
+          const k = foamXYZ.length / 3
+          foamXYZ.push(x + s * nx + t * tx, level + t * grade + .023, z + s * nz + t * tz)
+          foamUV.push(u, v)
+          if (step && v) foamIndices.push(k - 3, k - 2, k, k - 3, k, k - 1)
+        }
+      }
+    }
   }
-  // Both sides of every joint use the same source point, normal, half-width
-  // and subdivision count. No T-junctions at the top or bottom of a curtain.
   const tiers = [...waterfallTiers, ...estuaryTiers]
   const widths = [2.18, 1.95, 2.26]
   const joints = new Map<Position, { angle: number; width: number; foot: boolean }>()
   for (const [i, { lip, foot }] of tiers.entries()) {
     const angle = Math.atan2(foot.x - lip.x, foot.z - lip.z), width = widths[i] ?? 2.16
-    joints.set(lip, { angle, width, foot: false })
+    // The first lip meets the shallow shelf 8 cm farther out. Calibrate its
+    // shared frame once, leaving the curtain body and foot at their own width.
+    joints.set(lip, { angle, width: i === 0 ? 2.26 : width, foot: false })
     joints.set(foot, { angle, width: width * 1.11, foot: true })
   }
-  function ribbon(name: string, path: Position[], size: number, waterfall = false) {
-    const xyz: number[] = [], uv: number[] = [], indices: number[] = []
-    let run = 0
-    const banked = ['BambooCreek', 'Runout', 'Aqueduct', 'WestEstuary', 'MapleCreek'].includes(name)
-    const segments = waterfall || banked ? 16 : 6
-    const stride = segments + 1
-    const banks: { dx: number; dz: number; drop: boolean }[] = []
-    for (let i = 0; i < path.length; i++) {
-      const a = path[Math.max(0, i - 1)], p = path[i], b = path[Math.min(path.length - 1, i + 1)]
-      const joint = waterfall || banked ? joints.get(p) : undefined
-      const drop = name === 'WestEstuary' && !!joint?.foot
-      let angle = joint?.angle ?? Math.atan2(b.x - a.x, b.z - a.z)
-      // Spread the turn over several rows. An abrupt change can make the
-      // inside bank double back past the foot of the third curtain.
-      if (name === 'Runout' && i > 0 && i < 3) {
-        const start = joints.get(path[0])!.angle
-        angle = start + Math.atan2(Math.sin(angle - start), Math.cos(angle - start)) * i / 3
+  function refine(course: Position[]) {
+    const rows = [course[0]]
+    for (let i = 1; i < course.length; i++) {
+      const a = course[i - 1], b = course[i]
+      // The two west curtains are separate meshes. Keep these pairs adjacent
+      // and unconnected, retaining the original joint objects on both sides.
+      if (joints.get(b)?.foot) { rows.push(b); continue }
+      const length = Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z)
+      const middle = terrainHeight((a.x + b.x) / 2, (a.z + b.z) / 2)
+      const bend = Math.abs(middle - .5 * (terrainHeight(a.x, a.z) + terrainHeight(b.x, b.z)))
+      const step = bend > .04 || Math.abs(a.y - b.y) > .24 * length ? .36 : .72
+      const count = Math.ceil(length / step)
+      for (let j = 1; j < count; j++) {
+        const t = j / count
+        rows.push({ x: mix(a.x, b.x, t), y: mix(a.y, b.y, t), z: mix(a.z, b.z, t) })
       }
-      const dx = Math.cos(angle), dz = -Math.sin(angle)
-      if (banked) banks.push({ dx, dz, drop })
-      run += Math.hypot(p.x - a.x, p.z - a.z, p.y - a.y)
-      const t = i / (path.length - 1)
-      const width = joint?.width ?? (waterfall ? size * (1 - .23 * Math.sin(t * Math.PI) + .11 * t) :
-        name === 'Aqueduct' && p.x < -94 && p.z < -111 ? .6 : size * (1 + .09 * Math.sin(run * .83)))
-      for (let j = 0; j <= segments; j++) {
-        const u = j * 2 / segments - 1
-        const fold = waterfall && !joint ? .116 * Math.sin(j * 4.7 + t * 3) * Math.sin(Math.PI * t) : 0
-        const k = xyz.length / 3
-        const level = p.y + (waterfall || joint ? 0 : .016)
-        xyz.push(p.x + dx * width * u - dz * fold, level + fold * u * .31, p.z + dz * width * u + dx * fold)
-        uv.push(banked || joint ? .94 * u : u, run)
-        // The arcing curtain replaces the bed between a lip and its foot.
-        if (i && j && !drop) indices.push(k - segments - 2, k - 1, k, k, k - segments - 1, k - segments - 2)
+      rows.push(b)
+    }
+    // Round the sparse estuary elbows without overshooting a change in grade.
+    if (course !== westEstuary) return rows
+    const fixed = (p: Position) => joints.has(p) || tiers.some(t => t.pool === p)
+    return rows.map((p, i) => {
+      if (!i || i === rows.length - 1 || fixed(p)) return p
+      // Preserve a metre-scale rounding radius after refining the samples.
+      let span = 1
+      while (i > span && i + span + 1 < rows.length && !fixed(rows[i - span]) && !fixed(rows[i + span]) &&
+        archipelago.distance(p, rows[i - span]) < 1) span++
+      const a = rows[i - span], b = rows[i + span]
+      return { x: p.x * .6 + (a.x + b.x) * .2, y: p.y * .6 + (a.y + b.y) * .2, z: p.z * .6 + (a.z + b.z) * .2 }
+    })
+  }
+  // A turn into a waterfall can rotate the sampled transect into a dry
+  // corner. Shorten only that side, keeping the lip and foot untouched.
+  function wetSpan(p: Position, dx: number, dz: number, span: number) {
+    const bed = (r: number) => terrainHeight(p.x + dx * r, p.z + dz * r)
+    if (bed(span) <= p.y + .0001) return span
+    let low = 0, high = span
+    for (let k = 0; k < 18; k++) {
+      const mid = (low + high) * .5
+      if (bed(mid) < p.y) low = mid
+      else high = mid
+    }
+    return low
+  }
+  type BankRow = {
+    p: Position; dx: number; dz: number; drop: boolean; lined: boolean
+    left: number; right: number; leftFall: number; rightFall: number
+  }
+  function fitBanks(rows: BankRow[], size: number, grid: number) {
+    for (const side of ['left', 'right'] as const) {
+      const sign = side === 'left' ? 1 : -1
+      const fall = side === 'left' ? 'leftFall' : 'rightFall'
+      function excess(a: BankRow, b: BankRow) {
+        const fixedA = joints.has(a.p), fixedB = joints.has(b.p)
+        const ax = a.p.x + sign * a.dx * a[side], az = a.p.z + sign * a.dz * a[side]
+        const bx = b.p.x + sign * b.dx * b[side], bz = b.p.z + sign * b.dz * b[side]
+        let correction = 0
+        function check(t: number) {
+          const weight = fixedA ? t : fixedB ? 1 - t : 1
+          if (!weight) return
+          const y = mix(a.p.y - a[fall], b.p.y - b[fall], t)
+          const gap = y - terrainHeight(mix(ax, bx, t), mix(az, bz, t))
+          correction = Math.max(correction, (gap - .42) / weight)
+        }
+        // The difference is affine inside each terrain triangle. In addition
+        // to the midpoint, visit every grid line and NW–SE diagonal crossing.
+        function crossings(start: number, end: number) {
+          const lo = Math.min(start, end), hi = Math.max(start, end)
+          for (let q = (Math.floor(lo / grid) + 1) * grid; q < hi; q += grid) check((q - start) / (end - start))
+        }
+        check(0); check(.5); check(1)
+        crossings(ax, bx); crossings(az, bz); crossings(ax - az, bx - bz)
+        return correction
       }
-      if (i % (waterfall ? 3 : 2) === 0 && width > 1 && archipelago.bridges.every(bridge => archipelago.distance(bridge, p) > 4) &&
-          archipelago.distance(springSource, p) > 4.7 && archipelago.distance(mapleSpring, p) > 4.2) {
-        for (const sign of [-1, 1]) {
-          const r = sign * (width + .52 + random() * .59)
-          bank(p.x + dx * r, p.z + dz * r, random() < .42)
+      for (let i = 1; i < rows.length; i++) {
+        const a = rows[i - 1], b = rows[i]
+        if (b.drop) continue
+        // Pull in only the failing side. Stop if the bed slopes away towards
+        // the thalweg, or the next step would cut into a fixed trough.
+        let error = excess(a, b)
+        for (let j = 0; error > 0 && j < 36; j++) {
+          const wa = a[side], wb = b[side]
+          for (const row of [a, b]) {
+            if (!joints.has(row.p) && !row.lined && row[side] > size * .72 + .025) row[side] -= .025
+          }
+          const next = excess(a, b)
+          if (next >= error) { a[side] = wa; b[side] = wb; break }
+          error = next
         }
       }
-    }
-    for (const [i, { dx, dz, drop }] of banks.entries()) {
-      for (const side of [-1, 1]) {
-        const rim = i * stride + (side < 0 ? 0 : segments)
-        const outer = skirt(xyz, uv, rim, side * dx, side * dz, side * 1.03, uv[2 * rim + 1])
-        if (i && !drop) indices.push(rim - stride, rim, outer, outer, outer - 2, rim - stride)
+      // Recheck both neighbours after moving a shared row. Over a deep pool
+      // or open sea there may be no lateral root at all. Roll just the rim
+      // down into that water, preserving the current and the fixed joints.
+      for (const row of rows) {
+        if (joints.has(row.p)) continue
+        const r = sign * row[side]
+        row[fall] = Math.max(0, row.p.y - terrainHeight(row.p.x + row.dx * r, row.p.z + row.dz * r) - .42)
+      }
+      for (let i = 1; i < rows.length; i++) {
+        const a = rows[i - 1], b = rows[i]
+        if (b.drop) continue
+        const correction = excess(a, b)
+        if (!joints.has(a.p)) a[fall] += correction
+        if (!joints.has(b.p)) b[fall] += correction
       }
     }
-    surface(name, xyz, uv, indices, Number(waterfall))
+  }
+  function ribbon(name: string, course: Position[], size: number, waterfall = false) {
+    const xyz: number[] = [], uv: number[] = [], indices: number[] = []
+    const banked = ['BambooCreek', 'Runout', 'Aqueduct', 'WestEstuary', 'MapleCreek'].includes(name)
+    const path = banked ? refine(course) : course
+    const sections = banked ? computeRiverSections(path, size) : []
+    const segments = waterfall || banked ? 16 : 6
+    const stride = segments + 1
+    const coverage: number[] = []
+    const rows = path.map((p, i) => {
+      const a = path[Math.max(0, i - 1)], b = path[Math.min(path.length - 1, i + 1)]
+      const joint = waterfall || banked ? joints.get(p) : undefined
+      const drop = banked && !!joint?.foot
+      // The first metre beyond the pool still has a wide, deep bowl. Start
+      // the narrow lining at the flume inlet, not halfway across the pool.
+      const lined = name === 'Aqueduct' && inMillFlume(p)
+      const t = i / (path.length - 1)
+      let angle = Math.atan2(b.x - a.x, b.z - a.z)
+      let left = size, right = size
+      if (waterfall) {
+        left = right = size * (1 - .23 * Math.sin(t * Math.PI) + .11 * t)
+      } else if (lined) {
+        left = right = .6
+      } else if (banked && !joint) {
+        const row = sections[i]
+        angle = Math.atan2(-row.normal.z, row.normal.x)
+        left = archipelago.distance(p, row.left)
+        right = archipelago.distance(p, row.right)
+        // Ease both the angle and the asymmetric widths into the fixed
+        // curtain frame over the last few metres of a natural reach.
+        for (const [anchor, end] of joints) {
+          const d = archipelago.distance(p, anchor)
+          if (d >= 2.7 || Math.abs(p.y - anchor.y) > 3) continue
+          const blend = 1 - archipelago.smooth(0, 2.7, d)
+          angle += Math.atan2(Math.sin(end.angle - angle), Math.cos(end.angle - angle)) * blend
+          left = mix(left, end.width, blend)
+          right = mix(right, end.width, blend)
+        }
+      }
+      if (joint) {
+        angle = joint.angle
+        left = right = joint.width
+      }
+      const dx = Math.cos(angle), dz = -Math.sin(angle)
+      if (banked && !joint && !lined) {
+        left = wetSpan(p, dx, dz, left)
+        right = wetSpan(p, -dx, -dz, right)
+      }
+      return { p, dx, dz, drop, lined, joint, left, right, leftFall: 0, rightFall: 0 }
+    })
+    if (banked) fitBanks(rows, size, archipelago.gridStride(course === mapleCreek ? 'autumn' : 'main'))
+    let run = 0, nextFamily = 3 + scatter() * 2
+    for (const [i, row] of rows.entries()) {
+      const { p, dx, dz, drop, lined, joint, left, right } = row
+      const a = path[Math.max(0, i - 1)], b = path[Math.min(path.length - 1, i + 1)]
+      const t = i / (path.length - 1)
+      run += Math.hypot(p.x - a.x, p.z - a.z, p.y - a.y)
+      for (let j = 0; j <= segments; j++) {
+        const u = j * 2 / segments - 1, width = u < 0 ? right : left
+        // Reserve the outer two strips of a broad reach for its shallow
+        // shelf. Current UVs measure nominal widths, coverage reaches the
+        // actual cross-section endpoint independently on either side.
+        const shelf = banked && !joint && width > 1.25 * size
+        const reach = shelf ? Math.sign(u) * (Math.abs(u) <= .75
+          ? size * Math.abs(u) / .75 : mix(size, width, (Math.abs(u) - .75) * 4)) : width * u
+        const fold = waterfall && !joint ? .116 * Math.sin(j * 4.7 + t * 3) * Math.sin(Math.PI * t) : 0
+        const k = xyz.length / 3
+        const fall = j === 0 ? row.rightFall : j === segments ? row.leftFall : 0
+        xyz.push(p.x + dx * reach - dz * fold, p.y + fold * u * .31 - fall, p.z + dz * reach + dx * fold)
+        uv.push(shelf ? .94 * reach / size : banked || joint ? .94 * u : u, run)
+        if (banked) coverage.push(.94 * reach / width)
+        if (i && j && !drop) indices.push(k - stride - 1, k - 1, k, k, k - stride, k - stride - 1)
+      }
+      if (!banked || lined || joint || run < nextFamily || p.y < .7 || i === path.length - 1) continue
+      const grade = (b.y - a.y) / Math.max(.01, archipelago.distance(a, b))
+      const turn = ((b.x - p.x) * dx + (b.z - p.z) * dz) / Math.max(.01, archipelago.distance(p, b))
+      if (Math.abs(turn) < .035 && grade > -.19 && run < nextFamily + 3) continue
+      if (archipelago.bridges.some(bridge => archipelago.distance(bridge, p) < 5) ||
+          archipelago.inlandPools.some(pool => archipelago.distance(pool, p) < pool.rx + 1.4)) continue
+      const side = Math.abs(turn) > .025 ? -Math.sign(turn) : scatter() < .5 ? -1 : 1
+      bankFamily(p, { x: dx, z: dz }, side > 0 ? left : right, side, grade)
+      nextFamily = run + 4.2 + scatter() * 5.4
+    }
+    if (banked) for (const [i, { dx, dz, drop }] of rows.entries()) {
+      for (const side of [-1, 1]) {
+        const rim = i * stride + (side < 0 ? 0 : segments)
+        const outer = skirt(xyz, uv, rim, side * dx, side * dz, uv[2 * rim] + side * .09, uv[2 * rim + 1])
+        coverage.push(side * 1.03)
+        if (!i || drop) continue
+        if (side > 0) indices.push(rim - stride, rim, outer, outer, outer - 2, rim - stride)
+        else indices.push(rim - stride, outer, rim, outer, rim - stride, outer - 2)
+      }
+    }
+    surface(name, xyz, uv, indices, Number(waterfall), banked || waterfall ? 0 : -1, coverage)
   }
   function section(a: Position, b: Position, count: number, falling = false) {
     return Array.from({ length: count + 1 }, (_, i) => {
@@ -430,6 +683,7 @@ function valley(scene: Parent) {
   ribbon('MillFeeder', millFeeder, .44)
   const flume = group(root)
   flume.name = 'BambooFlume'
+  flume.userData.noReflect = true
   const banks = millFeeder.map((p, i) => {
     const a = millFeeder[Math.max(0, i - 1)], b = millFeeder[Math.min(i + 1, millFeeder.length - 1)]
     const yaw = Math.atan2(b.x - a.x, b.z - a.z)
@@ -469,6 +723,7 @@ function valley(scene: Parent) {
     cluster(i === 5 ? 'LayeredCliffRock' : 'MossRock', { x, z }, .48 + .22 * random(), spring.y - .44)
   }
   ribbon('OnsenFlow', bambooPipe(root, spring), .078)
+  if (foamIndices.length) surface('StoneFoam', foamXYZ, foamUV, foamIndices, 0, 2)
   for (const { name, matrices } of rocks.values()) plantInstances(root, name, matrices)
   return root
 }
@@ -480,6 +735,7 @@ function trailFurniture(parent: Parent, scene: Parent) {
   for (const path of segments) {
     const run = group(scene), masonry = group(run)
     run.name = 'StoneStairs'
+    run.userData.noReflect = true
     const stones: THREE.Matrix4[] = []
     let sincePost = 4
     for (let i = 1; i < path.length; i++) {
@@ -560,11 +816,13 @@ export function buildProps(parent: Parent, scene: Parent, details: Parent = pare
   scenery(details, scene)
   trailFurniture(parent, scene)
   for (const site of lanterns) if (validateGrounding(site.x, site.z, .72, .22).ok) landmark(scene, 'StoneLantern', site, .9)
-  for (const site of waystones) if (validateGrounding(site.x, site.z, .55, .22).ok) landmark(scene, 'Jizo', site)
+  for (const site of waystones) if (validateGrounding(site.x, site.z, .55, .22).ok)
+    landmark(scene, 'Jizo', site).userData.noReflect = true
   const towers = [landmark(scene, 'Belfry', buildings.tower, 1.94), landmark(scene, 'Belfry', buildings.shrine)]
   const bells = towers.map(root => joint(root, 'GreatBell'))
   function eaveChime(site: Position, east: number, height: number, south: number, scale: number) {
     const root = landmark(scene, 'EdoChime', { x: site.x + east, y: site.y + height, z: site.z + south }, scale)
+    root.userData.noReflect = true
     return { root, strip: joint(root, 'Tanzaku') }
   }
   const chimes = [

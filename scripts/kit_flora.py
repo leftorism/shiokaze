@@ -1,13 +1,14 @@
 """Build and check flora.glb in Blender 4.5. Game metres, Y up, Z towards us.
 
 Run with --background --factory-startup --python scripts/kit_flora.py.
-Point BLENDER_USER_CONFIG, TEMP and TMP to .blender-tmp/flora before launch.
+Point BLENDER_USER_CONFIG, TEMP and TMP to .blender-tmp/v21_assets/flora before launch.
 """
 from functools import lru_cache
 import runpy
 from math import cos, sin, pi, tau, atan2, sqrt
 from pathlib import Path
 
+import os
 import bpy
 from mathutils import Vector
 
@@ -16,7 +17,7 @@ OUT = Path(__file__).resolve().parents[1] / "public" / "models" / "flora.glb"
 HEIGHTS = dict(SummerCamphorA=6.2, SummerCamphorB=6.2, WeepingSakura=6.0,
                AutumnMaple=5.8, GoldenGinkgo=6.5, SugiCedar=9.5, BambooClump=8.5,
                LushShrub=1.1, TeaHedge=1.2, Sunflower=1.35, HydrangeaBush=1.05,
-               MossRock=1.16, CoastalPine=4.9, LayeredCliffRock=2.34)
+               MossRock=1.16, CoastalPine=4.9, LayeredCliffRock=2.34, MeadowGrass=.54)
 V = Vector
 UP = V((0, 1, 0))
 X = V((1, 0, 0))
@@ -64,12 +65,14 @@ class Plant:
     def __init__(self, name):
         self.name = name
         self.pts, self.faces, self.colors = [], [], []
+        self.studies = []
         self.dome_normals = {}
 
-    def add(self, pts, faces, colors):
+    def add(self, pts, faces, colors, tile=5):
         assert len(pts) == len(colors)
         k = len(self.pts)
         self.faces.extend(tuple(k+i for i in face) for face in faces)
+        self.studies.extend([tile]*len(faces))
         self.pts.extend(pts)
         self.colors.extend(colors)
 
@@ -94,6 +97,8 @@ class Plant:
         mesh.from_pydata(pts, [], self.faces)
         assert not mesh.validate(verbose=True), self.name
         mesh.materials.append(pigment)
+        study = mesh.attributes.new('Study', 'INT', 'FACE')
+        study.data.foreach_set('value', self.studies)
         for face in mesh.polygons:
             face.use_smooth = True
         mesh.set_sharp_from_angle(angle=.78 if "Rock" in self.name else 1.22)
@@ -109,7 +114,7 @@ class Plant:
         attr = mesh.color_attributes.new(name="Color", type='FLOAT_COLOR', domain='POINT')
         for v, col, (_,_,y) in zip(attr.data,self.colors,pts,strict=True):
             # Soft occlusion gradient in the damp collar and the earth below.
-            f = min(1,max(0,(.35-y)/.4))
+            f = min(1,max(0,(.35-y)/.4)) if self.name != 'MeadowGrass' else 0.
             ao = f*f*(3-2*f)*(.58+.22*min(1,max(0,-y/.55)))
             v.color = tuple(b*ao+a*(1-ao) for a,b in zip(col,linear('20352f')))
         mesh.color_attributes.active_color_index = 0
@@ -175,7 +180,7 @@ def stroke(plant, points, ramp, n=5, rooted=False):
             pts.append(pt)
             light = .46+.21*d.z-.17*d.x+.122*sin(4*a+.37*j)+.09*d.y
             cols.append(shade(ramp, light))
-    plant.add(pts,rings(n,len(line)),cols)
+    plant.add(pts,rings(n,len(line)),cols,4)
 
 
 stem = stroke
@@ -187,8 +192,8 @@ LIME = ('1e6046','63a43e','cce669')
 JADE = ('123f48','196b52','55a351','a1cd57')
 LEAF = ('175341','579638','badd4b')
 CREAM = ('f5a54a','fff2ba','fffdec')
-BLUSH = ('b95d71','f08e9d','ffd3cb','fff7e8')
-SAKURA = ('c97183','f9a9b2','ffe0d6','fffcee')
+BLUSH = ('ec82a0','ff9eac','ffc0bf','ffe3de')
+SAKURA = ('f08eac','ffadbd','ffcad1','ffe8e5')
 CRIMSON = ('6c2935','b83425','ee5423','ffad38')
 FIRE = ('8c2a2d','e34e1e','ff8929','ffd45e')
 OCHRE = ('924424','d97a13','ffbe13','fff189')
@@ -247,7 +252,7 @@ def trunk(plant, path, ramp, count=6):
             b += 1
     faces.extend(tuple(5*n+i for i in face) for face in rings(nd,len(path)-1)[:-2])
     faces.append(tuple(reversed(range(start-nd,start))))
-    plant.add(pts,faces,cols)
+    plant.add(pts,faces,cols,4)
 
 
 def limb(plant, route, width, ramp, n=5):
@@ -285,7 +290,7 @@ def broadleaf(name, line, forks, bark, palette, shape):
             pos = max(shell,key=lambda p:(p-tip).dot(d+UP*(.49+.27*cos(j))))
             if pink:
                 flower(plant,pos,(d+UP*.72).normalized(),.144+.049*sin(i+j),3,
-                       ('ed8393','fff7e9'),'efa46d',j*2.36)
+                       ('ed8393','ffebdf'),'efa46d',j*2.36)
             else:
                 spray(plant,pos-d*.072,1.63*j+i*.71,ramp,span*(.19+.049*sin(i+j)),1,.44)
         if pink:
@@ -466,7 +471,7 @@ def bamboo():
                 a = tau*j/5+i
                 pts.append(at(t)+radial(a)*(.075+.015*sin(i*4)-.029*t)*r)
                 cols.append(shade(ramp,light-.21*cos(a)+.103*sin(a)))
-        plant.add(pts,rings(5,len(profile)),cols)
+        plant.add(pts,rings(5,len(profile)),cols,4)
         for k,t in enumerate(knots[-2:]+[1.]):
             a = 2.71*k+i*2.21+.21
             p = at(t)
@@ -677,7 +682,7 @@ def rock():
         for i in range(18):
             pts.append(surface(i,y,r))
             cols.append(shade(stone, .12+.8*y+.128*sin(2.13*i)+.08*cos(y*10+i)))
-    plant.add(pts, rings(18,7), cols)
+    plant.add(pts, rings(18,7), cols,2)
     pts, cols = [], []
     for j,(y,r) in enumerate([(.687,.72),(.732,.914),(.824,.856),(.948,.619),(1.032,.36)]):
         for i in range(18):
@@ -723,7 +728,7 @@ def cliff():
             y = h+min(1,max(0,1.9*(h+.55)))*(.13*x-.08*z+.033*cos(6*a))
             pts.append(V((x,y,z)))
             cols.append(shade(('294342','50635e','908b77','d0c5a5'),t+.069*sin(j+i*3)+.093*cos(4*a)))
-    plant.add(pts,rings(n,len(levels)),cols)
+    plant.add(pts,rings(n,len(levels)),cols,2)
     for j in range(9):
         a = j*tau/9
         p = V((-.46+1.02*cos(a),1.97+.134*cos(a)-.075*sin(a),.17+.74*sin(a)))
@@ -733,7 +738,46 @@ def cliff():
     return plant
 
 
+def meadow():
+    """Eleven leaning two-sided ribbons, three little daisies, one draw."""
+    plant = Plant('MeadowGrass')
+    for i in range(11):
+        a = i*2.39996
+        out, across = radial(a), radial(a+pi/2)
+        height = .29+.086*sin(i*7)+.056*cos(a*2)
+        bend = .21+.13*cos(i*4.1)
+        origin = out*(.072+.031*sin(i*3))
+        width = .021+.012*(1+sin(3.1*i+.8))
+        colors, pts = [], []
+        for t, w in ((0,.52),(.43,1),(.77,.62),(1,0)):
+            center = origin+out*(bend*t*t)+UP*(-.09+(height+.09)*(1.52*t-.52*t*t))
+            for side in ((-1,1) if w else (0,)):
+                pts.append(center+across*(width*w*side+.038*t*t*sin(i)))
+                colors.append(shade((JADE, LEAF, LIME)[i % 3], .12+.8*t+.058*side))
+        plant.add(pts, [(0,1,3,2),(2,3,5,4),(4,5,6)], colors)
+    for j, a in enumerate((.18, 2.29, 4.62)):
+        out, across = radial(a), radial(a+pi/2)
+        head = out*(.14+.041*j)+UP*(.41,.51,.333)[j]
+        verts = [p+across*.009*s for p in (out*.06-UP*.068, head*.56-out*.04, head) for s in (-1,1)]
+        plant.add(verts, [(0,1,3,2),(2,3,5,4)], [shade(LEAF, i/6) for i in range(6)])
+        axis = (out*.42+UP+Z*.62).normalized()
+        u = axis.cross(X).normalized()
+        v = axis.cross(u)
+        rim = [head+.025*(u*cos(t)+v*sin(t)) for t in (k*tau/6 for k in range(6))]
+        plant.add([head+axis*.018]+rim, [(0,k+1,(k+1)%6+1) for k in range(6)],
+                  [linear('fff494')]+[linear('eb9625')]*6)
+        for k in range(6):
+            t = k*tau/6+j*.22
+            ray, edge = u*cos(t)+v*sin(t), v*cos(t)-u*sin(t)
+            p = head+ray*.048+axis*.009
+            end = head+ray*(.07+.009*sin(4*k+j))+axis*.021
+            plant.add([head+ray*.011,p-edge*.023,end-edge*.013,end+edge*.013,p+edge*.023],
+                      [(0,1,4),(1,2,3,4)], [linear('ffda6b')]+[linear('fffef0' if j != 2 else 'fff39b')]*4)
+    return plant
+
+
 DEPTH = {name:.75 for name in HEIGHTS}
+DEPTH['MeadowGrass'] = .09
 DEPTH.update(BambooClump=.55, TeaHedge=.38, Sunflower=.38, LushShrub=.38,
              HydrangeaBush=.38, MossRock=.55, LayeredCliffRock=.55)
 TOOLS = runpy.run_path(str(Path(__file__).with_name('kit_architecture.py')))
@@ -776,7 +820,7 @@ def canopy_gaps(p,t,base):
 
 def check_glb(path):
     import numpy as np
-    stats, meshes, doc = TOOLS['read_model'](path,HEIGHTS,1_700_000)
+    stats, meshes, doc = TOOLS['read_model'](path,HEIGHTS,2_200_000)
     assert len(doc['nodes'])==len(HEIGHTS) and doc['materials'][0]['doubleSided']
     for name,entry in stats['roots'].items():
         assert abs(entry['min'][1]+DEPTH[name])<.0001 and abs(entry['max'][1]-HEIGHTS[name])<.0001
@@ -806,14 +850,15 @@ def build(output):
     mat.diffuse_color = (1,1,1,1)
     mat.roughness = .92
     for plant in (camphor(),camphor(True),sakura(),maple(),ginkgo(),cedar(),bamboo(),
-                  shrub(),hedge(),sunflower(),hydrangea(),rock(),pine(),cliff()):
+                  shrub(),hedge(),sunflower(),hydrangea(),rock(),pine(),cliff(),meadow()):
         if plant.name in ('LushShrub','HydrangeaBush'):
             rootball(plant,.72,.6)
         plant.finish(mat)
+    runpy.run_path(str(Path(__file__).with_name('gouache_atlas.py')))['bake_scene']('flora')
     status = bpy.ops.export_scene.gltf(filepath=str(output), export_format='GLB',
         export_yup=True, export_vertex_color='ACTIVE', export_normals=True,
         export_animations=False, export_cameras=False, export_lights=False,
-        export_texcoords=False, export_extras=False)
+        export_texcoords=True, export_extras=False)
     assert 'FINISHED' in status
 
 
@@ -835,4 +880,4 @@ if __name__=='__main__':
         ('garden',{'LushShrub':(-3.3,0,0),'TeaHedge':(-1.28,0,0),'Sunflower':(0,0,0),
                    'HydrangeaBush':(1.57,0,0),'MossRock':(3.74,0,0)},
          (0,.55,0),(2,3.3,10),10.2,(1600,570),ground)]
-    TOOLS['publish'](OUT,OUT.parents[2]/'.blender-tmp'/'flora',build,check_glb,views)
+    TOOLS['publish'](OUT,OUT.parents[2]/'.blender-tmp'/'v21_assets'/'flora',build,check_glb,views)

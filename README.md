@@ -1,12 +1,20 @@
-# 汐风风铃群岛：夏云寄声 v2.0.0
+# 汐风风铃群岛：夏云寄声 v2.1.0
 
 汐见港的屋檐下，松伯在等蜜袋鼯·禾风。领上夏祭主风铃，沿茶道爬到 180m 云顶天风台，把铃声送过海湾。下山时可以顺着五枚金色风铃环滑翔，也可以在岛上多留几天，看看谁往港口寄了信。
 
 五倍四季群岛的海域为 1100m × 1100m，边界在东西南北各 550 米。汐风本岛、樱见汤岛、红叶岚岛和白鸥灯台岛都可以自由探索。九套 GLB 模型、画面和 Web Audio 音源均随游戏提供。
 
+## 夏云下的新风景
+
+走出汐见港，禾风会前倾小跑。按住 Shift，便换成四足弹跳奔跑。攀岩时，前爪和后爪沿对角线交替抓住岩面。落水后，禾风舒展身体，以流线姿势浮水，身后泛起浪花。左上角常驻风绒体力读数，攀爬或消耗风绒时，身旁的环形体力轮会显示余量，回满后渐隐。
+
+沿竹溪溯源，可以找到高山涌泉岩窟。从那里顺流而下，溪水经过五级飞瀑，穿过西峡入海口汇入大海。沿途可试走 5 处悬崖攀爬捷径。走近山壁看看脚下的草苔，水彩晕染来自 2048 × 1024 手绘水粉图集 `gouache_atlas.png`。
+
+群岛上有 16 位岛民与旅人可以交谈。初次翻开群岛旅图，只有汐风本岛标出了名字。每踏上一座外岛，薄雾散开，岛名才会显现。
+
 ## 开始旅行
 
-解压 `shiokaze-2.0.0-web.zip` 到普通目录。准备好 Node.js 24 和支持 WebGL 2 的桌面浏览器。Windows 双击 **启动游戏.cmd** 即可打开游戏。保留服务窗口，结束后关闭游戏页并按 Ctrl+C 停止服务。
+完整解压 `shiokaze-2.1.0-web.zip` 到普通目录。准备好 Node.js 24 和支持 WebGL 2 的桌面浏览器。Windows 双击 **启动游戏.cmd** 即可打开游戏。保留服务窗口，结束后关闭游戏页并按 Ctrl+C 停止服务。
 
 也可以在解压目录运行 `node serve_release.mjs`，打开 [本机游戏](http://127.0.0.1:5280/)。端口占用时可运行 `node serve_release.mjs 5281`，再打开 [备用地址](http://127.0.0.1:5281/)。直接打开 HTML 会导致浏览器拦截模型加载。首次按键或点击后开启声音。
 
@@ -52,22 +60,24 @@
 
 进度写入当前站点的 `localStorage`，键为 `shiokaze.journey.2`。仅在缺少 v2 存档时，从 v1 的 `shiokaze.journey.1` 只读继承画风、音量、静音设置与鱼拓。原档保持不变，剧情和工具在新世界重新取得。
 
+继续已有的 v2 旅程时，旧版地图坐标会自动安全回退。若旧位置靠近已踏足且有码头的外岛，禾风会在该岛码头落脚，否则回到汐见港。已取得的工具和故事进度都会保留。
+
 切到后台和离开页面时会保存探索格、最近稳立的安全位置与连续滑翔纪录。空中或海上退出后，从最近安全落脚处继续。更换浏览器、地址或端口会使用另一份存档。清理站点数据可能丢失进度。旧标签页发现存档变化时会停止写入，请刷新该页。读取异常时保留原文，建议先备份站点数据。确认开启新旅程会清空本次旅程，保留画风、音量与静音设置。
 
 ## 开发与封包
 
-解压 `shiokaze-2.0.0-source.zip`，在项目根目录执行 `npm ci`，再用 `npm run dev` 启动开发服务。构建后可用 `npm run preview` 预览。九套模型已在 `public/models/`，常规开发无需 Blender。如需重建，设置 `BLENDER_PATH` 指向 Blender 可执行文件，再运行 `npm run build:models`。
+解压 `shiokaze-2.1.0-source.zip`，在项目根目录执行 `npm ci`，再用 `npm run dev` 启动开发服务。构建后可用 `npm run preview` 预览。九套模型和水粉图集已在 `public/models/`，常规开发无需 Blender。如需重建，设置 `BLENDER_PATH` 指向 Blender 可执行文件，再运行 `npm run build:models`。
 
 发行校验需要 Node.js 24 与 Python 3.11 或更新版本。用 PowerShell 依次执行下列命令。发行测试会打开两个刚生成的 ZIP，因此要先构建和封包。
 
 ```powershell
 node scripts/build_models.mjs --check
-npm run typecheck
-npm run build
+npm.cmd run typecheck
+npm.cmd run build
 python scripts/package_release.py web
 python scripts/package_release.py source
 python scripts/package_release.py verify
-$env:CI='1'; npx.cmd vitest run
+$env:CI='1'; npm.cmd test
 ```
 
 `release/SHA256SUMS.txt` 记录两包摘要。[发行说明](release/RELEASE_NOTES.md) 列出本版变化。运行时可用 `window.render_game_to_text()` 读取 JSON 状态，用 `window.advanceTime(ms)` 按 120 Hz 固定步长推进模拟。

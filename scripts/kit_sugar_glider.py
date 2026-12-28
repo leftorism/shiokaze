@@ -8,12 +8,13 @@ from functools import lru_cache
 import json
 import os
 import sys
+import runpy
 import bpy
 import bmesh
 from mathutils import Vector as V, Euler, Matrix
 
 ROOT = Path(__file__).resolve().parents[1]
-TMP = ROOT / '.blender-tmp' / 'sugar_glider'
+TMP = ROOT / '.blender-tmp' / 'v21_assets' / 'sugar_glider'
 TMP.mkdir(exist_ok=True, parents=True)
 OUT = ROOT / 'public' / 'models' / 'hefeng.glb'
 assert bpy.app.version[:3] == (4, 5, 9), bpy.app.version
@@ -518,7 +519,10 @@ oval(body,(-.209,.909,.223),(.081,.069,.064),teal,'Chest',10,6)
 oval(body,(-.216,.91,.278),(.046,.046,.021),brass,'Chest',12,6)
 for i in range(2):
     oval(body,(-.222-.045*i,.834,.231-i*.051),(.05,.116-.018*i,.024),[teal,jade][i],'Chest',10,6,(.1,-.39,-.12-i*.48))
-body.finish()
+# A face tag survives UV projection without mistaking coral inner ears for fabric.
+pelage = body.finish().data
+study = pelage.attributes.new('Study', 'INT', 'FACE')
+study.data.foreach_set('value', [6 if f.vertices[0] >= strap_start else 7 for f in pelage.polygons])
 
 bag = Skin('LetterBag')
 B = 'Satchel'
@@ -582,9 +586,11 @@ flute_obj = flute.finish()
 
 # No preview cameras, poses or lighting are exported.
 bpy.context.view_layer.update()
-bpy.ops.export_scene.gltf(filepath=str(TMP/'hefeng.glb'),export_format='GLB',export_skins=True,
-    export_yup=True,export_vertex_color='ACTIVE',export_texcoords=False,export_animations=False,
+runpy.run_path(str(Path(__file__).with_name('gouache_atlas.py')))['bake_scene']('hefeng')
+status = bpy.ops.export_scene.gltf(filepath=str(TMP/'hefeng.glb'),export_format='GLB',export_skins=True,
+    export_yup=True,export_vertex_color='ACTIVE',export_texcoords=True,export_animations=False,
     export_cameras=False,export_lights=False,export_all_influences=False,export_extras=False)
+assert status == {'FINISHED'}
 data = (TMP/'hefeng.glb').read_bytes()
 print('GLB:',len(data),'bytes',flush=True)
 assert len(data)<=1_200_000, len(data)
@@ -730,4 +736,4 @@ for mode,eye,look,size in views:
     bpy.ops.render.render(write_still=True)
 
 OUT.parent.mkdir(parents=True,exist_ok=True)
-(TMP/'hefeng.glb').replace(OUT)
+os.replace(TMP/'hefeng.glb', OUT)

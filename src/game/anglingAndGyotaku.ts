@@ -1,8 +1,8 @@
 import * as THREE from 'three'
 import { heading } from '../player/boatController'
 import type { Mode } from '../player/playerPhysics'
-import { arch, bridgeDeck, docks, onPier, seaGate, seaArchPillars, clamp, distance, islandIds, LIMIT,
-  mix, shore, smooth, terrainHeight, terraces, waterfallTiers, type Island, type Point, type Position } from '../world/archipelagoV2'
+import { arch, docks, onPier, seaGate, seaArchPillars, clamp, distance, islandIds, LIMIT,
+  buildings, inlandPools, islandAt, mix, shore, smooth, terrainHeight, waterSurfaceAt, type Island, type Point, type Position } from '../world/archipelagoV2'
 
 export type AnglingMood = 'day' | 'sunset' | 'night'
 /** Pass PlayerPhysics directly, or supply a small snapshot. Yaw zero faces north (−Z). */
@@ -102,8 +102,6 @@ export interface AnglingSpot extends Point {
   mood: AnglingMood
 }
 export type AnglingTarget = AnglingSpot & Position
-const [poolX, poolZ, poolFloor, poolRX, poolRZ] = terraces.pool
-const inPool = (x: number, z: number) => ((x - poolX) / poolRX) ** 2 + ((z - poolZ) / poolRZ) ** 2 <= 1
 
 function offshore(point: Point) {
   let island: Island = 'main', metres = Infinity
@@ -117,10 +115,11 @@ function offshore(point: Point) {
 export function anglingWaterAt(point: Point, onBoat = false, mood: AnglingMood = 'day'): AnglingTarget | null {
   const { x, z } = point
   if (!Number.isFinite(x) || !Number.isFinite(z) || Math.max(Math.abs(x), Math.abs(z)) > LIMIT) return null
-  const basin = waterfallTiers.find(({ pool }) => distance(point, pool) <= 2.6)
-  if (basin || inPool(x, z)) {
-    if (onBoat || bridgeDeck(x, z) !== undefined) return null
-    return { x, z, y: basin?.pool.y ?? poolFloor, island: 'main', area: 'pool', onBoat, mood }
+  const y = waterSurfaceAt(x, z)
+  if (y === undefined) return null
+  if (y > 0) {
+    if (onBoat || terrainHeight(x, z) >= y) return null
+    return { x, z, y, island: islandAt(x, z), area: 'pool', onBoat, mood }
   }
   if (seaArchPillars.some(p => distance(point, p) <= p.radius)) return null
   if (terrainHeight(x, z) >= -.35 || docks.some(dock => onPier(dock, x, z, .12))) return null
@@ -128,10 +127,10 @@ export function anglingWaterAt(point: Point, onBoat = false, mood: AnglingMood =
   let area: AnglingArea
   if (distance(point, seaGate) <= 18) area = 'torii'
   else if (distance(point, arch) <= 16) area = 'arch'
-  else if (island === 'reef' && metres <= 27) area = 'reef'
-  else if (island === 'main' && z < -250 && metres <= 27) area = 'north'
-  else if (island === 'main' && Math.abs(x) <= 40 && z >= 58 && z <= docks[0].end + 8) area = 'harbor'
-  else if ((island === 'spring' || island === 'autumn') && metres <= 24) area = island
+  else if (island === 'reef' && metres <= 23) area = 'reef'
+  else if (island === 'main' && z < buildings.cave.z + 22 && metres <= 24) area = 'north'
+  else if (island === 'main' && Math.abs(x - docks[0].x) <= 40 && z >= docks[0].start + 2 && z <= docks[0].end + 8) area = 'harbor'
+  else if ((island === 'spring' || island === 'autumn') && metres <= 30) area = island
   else if (metres > 21 || (onBoat && metres >= 8)) area = 'strait'
   else area = 'coast'
   return { x, z, y: 0, island: area === 'strait' ? null : island, area, onBoat, mood }
@@ -139,7 +138,7 @@ export function anglingWaterAt(point: Point, onBoat = false, mood: AnglingMood =
 
 const aboard = (player: Angler) => player.mode ? player.mode === 'boat' : !!player.onBoat
 // BoatController eases toward zero exponentially, including when reversing.
-const stopped = (player: Angler) => Math.abs(player.boat?.speed ?? player.boatSpeed ?? 0) <= .15
+const stopped = (player: Angler) => Math.abs(player.boat?.speed ?? player.boatSpeed ?? 0) <= .12
 const canStand = (player: Angler) => aboard(player) ? stopped(player) : !player.mode || player.mode === 'walk'
 
 export function findCastTarget(player: Angler, mood: AnglingMood = 'day'): AnglingTarget | null {
@@ -152,7 +151,7 @@ export function findCastTarget(player: Angler, mood: AnglingMood = 'day'): Angli
     if (!target || Math.abs(target.y - player.y) > 5) continue
     if (target.area !== 'pool') return target
     // Aim inside the little pool rather than placing the float on the far lip.
-    const d = Math.min(distance(target, { x: poolX, z: poolZ }), ...waterfallTiers.map(t => distance(target, t.pool)))
+    const d = Math.min(...inlandPools.map(p => distance(target, p)))
     if (d < nearest) { nearest = d; pool = target }
   }
   return pool
@@ -248,6 +247,7 @@ export class AnglingController {
       return false
     }
     if (player.song !== undefined) player.song = 0
+    if (target.onBoat && player.boat) player.boat.speed = 0
     const wait = mix(timing.minWait, timing.maxWait, roll(this.random))
     const nibbles = (roll(this.random) < .5 ? [.64] : [.32, .72]).map(t => timing.cast + wait * t)
     const { x, y, z } = player

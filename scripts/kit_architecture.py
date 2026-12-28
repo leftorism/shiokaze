@@ -6,6 +6,8 @@ from math import atan, atan2, cos, pi, sin, sqrt, tau
 from pathlib import Path
 
 import bmesh
+import os
+import runpy
 import bpy
 from mathutils import Euler, Matrix, Vector
 
@@ -260,7 +262,7 @@ def publish(path, tmp, build_fn, check_fn, views):
         build_fn(stage)
         stats = check_fn(stage)
         path.parent.mkdir(exist_ok=True,parents=True)
-        stage.replace(path)
+        os.replace(stage, path)
     assert hashlib.sha256(path.read_bytes()).hexdigest() == stats['sha256']
     stats['previewFiles']=[v[0]+'.png' for v in views]
     stats['vertexColor']='Color -> COLOR_0'
@@ -1612,10 +1614,11 @@ def build(output):
         assemble(part)
     animate_current()
     OUTPUT.parent.mkdir(exist_ok=True, parents=True)
+    runpy.run_path(str(Path(__file__).with_name('gouache_atlas.py')))['bake_scene']('architecture')
     status = bpy.ops.export_scene.gltf(filepath=str(output), export_format='GLB', export_yup=True,
         export_animations=True, export_morph=True, export_morph_normal=False, export_animation_mode='ACTIONS',
         export_cameras=False, export_lights=False, export_vertex_color='ACTIVE',
-        export_normals=True, export_texcoords=False, export_extras=False)
+        export_normals=True, export_texcoords=True, export_extras=False)
     assert status == {'FINISHED'}, status
     print('Exported:', output, output.stat().st_size, 'bytes')
 
@@ -1704,7 +1707,7 @@ def check_wheel_sweep(meshes):
 
 def verify(path):
     from mathutils.bvhtree import BVHTree
-    stats, meshes, doc = read_model(path,ROOTS,8_500_000)
+    stats, meshes, doc = read_model(path,ROOTS,13_800_000)
     roots = stats['roots']
     assert {m['name'] for m in doc['materials']}=={'Pigment','Glass'}
     assert next(m for m in doc['materials'] if m['name']=='Glass')['alphaMode']=='BLEND'
@@ -1780,4 +1783,4 @@ if __name__ == '__main__':
         ('workshop',{'GlassWorkshop':ORIGIN},(.31,3.2,0),(9,3.2,9),13.9,wide,lawn),
         ('village',{'TownInn':(-5.51,0,0),'FisheryHouse':(5.51,0,0)},(0,2.75,0),(3,3.4,11),23,(1700,762),slope),
         ('tea',{'ScenicBench':(-4.38,0,2),'NodateParasol':(.42,0,0)},(-.71,2,0),(3,3,10),12.3,wide,(-.14,0,'9eaf77'))]
-    publish(OUTPUT,OUTPUT.parents[2]/'.blender-tmp'/'arch',build,verify,views)
+    publish(OUTPUT,OUTPUT.parents[2]/'.blender-tmp'/'v21_assets'/'arch',build,verify,views)

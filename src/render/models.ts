@@ -1,7 +1,7 @@
 import * as THREE from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { clone as cloneSkeleton } from 'three/addons/utils/SkeletonUtils.js'
-import { gouache } from './pixelRenderer'
+import { gouache, setGouacheAtlas } from './pixelRenderer'
 
 export const libraries = [
   'hefeng', 'post_skiff', 'landmarks', 'neighbors',
@@ -22,14 +22,14 @@ export function joint(root: THREE.Object3D, name: string) {
   return node
 }
 
-function paintMaterial(source: THREE.MeshStandardMaterial, vertexColors: boolean, occluder: boolean) {
+function paintMaterial(source: THREE.MeshStandardMaterial, vertexColors: boolean, occluder: boolean, groundBlend: boolean) {
   if (source.transparent || source.opacity < 1) {
     source.transparent = true
     source.depthWrite = false
     if (!source.emissive.getHex()) source.emissive.set(0x52b8c6)
     return source
   }
-  const paint = gouache(source.color.getHex(), vertexColors ? 'painted' : 'solid', occluder)
+  const paint = gouache(source.color.getHex(), vertexColors ? 'painted' : 'solid', occluder, groundBlend)
   if (!source.emissive.getHex()) return paint
   const emissive = source.emissive.clone().multiplyScalar(source.emissiveIntensity)
   return new THREE.ShaderMaterial({
@@ -54,7 +54,17 @@ export function paintModel(root: THREE.Group, library?: Library) {
     const vertexColors = mesh.geometry.hasAttribute('color')
     let asset: THREE.Object3D = mesh
     while (asset.parent && asset.parent !== root) asset = asset.parent
-    const convert = (source: THREE.MeshStandardMaterial) => paintMaterial(source, vertexColors, houses.has(asset.name))
+    const groundBlend = library === 'flora' ||
+      (library === 'landmarks' && asset.name !== 'EdoChime' && !mesh.name.startsWith('GreatBell')) ||
+      (library === 'architecture' && asset.name !== 'NodateParasol' && asset.name !== 'Waterwheel' &&
+        mesh.name !== 'MillCurrent' && !mesh.name.startsWith('ShishiOdoshiPivot') && !mesh.name.startsWith('ShishiOdoshiTube'))
+    // The forest batches replace the original material but retain the geometry
+    // and its attributes at both detail levels. Only flora opts into this path.
+    if (library === 'flora' && !mesh.geometry.hasAttribute('floraRoot')) {
+      const flags = new Uint8Array(mesh.geometry.getAttribute('position').count).fill(1)
+      mesh.geometry.setAttribute('floraRoot', new THREE.BufferAttribute(flags, 1))
+    }
+    const convert = (source: THREE.MeshStandardMaterial) => paintMaterial(source, vertexColors, houses.has(asset.name), groundBlend)
     mesh.material = Array.isArray(mesh.material) ? mesh.material.map(convert) : convert(mesh.material)
     const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material]
     // The mixed expansion library shares the neighbors' named head/body rig.
@@ -69,6 +79,9 @@ export function paintModel(root: THREE.Group, library?: Library) {
 
 export async function loadModels(read?: (name: Library) => ArrayBuffer | Promise<ArrayBuffer>) {
   const loader = new GLTFLoader()
+  // Fetch in parallel with the nine libraries. Reading buffers in Node never constructs an Image.
+  const atlas = read ? undefined : new THREE.TextureLoader()
+    .loadAsync(`${import.meta.env.BASE_URL}models/gouache_atlas.png`).catch(() => undefined)
   const loaded = await Promise.all(libraries.map(async name => {
     try {
       const gltf = read ? await loader.parseAsync(await read(name), '') :
@@ -85,6 +98,7 @@ export async function loadModels(read?: (name: Library) => ArrayBuffer | Promise
       throw new Error(`无法加载 ${name}.glb`, { cause })
     }
   }))
+  setGouacheAtlas(await atlas)
   originals = new Map(loaded)
 }
 

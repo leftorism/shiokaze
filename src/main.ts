@@ -6,7 +6,7 @@ import { buildWorld } from './world/worldBuilder'
 import { benches, bridgeDeck, bridges, buildings, clamp, distance, docks, easels, ground, lookout, onPier,
   region, road, signs, smooth, spawn, standingRoof, homewardRings, terrainNormalY, waterfallTiers, waystones, windSites } from './world/archipelagoV2'
 import { daylight, MOODS, MOOD_NAMES, type DaylightMood } from './world/daylightMoods'
-import { idle, near, PlayerPhysics, STEP } from './player/playerPhysics'
+import { HOLD, idle, near, PlayerPhysics, STEP } from './player/playerPhysics'
 import { sugarGliderAvatar } from './player/sugarGliderAvatar'
 import { CameraRig } from './player/cameraRig'
 import { boatDeck } from './player/boatController'
@@ -16,6 +16,7 @@ import { Flight, Rally, rings, type Minigame } from './game/activities'
 import { ANGLING_TIMING, createAnglingSystem, gyotakuCount } from './game/anglingAndGyotaku'
 import { Soundscape, type FootSurface } from './audio/soundscape'
 import { activityHint, journal, journalPages, resetTravelHud, updateTravelHud } from './ui/journal'
+import { StaminaWheel } from './ui/staminaWheel'
 import { islanders, residentNames, type Resident } from './entities/npcs'
 import { summerGames } from './entities/summer'
 import { festival as createCelebration, type Performance } from './entities/festival'
@@ -36,6 +37,7 @@ await loadModels().catch(error => {
 const renderer = new PixelRenderer(canvas)
 const sound = new Soundscape({ buildings, bridges, docks, lookout, road, waterfallTiers })
 const world = buildWorld({ onOarDip: sound.onOarDip }), rig = new CameraRig()
+const staminaWheel = new StaminaWheel()
 let player = new PlayerPhysics()
 const journey = new Expedition(player, daylight)
 rig.yaw = player.yaw
@@ -195,6 +197,8 @@ function stand() {
 
 // Replacing the player must never restore the previous bench's coordinates.
 function leaveForPort() {
+  staminaWheel.reset()
+  avatar.reset()
   seat = undefined
   rig.resting = false
   element('hud').inert = false
@@ -262,6 +266,7 @@ function converse(name: Resident, choice?: Choice) {
 }
 function openBook(letters = false) {
   clearKeys()
+  element('staminaWheel').hidden = true
   dirty = true
   sound.cue('paper')
   journal(book, journey, letters)
@@ -332,6 +337,7 @@ function toggleMenu() {
   clearKeys()
   if (menu.open) menuState.close()
   else {
+    element('staminaWheel').hidden = true
     menu.showModal()
     menuState.opened()
     menu.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus()
@@ -548,6 +554,17 @@ function simulate() {
     rig.court()
     return
   }
+  const climbing = player.mode === 'climb'
+  const airborne = player.mode === 'air' || player.mode === 'glide' || climbing
+  // A short second press commits on release. Both key events can arrive
+  // between two physics ticks. Holding Space to glide is free.
+  const shortTap = !input.jump && (input.pressed || (player.pendingSpin && player.held < HOLD))
+  if (airborne && (input.instantSpin || shortTap) && player.fluff < 1) staminaWheel.flashEmpty(seconds)
+  const reserve = player.fluff
+  if (player.mode === 'walk' && player.fluff <= .06 && (input.pressed || input.instantSpin) &&
+      (terrainNormalY(player.x, player.z) < .73 ||
+       terrainNormalY(player.x + .55 * Math.sin(player.yaw), player.z - .55 * Math.cos(player.yaw)) < .73))
+    staminaWheel.flashEmpty(seconds)
   if (game?.kind === 'flightTrial') {
     const settled = game.finished || game.failed
     game.step(STEP, input, journey, () => sound.cue('ring'))
@@ -572,6 +589,7 @@ function simulate() {
   }
   const spin = player.spin
   player.step(STEP, input)
+  if (player.fluff <= 0 && (climbing || (player.mode === 'climb' && reserve > 0))) staminaWheel.flashEmpty(seconds)
   // collect() also updates onboarding and safe checkpoints after each movement.
   if (journey.collect()) {
     toast(`风绒灯果  ·  体力上限 ${player.capacity}`)
@@ -607,7 +625,10 @@ function draw() {
     ...place, minigame: !!game, resting: !!seat, speaking: !!speaking, menu: paused,
     throttle: axis('KeyW', 'KeyS'), footTiming: 'frames', oarTiming: 'frames', movementFrozen: !!rig.view,
   })
-  if (paused && !dirty) return
+  if (paused && !dirty) {
+    element('staminaWheel').hidden = true
+    return
+  }
   dirty = false
   frameCount++
   const intro = opening < 6
@@ -619,7 +640,8 @@ function draw() {
   avatar.update(player, seconds, {
     paddlePhase: world.skiffState.paddlePhase, grips: world.skiffState.grips,
     rally: game?.kind === 'battledore',
-    seated: !!seat, wallNormal: player.wallNormal, mantle: player.mantleRemaining > 0,
+    seated: !!seat, wallNormal: player.wallNormal, wallContactOffset: player.wallContactOffset,
+    wallRun: player.wallRun, mantle: player.mantleRemaining > 0,
     dive: flare ? 0 : player.mode === 'glide' && shiftHeld() ? 1 : undefined,
     flare: flare ? 1 : undefined,
     flute: player.mode !== 'glide' && player.song > .78, swing: game?.kind === 'battledore' ? game.swing / .31 : 0, fishing: rodPose(),
@@ -633,6 +655,8 @@ function draw() {
   windCalls = 0
   renderer.draw(world.scene, rig.camera, rig.focus, player.riding ? boatDeck : player.y, standingRoof(player))
   updateTravelHud(journey, seconds, activityHint(journey, game, fishing.controller.phase), activeInteractionLabel())
+  if (paused || intro || show || rig.view || speaking || seat) element('staminaWheel').hidden = true
+  else staminaWheel.update(player, rig.camera, seconds)
   element('needle').style.transform = `rotate(${-rig.yaw}rad)`
   element('north').style.transform = `translate(-50%, -50%) rotate(${-rig.yaw}rad) translateY(-33px) rotate(${rig.yaw}rad)`
   const note = element('toast')
@@ -682,7 +706,15 @@ function advance(ms: number) {
   draw()
 }
 window.render_game_to_text = () => JSON.stringify({
-  version: '2.0.0', coordinates: '米；+x 东，+z 南，+y 向上；海平面 0，边界 ±550', ...region(player),
+  version: '2.1.0', coordinates: '米；+x 东，+z 南，+y 向上；海平面 0，边界 ±550', ...region(player),
+  staminaUi: {
+    meterText: element('meter').textContent?.trim() ?? '',
+    meterOpacity: Number(window.getComputedStyle?.(element('meter')).opacity ?? '1'),
+    wheelVisible: !element('hud').hidden && !element('staminaWheel').hidden,
+    wheelLow: element('staminaWheel').classList.contains('low'),
+    wheelEmpty: element('staminaWheel').classList.contains('empty'),
+  },
+  residentCount: residentNames.length,
   opening, rest: seat?.name ?? null, frames: frameCount, replies: replies(journey).map(note => note.name),
   onboarding: journey.onboarding, wish: journey.wish, hint: element('hint').textContent, action: activeInteractionLabel(),
   tools: journey.tools, hasMainChime: journey.hasMainChime, worldStory: journey.worldStory,

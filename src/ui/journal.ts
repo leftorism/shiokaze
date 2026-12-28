@@ -5,6 +5,7 @@ import { renderGyotakuGalleryHTML, type AnglingPhase } from '../game/anglingAndG
 import { easels, flowers, islandIds, islands, region, roads, shore, summits, winds,
   type Island, type Point } from '../world/archipelagoV2'
 import { postcard } from './postcards'
+import { staminaCount } from './staminaWheel'
 
 const titles = { map: '群岛旅图', letters: '邻里书信', gyotaku: '和纸鱼拓' }
 type Page = keyof typeof titles
@@ -91,7 +92,7 @@ export function travelMap(journey: Expedition) {
     <g transform="translate(70 70)" fill="none" stroke="#456660"><circle r="25" stroke-dasharray="1 4"/><path d="M-35 0h70M0 33v-66M-6 8L0-26 6 8 0 3Z" fill="#bb583d"/><text y="-38">北</text></g>
     <g fill="none" stroke="#517471" stroke-width="2"><path d="M602 81q13-5 20 6q4-12 18-13M632 106q9-8 18 0q3-10 15-13M592 96q6-4 11 0l8-6"/></g>
     ${islandIds.map((id, i) => drawIsland(journey, id, i)).join('')}${lanes}${gusts}
-    ${islandIds.map(id => islandLabel(id, p)).join('')}
+    ${islandIds.filter(id => journey.visited.has(id)).map(id => islandLabel(id, p)).join('')}
     <g transform="translate(${xy(p)}) rotate(${p.yaw * 180 / Math.PI})"><circle r="10" fill="#fff7d9" stroke="#b03a2d"/>
       <path d="M0-13L7 6 0 3 -7 6Z" fill="#bc3828" stroke="#fff4d4" stroke-width="1.3"/></g>
   </svg>`
@@ -177,7 +178,7 @@ export function journal(book: HTMLDialogElement, journey: Expedition, showLetter
   flip(showLetters ? 'letters' : 'map')
 }
 
-// Use simulation seconds. Pausing the game also pauses both fade timers.
+// Keep the legacy hideMeter signal for quiet travel. The readout remains visible.
 export class TravelHud {
   private area = ''
   private wish = ''
@@ -209,24 +210,57 @@ export function activityHint(j: Expedition, game?: Minigame, phase: AnglingPhase
   return phase === 'casting' ? '浮漂飞出去啦' : '看着浮漂，等「！」出现'
 }
 
+const plume = 'M5 26Q1 8 25 3L24 11 19 15 23 14Q20 26 5 26Z'
+function plumeSlot(i: number, gained: boolean) {
+  return `<svg viewBox="0 0 30 31" class="plume${gained ? ' gained' : ''}">
+    <defs>
+      <clipPath id="plume${i}"><path d="${plume}"/></clipPath>
+      <linearGradient id="fluff${i}" x1="0" y1="1" x2=".35" y2="0">
+        <stop stop-color="#ed9029"/><stop offset=".55" stop-color="#ffca43"/><stop offset="1" stop-color="#fff296"/>
+      </linearGradient>
+    </defs>
+    <path class="plume-track" d="${plume}"/>
+    <g clip-path="url(#plume${i})"><g class="liquid">
+      <rect x="3" y="3" width="24" height="23" fill="url(#fluff${i})"/>
+      <path d="M3 3H26" stroke="white" stroke-width="2.4"/>
+    </g></g>
+    <path class="plume-shaft" d="M3 29L19 10M11 19l1-6M10 21l6-1" fill="none" stroke-linecap="round"/>
+  </svg>`
+}
+
 function updateMeter(meter: HTMLElement, j: Expedition) {
-  const p = j.player, dew = Math.round(p.dew / p.capacity * 100)
-  const key = [p.capacity, Math.round(p.fluff * 30), p.available, dew].join('/')
+  const { capacity, fluff, available, dew } = j.player
+  const wet = dew > .02 ? Math.max(1, Math.round(dew / capacity * 100)) : 0
+  const current = fluff > 0 && fluff < .1 ? '<0.1' : staminaCount(fluff, 10)
+  const amount = staminaCount(fluff, 100)
+  const key = `${capacity}/${amount}/${current}/${available}/${wet}`
   if (meter.dataset.level === key) return
   meter.dataset.level = key
-  meter.setAttribute('aria-label', '风绒体力 ' + p.fluff.toFixed(1) + ' / ' + p.capacity)
-  const plume = 'M5 26Q1 8 25 3L24 11 19 15 23 14Q20 26 5 26Z'
-  meter.innerHTML = Array.from({ length: p.capacity }, (_, i) => {
-    const fill = Math.round(Math.max(0, Math.min(1, p.fluff - i)) * 100)
-    const wet = i >= p.available
-    return `<svg viewBox="0 0 30 31" aria-hidden="true">
-      <defs><linearGradient id="fluff${i}" x1="0" y1="1" x2=".8" y2=".1">
-        <stop offset="${fill}%" stop-color="#ffcb54"/><stop offset="${fill}%" stop-color="${wet ? '#a5d9ed' : '#386061'}"/>
-      </linearGradient></defs>
-      <path d="${plume}" fill="url(#fluff${i})" stroke="#fff6ce" stroke-width="1.6"/>
-      <path d="M3 29L19 10M11 19l1-6M10 21l6-1" fill="none" stroke="#fff5cb" stroke-linecap="round" stroke-width="1.6"/>
-    </svg>`
-  }).join('') + (dew ? '<span>凝露 ' + dew + '%</span>' : '')
+  const strip = meter.querySelector<HTMLElement>('.plumes')!
+  const previous = strip.childElementCount
+  if (previous !== capacity) {
+    strip.innerHTML = Array.from({ length: capacity }, (_, i) => plumeSlot(i, previous > 0 && i >= previous)).join('')
+    meter.setAttribute('aria-valuemax', String(capacity))
+  }
+  const readout = meter.querySelector('b')!, label = `${current} / ${capacity}`
+  if (readout.textContent !== label) readout.textContent = label
+  const frost = meter.querySelector<HTMLElement>('.dew')!
+  const detail = wet ? `凝露 ${wet}%` : ''
+  if (frost.textContent !== detail) frost.textContent = detail
+  frost.hidden = !wet
+  meter.setAttribute('aria-valuenow', amount.toFixed(2))
+  meter.setAttribute('aria-valuetext', `${label}${wet ? '，' + detail : ''}`)
+  for (let i = 0; i < capacity; i++) {
+    const slot = strip.children[i] as SVGSVGElement
+    const fill = Math.max(0, Math.min(100, Math.round(amount * 100) - 100 * i))
+    if (slot.dataset.fill === String(fill) && slot.classList.contains('frozen') === (i >= available)) continue
+    slot.dataset.fill = String(fill)
+    slot.classList.toggle('frozen', i >= available)
+    slot.classList.toggle('empty', fill === 0)
+    slot.classList.toggle('full', fill === 100)
+    slot.classList.toggle('partial', fill > 0 && fill < 100)
+    slot.querySelector('.liquid')!.setAttribute('transform', `translate(0 ${23 * (1 - fill / 100)})`)
+  }
 }
 const displays = new WeakMap<HTMLElement, TravelHud>()
 export function resetTravelHud() {

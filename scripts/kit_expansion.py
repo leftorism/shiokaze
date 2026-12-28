@@ -1,7 +1,7 @@
 """Blender 4.5.9 | summer islanders, festival wear and field specimens.
 
 Game metres (+Y up, +Z front). Set BLENDER_USER_CONFIG, TEMP and TMP to
-.blender-tmp/expansion before running blender --background --factory-startup
+.blender-tmp/v21_assets/expansion before running blender --background --factory-startup
 --python scripts/kit_expansion.py. The only asset written is expansion.glb.
 """
 import math
@@ -12,13 +12,14 @@ from functools import lru_cache
 from math import cos, sin, pi, tau, sqrt
 from pathlib import Path
 
+import runpy
 import bpy
 import bmesh
 from mathutils import Vector as V, Euler, Matrix
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = ROOT / 'public' / 'models' / 'expansion.glb'
-TEMP_DIR = ROOT / '.blender-tmp' / 'expansion'
+TEMP_DIR = ROOT / '.blender-tmp' / 'v21_assets' / 'expansion'
 ZERO = (0, 0, 0)
 SIDES = (-1, 1)
 INK, INDIGO, BLUE, JADE = '392533', '193e53', '216979', '228676'
@@ -520,8 +521,8 @@ def nami():
     fur = 'a95a34'
     b,h,arms = rig('Nami','623334',.408,1.321,.974)
     plush(h,['854328','b86836','d08542'],ZERO,(.561,.451,.454),n=16)
-    plush(b,['123951','246576','348d92'],(0,.68,0),(.444,.577,.396))
-    oval(b,'ffc883',(0,.694,.235),(.304,.401,.209),n=20,m=12)
+    plush(b,['123951','246576','348d92'],(0,.68,0),(.444,.472,.396))
+    oval(b,'ffc883',(0,.762,.227),(.291,.258,.189),n=20,m=12)
     tube(b,['804127',fur,fur,'60332b'],[(0,.359,-.208),(-.129,.231,-.488),
           (-.437,.142,-.918),(-.867,.144,-1.026)],[.155,.228,.148,.021],10,True)
     for s in SIDES:
@@ -535,35 +536,71 @@ def nami():
             bead(h,'9c5c3c',(s*(.142+.046*i),-.094-.032*(i%2),.528-.032*i),.011,6)
     muzzle(h,-.103,.555,'ffe2ad','482732',.232)
     whiskers(h,.258,-.133,.472,.316,CREAM)
-    with frame((0,.209,0),(.051,.018,-.063)):
-        spike(h,['bd2630',SCARLET,'ff6540','e33323'],ZERO,
-              [(0,-.054,0,.612,.507),(0,.039,0,.618,.521),(0,.234,-.024,.44,.351),
-               (0,.302,-.031,.137,.144)],n=18)
-        ring(h,'ffbb73',(0,-.003,0),.591,.494,.014,28)
-        star(h,(.056,.09,.468),.066,CREAM)
-        for i in (-1,1):
-            fleck(h,SCARLET,(-.591,.073+i*.078,-.123),(.205,.077,.066),-.38*i)
-        oval(h,RED,(-.484,.061,-.067),(.108,.093,.112))
-    # Leather harness and brass-capped waterproof chart tube.
-    tube(b,'663329',[(-.311,1.034,-.27),(-.347,1.044,.153),(-.236,.943,.334),
-                       (-.067,.823,.445),(.06,.751,.449),(.206,.651,.401),
-                       (.332,.559,.3),(.427,.505,.117),(.401,.496,-.163),(.298,.502,-.431)],.055)
-    oval(b,GOLD,(-.043,.8,.477),(.094,.099,.037))
-    oval(b,'19435a',(-.043,.8,.509),(.071,.073,.021))
-    star(b,(-.043,.8,.532),.065,PEARL,points=4)
-    with frame((.062,.813,-.45),(-.065,0,.967)):
-        lathe(b,'a84b27',ZERO,[(-.706,.144),(-.659,.153),(.648,.153),(.674,.146)],12)
-        for s in SIDES:
-            lathe(b,'f3b547',(0,s*.664,0),[(-.06,.163),(.06,.163)],12)
-            collar(b,'783729',(0,s*.479,0),.153,.021,12)
-        lathe(b,CREAM,(0,.725,0),[(0,.128),(.106,.126),(.106,.079),(.036,.078)],12)
-    arm(arms,-1,BLUE,'723931',(-.496,.751,.092),(-.428,.557,.239))
-    arm(arms,1,BLUE,'723931',(.553,.77,.081),(.575,.81,.313))
+    # Blunt white whisker pads and a split, curling salt-and-pepper moustache.
+    for side in SIDES:
+        for j in range(3):
+            tube(h,('f3dbb9','fff5ce','ffffeb')[j],[(side*.031,-.132,.568),
+                 (side*.108,-.124-j*.014,.575),(side*.196,-.111-j*.023,.552),
+                 (side*(.32-.03*j),-.062-.036*j,.516)],
+                 [.014,.023,.021,.003],6,True)
+        for j in range(3):
+            tube(h,PEARL,[(side*.228,-.112,.502),(side*.45,-.105-j*.033,.492),
+                 (side*(.63-j*.032),-.072-j*.054,.437)],[.007,.009,.002],5)
+        fleck(h,CREAM,(side*.236,.159,.428),(.107,.037,.036),-.19*side)
+        tube(b,'264d69',[(side*.184,.14,0),(side*.19,.358,-.018),(side*.155,.474,0)],
+             [.132,.177,.171],10)
+        lathe(b,'719396',(side*.19,.249,.048),[(-.04,.155),(-.038,.173),(.048,.186),(.06,.174)],12)
+    # The broad woven kasa has a shadowed underside, doubled binding and
+    # twisted ribs climbing to the knot at the crown.
+    with frame((0,.30,-.073),(-.095,.015,-.059)):
+        lathe(h,['8e552e','c78a43','ffcd74','e6a851','f4bd63','c98c38'],ZERO,
+              [(-.045,.19),(-.038,.756),(.006,.792),(.048,.712),(.34,.168),(.375,.039)],32)
+        for k in range(5):
+            r = .773-.123*k
+            collar(h,'ad6c34' if not k else 'd29849',(0,.012+.066*k,0),r,.012,32)
+        for k,a in enumerate(angles(32)):
+            tube(h,'ffdc88' if k%3 else 'bd803d',
+                 [(r*sin(a+.09*r),y,r*cos(a+.09*r)) for r,y in ((.777,.018),(.413,.217),(.114,.358))],
+                 [.009,.012,.006],5)
+        lathe(h,INDIGO,ZERO,[(.322,.172),(.357,.136),(.394,.054)],16)
+        bead(h,RED,(0,.396,0),.046)
+    # Overlapping straw rain cape, tied at the chest with indigo cord.
+    for k in range(36):
+        a = .56+(tau-1.12)*k/35
+        tip = .74+.038*cos(k*2.45)
+        tube(b,('c59245','eeb359','ebb866','ad753a')[k%4],
+             [(r*sin(a),y,r*.8*cos(a)) for y,r in ((1.104,.322),(.99,.497),(.884,.563),(tip,.608))],
+             [.036,.069,.063,.024],6)
+    ring(b,'996130',(0,.96,0),.536,.421,.023,32)
+    sash(b,'294255',.536,.456,.434,.061)
+    for side in SIDES:
+        tube(b,INDIGO,[(side*.323,1.009,.32),(side*.21,.898,.394),(0,.852,.448)],.023)
+    bead(b,RED,(0,.852,.447),.051)
+    # Willow creel with an open throat, alternating wicker hoops and staves.
+    # Move the wicker 38 mm aft, cant it out from the trouser cuff and
+    # stitch a low carrying loop to the sash below the raised fishing hand.
+    tube(b,TEAK,[(.392,.551,.246),(.468,.573,.244),(.544,.57,.236)],.021)
+    with frame((.591,.429,.245),(.046,-.21,-.082),.82):
+        lathe(b,'bc7330',ZERO,[(-.182,.143),(-.141,.197),(.057,.214),(.136,.136),
+              (.174,.142),(.174,.105),(.082,.102),(.037,.151)],16)
+        for i in range(7):
+            y = -.144+i*.048
+            collar(b,('f8c86c','d9953d')[i%2],(0,y,0),.201+.011*sin(i*.82)-max(0,i-4)*.032,.016)
+        for a in angles(12):
+            tube(b,'f5b552',[(sin(a)*r,y,cos(a)*r) for y,r in
+                 ((-.172,.167),(-.087,.214),(.045,.219),(.168,.126))],.011,5)
+        collar(b,'f9cd73',(0,.174,0),.136,.021)
+        tube(b,TEAK,[(-.122,.153,0),(-.09,.204,0),(0,.23,0),(.094,.211,0),(.123,.15,0)],.018)
+    arm(arms,-1,BLUE,'723931',(-.51,.751,.116),(-.431,.575,.288))
+    arm(arms,1,BLUE,'723931',(.56,.814,.066),(.604,.84,.334))
     tool,pivot = arms[1]
-    with frame(V((.575,.905,.347))-V(pivot),(.13,-.12,-.273)):
-        loop(tool,GOLD,(0,.168,0),.156,.156,.026,20)
-        tube(tool,TEAK,[(0,-.184,0),(0,.021,0)],.034)
-        tube(tool,PEARL,[(-.093,.197,.012),(-.064,.236,.012),(-.029,.258,.012)],.009,5)
+    with frame(V((.604,.84,.334))-V(pivot),(.08,-.12,-.178)):
+        tube(tool,'b57b38',[(0,-.177,0),(0,.55,0),(0,.89,0)],[.037,.029,.013])
+        for v in (-.161,.23,.53,.78):
+            collar(tool,CREAM,(0,v,0),.031,.008,10)
+        tube(tool,CREAM,[(0,.886,0),(.094,.697,.014),(.131,.333,.018)],.006,5)
+        fleck(tool,RED,(.131,.313,.018),(.026,.061,.026))
+
 
 
 def kuro():
@@ -1153,12 +1190,17 @@ def main():
         build()
     assert sum(p.parent is None for p in parts.values()) == 18
     bake()
+    final_path = TARGET
+    tmp_path = Path(__file__).resolve().parents[1] / '.blender-tmp' / 'v21_assets' / final_path.name
+    tmp_path.parent.mkdir(parents=True, exist_ok=True)
+    runpy.run_path(str(Path(__file__).with_name('gouache_atlas.py')))['bake_scene']('expansion')
     result = bpy.ops.export_scene.gltf(
-        filepath=str(TARGET),export_format='GLB',export_yup=True,
+        filepath=str(tmp_path),export_format='GLB',export_yup=True,
         export_animations=False,export_cameras=False,export_lights=False,
-        export_vertex_color='ACTIVE',export_texcoords=False,export_extras=False)
+        export_vertex_color='ACTIVE',export_texcoords=True,export_extras=False)
     assert result == {'FINISHED'}, result
-    assert TARGET.stat().st_size < 3_000_000, 'Expansion kit exceeds 3 MB'
+    assert tmp_path.stat().st_size < 6_000_000
+    os.replace(tmp_path, final_path)
     print('Expansion:', TARGET, TARGET.stat().st_size, 'bytes')
 
 

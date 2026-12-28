@@ -52,6 +52,7 @@ export function useSession() {
     // Load the actual DOM, GLBs, scene, actor rigs, activities and audio graph.
     // jsdom has no native modal stack, canvas rendering or Web Audio device.
     const { window: page } = new JSDOM(html, { url: 'http://localhost/', pretendToBeVisual: true })
+    vi.stubGlobal('getComputedStyle', page.getComputedStyle.bind(page))
     for (const key of ['window', 'document', 'localStorage', 'innerWidth', 'innerHeight', 'Event', 'KeyboardEvent',
       'HTMLCanvasElement', 'HTMLDialogElement', 'AbortController'] as const) vi.stubGlobal(key, page[key])
     Object.assign(page, { AudioContext: backend.Audio })

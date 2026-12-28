@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 import { bridges, spawn, blockers, board, buildings, docks, easels, onPier, trailMarkers,
-  clamp, islands, smooth, terrainHeight, type Position } from '../world/archipelagoV2'
+  clamp, distance, islands, lookout, neighbors, obstructed, onsenSource, signs, smooth, sunflowerMeadow, teaSeat,
+  terrainHeight, travelers, waterwheel, windSites, type Position } from '../world/archipelagoV2'
 import { heading } from './boatController'
 import type { PlayerPhysics } from './playerPhysics'
 
@@ -19,6 +20,48 @@ export function clearSight(eye: THREE.Vector3, focus: THREE.Vector3) {
     eye.y = Math.min(ceiling, Math.max(eye.y, focus.y + (floor - focus.y) / slope))
     if (fraction < 1) focus.y = Math.max(focus.y, (floor - fraction * eye.y) / (1 - fraction))
   }
+}
+
+// Half-extents include clearance for the sides of the face and the near plane.
+const portraitObstacles = [
+  // Projecting eaves, veranda posts and the mill's side wheel extend past
+  // the walk blockers. Include the trough crossing the front of the mill.
+  ...blockers.map(p => ({ ...p, w: p.width / 2 + (p.x === buildings.mill.x ? 1.7 : .58),
+    d: p.depth / 2 + 1.48, height: p.height })),
+  { ...waterwheel, y: buildings.mill.y - .5, w: 8.1, d: 1.55, height: 4 },
+  ...signs.map(p => ({ ...p, w: 1.52, d: .7, height: 2.65 })),
+  ...easels.map(p => ({ ...p, w: .98, d: .78, height: 2.42 })),
+  // Momo carries the easel to the rail when the sketch quest is complete.
+  { x: lookout.x + lookout.width / 2 - .96, z: lookout.z - .76, y: lookout.y, w: .78, d: .98, height: 2.42 },
+  ...windSites.map(p => p.id.startsWith('chime')
+    ? { ...p, w: 2, d: .72, height: 3.58 } : { ...p, w: .85, d: .82, height: 1.91 }),
+  ...bridges.map(p => ({ ...p, w: p.span / 2 + .28, d: 1.25, height: 2.35 })),
+  { ...onsenSource, w: 1.7, d: 1.7, height: 2.4 },
+  { ...buildings.cave, x: buildings.cave.x - 4.6, z: buildings.cave.z - 3.2, w: 1.25, d: 1.25, height: 1.48 },
+]
+const parasols = [{ ...buildings.tea, scale: 1 }, { ...teaSeat, scale: .84 }]
+function portraitBlocked(x: number, y: number, z: number) {
+  if (obstructed(x, y, z)) return true
+  for (const p of portraitObstacles) {
+    if (Math.abs(x - p.x) < p.w && Math.abs(z - p.z) < p.d && y >= p.y - .25 && y < p.y + p.height) return true
+  }
+  for (const p of parasols) {
+    const r = Math.hypot(x - p.x, z - p.z) / p.scale, height = (y - p.y) / p.scale
+    // Tea is served underneath the canopy. Leave that space open except for its pole.
+    if (height > -.2 && height < 5 && (r < .55 || (r < 3.9 && height > 2.8))) return true
+  }
+  const cave = buildings.cave, across = Math.abs(x - cave.x), back = z - cave.z
+  if (across > 1.62 && across < 5.6 && back > -2.42 && back < 7 && y < cave.y + 6.8) return true
+  // Flowers grow right up to the southern edge where Hana stands.
+  return Math.abs(x - sunflowerMeadow.x) < sunflowerMeadow.halfWidth &&
+    Math.abs(z - sunflowerMeadow.z) < sunflowerMeadow.halfDepth - .12 && y < sunflowerMeadow.y + 2.8
+}
+
+function portraitHeight(site: Position) {
+  if (distance(site, travelers.团子) < .01) return .24
+  if (distance(site, travelers.豆豆) < .01) return .87
+  if (distance(site, neighbors.璃音) < .01) return 1.46
+  return 1.12
 }
 
 export class CameraRig {
@@ -125,30 +168,44 @@ export class CameraRig {
     this.camera.lookAt(this.focus)
   }
 
-  frameSpeaker(player: PlayerPhysics, site: Position) {
+  frameSpeaker(player: PlayerPhysics, site: Position, targetHeight = portraitHeight(site)) {
     const facing = Math.atan2(player.x - site.x, player.z - site.z)
-    this.portraitAim.set(site.x, site.y + .59, site.z)
+    const low = targetHeight < .55
+    const aim = site.y + targetHeight
+    this.portraitAim.set(site.x, aim, site.z)
+    const radius = low ? 1.84 : 3.48
+    const playerVisible = distance(player, site) > 1.05
+    const turns = [.52, -.52, .88, -.88, 1.25, -1.25, 1.62, -1.62, 2.05, -2.05, 2.52, -2.52, Math.PI]
     let best = Infinity
-    for (const turn of [.62, -.62, 1.05, -1.05, 1.48, -1.48]) {
-      const dx = 4.55 * Math.sin(facing + turn), dz = 4.55 * Math.cos(facing + turn)
-      let rise = 2.17
-      for (let index = 1; index <= 8; index++) {
-        const fraction = index / 8, east = site.x + dx * fraction, south = site.z + dz * fraction
-        let floor = terrainHeight(east, south)
-        for (const bridge of bridges) {
-          if (Math.abs(bridge.x - east) < bridge.span / 2 + .28 && Math.abs(bridge.z - south) < 1.2)
-            floor = Math.max(floor, bridge.y + 2.35)
-        }
-        for (const house of blockers) {
-          if (Math.abs(house.x - east) < house.width * .55 && Math.abs(house.z - south) < house.depth * .64) floor = Math.max(floor, house.y + house.height)
-        }
-        rise = Math.max(rise, 1 + (floor - site.y - .5) / fraction)
-      }
-      const cost = rise + Math.abs(turn) * .6
+    for (const scale of [1, .8, .64]) for (const turn of turns) {
+      const cost = Math.abs(turn) * .52 + (1 - scale) * 2.4
       if (cost >= best) continue
-      best = cost
-      this.portraitEye.set(site.x + dx, site.y + rise, site.z + dz)
+      const reach = radius * scale, samples = Math.ceil(reach / .09)
+      const dx = reach * Math.sin(facing + turn), dz = reach * Math.cos(facing + turn)
+      const base = aim + (low ? .96 : .92) * scale
+      let eyeY = base
+      for (let i = 1; i <= samples; i++) {
+        const t = i / samples, x = site.x + dx * t, z = site.z + dz * t
+        const floor = terrainHeight(x, z) + (low ? .12 : .32)
+        eyeY = Math.max(eyeY, aim + (floor - aim) / t)
+      }
+      if (eyeY > base + 1.35 || cost + eyeY - base >= best) continue
+      // Test the final ray: lifting the eye to clear a slope can put an
+      // earlier sample inside an awning or a parasol.
+      let blocked = false
+      for (let i = 1; i <= samples; i++) {
+        const t = i / samples, x = site.x + dx * t, z = site.z + dz * t, y = aim + t * (eyeY - aim)
+        if (portraitBlocked(x, y, z) ||
+          (playerVisible && Math.hypot(x - player.x, z - player.z) < .69 && y < player.y + 1.62)) {
+          blocked = true
+          break
+        }
+      }
+      if (blocked) continue
+      best = cost + eyeY - base
+      this.portraitEye.set(site.x + dx, eyeY, site.z + dz)
     }
+    if (!Number.isFinite(best)) this.portraitEye.set(site.x, aim + 2.5, site.z + .2)
   }
   portrait(dt: number) {
     this.breathe(44, dt)

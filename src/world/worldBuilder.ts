@@ -5,7 +5,7 @@ import { joint, model } from '../render/models'
 import type { PlayerPhysics } from '../player/playerPhysics'
 import { atmosphere } from './atmosphere'
 import { buildLand, portDetails, skyline, vegetation, windPennant } from './landscape'
-import { buildProps, buildSkiff } from './propBuilders'
+import { buildProps, buildSkiff, estuaryTiers, onsenSource, springSource } from './propBuilders'
 import { batch, beam, box, group, oval, pole, seeded, sheet } from './model'
 import { anchor, buildings, docks, easels, homewardRings, lookout, sunbeams, teaSeat, winds } from './islandLayout'
 import { placeGLBSceneUpgrade } from './glbSceneUpgrade'
@@ -117,10 +117,13 @@ function particles(scene: THREE.Scene) {
   const effects = (['spring', 'autumn', 'steam'] as const).map(kind => {
     const floating = kind === 'spring' || kind === 'autumn'
     const base = floating ? islands[kind] : buildings.bath
-    const drops = Array.from({ length: floating ? 260 : 22 }, () => {
-      const x = base.x + (rand() - .5) * (floating ? 38 : 3.8)
-      const z = base.z + (rand() - .5) * (floating ? 38 : 3.8)
-      return { x, z, y: terrainHeight(x, z), phase: rand(), speed: .65 + rand() * .7 }
+    const drops = Array.from({ length: floating ? 260 : 36 }, (_, i) => {
+      const source = !floating && i >= 22
+      const origin = source ? onsenSource : base, spread = source ? 1.32 : floating ? 38 : 3.8
+      const x = origin.x + (rand() - .5) * spread
+      const z = origin.z + (rand() - .5) * spread
+      const y = source ? Math.max(onsenSource.y, buildings.bath.y + 1.48) : terrainHeight(x, z)
+      return { x, z, y, phase: rand(), speed: .65 + rand() * .7 }
     })
     const material = new THREE.MeshBasicMaterial({ color: kind === 'spring' ? 0xffd9ec : kind === 'autumn' ? 0xff681c : 0xfffff4, transparent: true, opacity: floating ? .95 : .22, depthWrite: false })
     const mesh = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 0), material, drops.length)
@@ -152,22 +155,23 @@ function particles(scene: THREE.Scene) {
       mesh.instanceMatrix.needsUpdate = true
     }
   })
+  const impacts = [...waterfallTiers, ...estuaryTiers].map(t => t.foot).concat(springSource)
   const spray = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 0),
-    new THREE.MeshBasicMaterial({ color: 0xedffff, transparent: true, depthWrite: false, opacity: .59 }), waterfallTiers.length * 32)
+    new THREE.MeshBasicMaterial({ color: 0xedffff, transparent: true, depthWrite: false, opacity: .59 }), impacts.length * 32)
   spray.name = 'WaterfallSpray'
   spray.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
   const bounds = new THREE.Box3()
-  for (const { foot } of waterfallTiers) bounds.expandByPoint(new THREE.Vector3().copy(foot))
+  for (const foot of impacts) bounds.expandByPoint(new THREE.Vector3().copy(foot))
   spray.boundingSphere = bounds.expandByScalar(4).getBoundingSphere(new THREE.Sphere())
   scene.add(spray)
   effects.push(seconds => {
     for (let i = 0; i < spray.count; i++) {
-      const { foot } = waterfallTiers[i % waterfallTiers.length]
+      const foot = impacts[i % impacts.length], spring = foot === springSource
       const t = (seconds * (1.14 + .19 * Math.sin(i)) + .618 * i) % 1
-      const a = i * 2.4
-      transform.position.set(foot.x + (1 + t) * Math.cos(a), foot.y + 4 * t * (1 - t) * (.74 + .32 * Math.sin(i)),
-        foot.z + (1 + t) * Math.sin(a))
-      transform.scale.setScalar(.025 + .087 * Math.sin(t * Math.PI))
+      const a = i * 2.4, r = spring ? .18 + .83 * t : 1 + t
+      const lift = (spring ? 2.2 : 4) * t * (1 - t) * (.74 + .32 * Math.sin(i))
+      transform.position.set(foot.x + r * Math.cos(a), foot.y + lift, foot.z + r * Math.sin(a))
+      transform.scale.setScalar(.025 + (spring ? .058 : .087) * Math.sin(t * Math.PI))
       transform.updateMatrix()
       spray.setMatrixAt(i, transform.matrix)
     }
@@ -407,7 +411,7 @@ export function buildWorld(options: WorldOptions = {}) {
   const { chimeWind } = buildProps(structures, scene, scenery)
   batch(structures, true, true)
   portDetails(scenery)
-  vegetation(scenery)
+  vegetation(scene)
   skyline(scenery)
   batch(scenery, false, true)
   const pennant = windPennant(scene)

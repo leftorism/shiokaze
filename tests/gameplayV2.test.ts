@@ -1,17 +1,21 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { anchor, buildings, distance, docks, easels, flightHill, flowers, homewardRings, islands, navigable, seaArch, seaArchPillars,
-  songbo, spawn, steps, sunflowerMeadow, waterfallTiers, winds, type Position } from '../src/world/archipelagoV2'
+  cliffLedges, estuaryTiers, islandAt, mapleSpring, obstructed, onPier, reserved, songbo, spawn, springSource, steps, sunflowerMeadow,
+  benches, bridges, DECK, inlandPools, terrainHeight, terrainNormalY, validateGrounding, walkingSurface, waterfallTiers, winds,
+  type Position } from '../src/world/archipelagoV2'
 import { PlayerPhysics, STEP, idle, type Controls } from '../src/player/playerPhysics'
 import { PostSkiff } from '../src/player/boatController'
 import { CameraRig } from '../src/player/cameraRig'
-import { Expedition, braveMomo, neighbors, saveKey } from '../src/game/expedition'
-import { talk } from '../src/game/dialogue'
+import { Expedition, braveMomo, names, neighbors, saveKey, travelerNames, travelers } from '../src/game/expedition'
+import { neighborsBook, talk } from '../src/game/dialogue'
 import { Flight, Rally, rings, wrist } from '../src/game/activities'
 import { AnglingController, anglingWaterAt, findCastTarget, GYOTAKU_SPECIES, recordGyotaku } from '../src/game/anglingAndGyotaku'
-import { activityHint, TravelHud, journalPages, pageContent, paperPoint, travelMap } from '../src/ui/journal'
+import { activityHint, TravelHud, journalPages, pageContent, paperPoint } from '../src/ui/journal'
 
-import { PerspectiveCamera, Scene, Vector3 } from 'three'
-import { islanders, residentNames } from '../src/entities/npcs'
+import { InstancedMesh, Matrix4, Mesh, PerspectiveCamera, Raycaster, Scene, Sphere, Vector3 } from 'three'
+import { islanders, residentModels, residentNames } from '../src/entities/npcs'
+import { buildWorld } from '../src/world/worldBuilder'
+import { joint, model } from '../src/render/models'
 
 let slots: Map<string, string>
 beforeEach(() => {
@@ -48,7 +52,7 @@ function flight(j: Expedition) {
   expect(game.passed).toBe(rings.length)
   for (let i = 0; i < 900 && j.player.mode === 'glide'; i++) game.step(STEP, idle(), j, () => {})
   expect(j.player.mode).toBe('walk')
-  expect(Math.abs(j.player.x)).toBeLessThanOrEqual(2)
+  expect(onPier(docks[0], j.player.x, j.player.z)).toBe(true)
 }
 function flyHome(p: PlayerPhysics) {
   stand(p, buildings.tower)
@@ -69,6 +73,52 @@ function flyHome(p: PlayerPhysics) {
 }
 
 describe('巡航与海峡', () => {
+  it('高处落入八个深潭后浮在各自水面，水底起步也不产生潭底存档', () => {
+    for (const pool of inlandPools) {
+      const p = new PlayerPhysics({ ...pool, y: pool.y + 2 })
+      const previous = { ...p.lastSafePosition }
+      tick(p, 1)
+      expect(p).toMatchObject({ mode: 'swim', y: pool.y, waterY: pool.y, vy: 0, settled: false })
+      tick(p, .25, { forward: 1 })
+      expect(p.mode).toBe('swim')
+      expect(p.lastSafePosition).toEqual(previous)
+      const sunk = new PlayerPhysics(anchor(pool.x, pool.z))
+      expect(sunk.mode).toBe('swim')
+      expect(sunk.lastSafePosition).toEqual(previous)
+      tick(p, STEP, { pressed: true, jump: true })
+      expect(p.mode).toBe('air')
+      expect(p.y).toBeGreaterThan(pool.y)
+      stand(p, spawn)
+      expect(p.waterY).toBe(0)
+      expect(p.settled).toBe(true)
+    }
+  })
+  it('水深和落水边界分开判断，栈桥、太鼓桥、汤池台阶和屋顶保持步行', () => {
+    const sea = { x: 0, z: 155, y: .04 }
+    for (const [depth, mode] of [[.479, 'walk'], [.48, 'swim']] as const) {
+      const p = new PlayerPhysics(sea, () => -depth)
+      tick(p, .3)
+      expect(p.mode).toBe(mode)
+    }
+    const p = new PlayerPhysics({ ...sea, y: .041 })
+    p.step(0, idle())
+    expect(p.mode).toBe('air')
+    p.step(STEP, idle())
+    expect(p).toMatchObject({ mode: 'swim', waterY: 0, y: 0 })
+    for (const site of [...bridges, { x: docks[1].x, z: docks[1].end + 2 }, buildings.post,
+      { x: buildings.bath.x, z: buildings.bath.z + 1.65 }]) {
+      stand(p, { ...site, y: walkingSurface(site.x, site.z) })
+      expect(p.mode).toBe('walk')
+      expect(p.waterY).toBe(0)
+    }
+  })
+  it('凸沿后方的高墙超出抓握距离时脱离，不在空中消耗风绒', () => {
+    const p = new PlayerPhysics({ x: 220, y: 3, z: 7 }, (_, z) => z < 6.52 ? 12 : 2)
+    p.mode = 'climb'
+    tick(p, STEP, { forward: 1 })
+    expect(p.mode).toBe('air')
+    expect(p.fluff).toBe(1)
+  })
   it.each([
     { start: { ...anchor(0, docks[0].end - 1), yaw: Math.PI }, min: 20, end: 'swim' },
     { start: flightHill, min: 35, end: 'walk' },
@@ -126,6 +176,51 @@ describe('巡航与海峡', () => {
       if (p.mantleRemaining > 0) mantled = true
     }
     expect([grabbed, mantled, p.y]).toEqual([true, true, 4.6])
+  })
+  it.each(cliffLedges)('$label 从石台正面能以四格以内的风绒攀到上层并站稳', ledge => {
+    const p = new PlayerPhysics(ledge)
+    p.capacity = p.fluff = ledge.y < 40 || ledge.climbHeight <= 8 ? 2 : 4
+    const top = ledge.y + ledge.climbHeight
+    let gripped = false, rested = false
+    for (let i = 0; i < 1500; i++) {
+      p.step(STEP, { ...idle(), forward: 1, yaw: ledge.yaw })
+      gripped ||= p.mode === 'climb'
+      if (p.settled && p.y >= top - .35) break
+      if (!rested && p.settled && p.y > ledge.y + 6 && p.y < top - 2) {
+        tick(p, .82)
+        rested = true
+      }
+    }
+    expect(gripped).toBe(true)
+    expect(p.settled, ledge.label).toBe(true)
+    expect(p.y).toBeGreaterThanOrEqual(top - .35)
+  })
+  it.each(docks.slice(1))('从汐见港绕过堤头，二十余秒可以驶到 $id 栈桥并下船', dock => {
+    const p = new PlayerPhysics(anchor(1.1, docks[0].berth.z))
+    p.tools.sailboat = true
+    expect(p.boardBoat()).toBe(true)
+    const side = Math.sign(dock.x)
+    const route = [
+      { x: docks[0].berth.x, z: docks[0].end + 10 },
+      { x: side * 86, z: 92 }, { x: side * 186, z: 61 },
+      { x: dock.x - side * 9, z: dock.end - 12 }, dock.berth,
+    ]
+    let elapsed = 0, leg = 0
+    while (elapsed < 27) {
+      const target = route[leg]
+      const turn = Math.atan2(target.x - p.x, p.z - target.z) - p.yaw
+      const right = Math.sign(Math.atan2(Math.sin(turn), Math.cos(turn)))
+      tick(p, STEP, { forward: 1, right })
+      elapsed += STEP
+      if (leg + 1 < route.length && distance(p, target) < 4) leg++
+      if (p.pierLanding && Math.abs(p.x - dock.x) < 8) break
+    }
+    expect(p.pierLanding, JSON.stringify({ elapsed, x: p.x, z: p.z, leg })).toBeDefined()
+    console.info('汐见港至', dock.id, '航程 s', elapsed)
+    expect(elapsed).toBeGreaterThan(19)
+    tick(p, STEP, { interact: true })
+    tick(p, 1)
+    expect(p.settled && onPier(dock, p.x, p.z)).toBe(true)
   })
   it('白石海蚀拱门中央可航，左右礁脚不可航', () => {
     const boat = new PostSkiff()
@@ -208,13 +303,65 @@ describe('邮包、邻里与主风铃', () => {
     expect(j.tools.reedFlute).toBe(false)
     expect(pageContent('letters', j)).not.toMatch(/波波|阿澈|璃音|墨墨/)
   })
-  it('八位岛民使用预载角色，墨墨走到栏杆后对话和模型在同一处', () => {
+  it('十六处偶遇可在实地交谈，旅人复遇和挂铃有回应，手账只记八位邻里', () => {
+    const p = new PlayerPhysics(), j = new Expedition(p)
+    expect(names).toHaveLength(8)
+    expect(travelerNames).toHaveLength(8)
+    expect(new Set(residentNames.map(n => neighborsBook[n].pitch)).size).toBe(16)
+    const blank = pageContent('letters', j) + pageContent('map', j)
+    for (const name of residentNames) expect(blank).not.toContain(name)
+    const firstLines = new Map<string, string>()
+    const rig = new CameraRig()
+    j.hooks.talk = name => {
+      rig.frameSpeaker(p, j.siteFor(name))
+      rig.portrait(2)
+      firstLines.set(name, talk(j, name).text)
+    }
+    for (const name of [...travelerNames, ...names]) {
+      const site = j.siteFor(name)
+      const patch = validateGrounding(site.x, site.z, .45, .22)
+      expect(patch.ok, name + JSON.stringify({ ...site, ...patch })).toBe(true)
+      expect(reserved(site, islandAt(site.x, site.z)!), name).toBe(true)
+      expect(obstructed(site.x, site.y, site.z), name).toBe(false)
+      expect(walkingSurface(site.x, site.z), name).toBeCloseTo(site.y)
+      stand(p, site)
+      expect(p.settled, name).toBe(true)
+      const event = j.nearbyEvent()
+      expect(event?.label).toBe('与' + name + '交谈')
+      event!.start!()
+      expect(firstLines.get(name)?.length).toBeGreaterThan(8)
+      expect(rig.camera.fov).toBeCloseTo(44, 2)
+      if (name === '团子') {
+        expect(j.met.size).toBe(0)
+        expect(journalPages(j)).toEqual(['map', 'letters'])
+        expect(Object.values(j.tools).some(Boolean)).toBe(false)
+      }
+    }
+    const restored = new Expedition(new PlayerPhysics())
+    expect(restored.met).toEqual(new Set(names))
+    expect(restored.metTravelers).toEqual(new Set(travelerNames))
+    expect(journalPages(restored)).toEqual(['map', 'letters', 'gyotaku'])
+    for (const name of travelerNames) {
+      expect(restored.siteFor(name)).toEqual(travelers[name])
+      expect(pageContent('letters', restored)).not.toContain(name)
+      const again = talk(restored, name)
+      expect(again.choices).toEqual([])
+      expect(again.text).not.toBe(firstLines.get(name))
+    }
+    stand(restored.player, buildings.tower)
+    expect(restored.perform()).toBe(true)
+    expect(talk(restored, '黑太').text).toContain('恭喜登顶')
+    restored.newJourney()
+    expect(restored.metTravelers.size).toBe(0)
+    expect(new Expedition(new PlayerPhysics()).metTravelers.size).toBe(0)
+  })
+  it('十六位岛民和旅人使用预载角色，墨墨走到栏杆后对话和模型在同一处', () => {
     const j = new Expedition(new PlayerPhysics()), stage = new Scene()
     const append = vi.fn()
     vi.stubGlobal('document', { createElement: () => ({ style: {} }), getElementById: () => ({ append }) })
     const residents = islanders(stage, j), camera = new PerspectiveCamera()
-    expect(residentNames).toHaveLength(8)
-    expect(append).toHaveBeenCalledTimes(8)
+    expect(residentNames).toHaveLength(16)
+    expect(append).toHaveBeenCalledTimes(16)
     talk(j, '墨墨')
     for (const site of easels.slice(0, 3)) j.postcards.add(site.name)
     talk(j, '墨墨', 'show')
@@ -385,9 +532,16 @@ describe('邮包、邻里与主风铃', () => {
     for (const { pool } of waterfallTiers) expect(anglingWaterAt(pool)?.y).toBe(pool.y)
     expect(anglingWaterAt(seaArch, true)?.area).toBe('arch')
     expect(anglingWaterAt(seaArchPillars[0], true)).toBeNull()
-    expect(anglingWaterAt({ x: -320, z: 100 })).toBeNull() // solid pier
-    expect(anglingWaterAt({ x: -315, z: 90 })?.area).toBe('spring')
-    expect(anglingWaterAt({ x: 330, z: 110 })?.area).toBe('autumn')
+    for (const dock of docks.slice(1)) {
+      expect(anglingWaterAt({ x: dock.x, z: dock.start - 5 })).toBeNull()
+      expect(anglingWaterAt(dock.berth)?.area).toBe(dock.id)
+    }
+    for (const p of [springSource, mapleSpring, ...estuaryTiers.map(t => t.pool)]) {
+      expect(anglingWaterAt(p)).toMatchObject({ y: p.y, area: 'pool', island: p === mapleSpring ? 'autumn' : 'main' })
+      expect(anglingWaterAt(p, true)).toBeNull()
+      const cast = findCastTarget({ ...p, x: p.x - 5, yaw: Math.PI / 2 })
+      expect(cast && distance(cast, p)).toBe(0)
+    }
     expect(anglingWaterAt({ x: -210, z: 380 }, true)?.area).toBe('strait')
     const p = new PlayerPhysics(anchor(1, 82)), j = new Expedition(p)
     talk(j, '波波')
@@ -412,6 +566,40 @@ describe('邮包、邻里与主风铃', () => {
 })
 
 describe('旅途现场和存档隔离', () => {
+  it('跨图旧档拒绝沿用原坐标，按已到访岛屿选码头并只写回一次', () => {
+    for (const dock of docks) {
+      const old = dock.id === 'main' ? buildings.tower : dock.id === 'spring' ? buildings.ryokan : buildings.shrine
+      slots.set(saveKey, JSON.stringify({ runId: 'route', revision: 6, visited: [dock.id], lastSafePosition: old,
+        met: ['松伯'], rewards: ['fruit-1'], mood: 'sunset' }))
+      const j = new Expedition(new PlayerPhysics())
+      const at = { x: dock.x, z: dock.start, y: DECK }
+      expect(j.player).toMatchObject({ ...at, mode: 'walk', capacity: 2, boat: dock.berth })
+      expect(JSON.parse(slots.get(saveKey)!)).toMatchObject({ runId: 'route', revision: 7, mapVersion: 21,
+        lastSafePosition: at, tools: { sailboat: true }, mood: 'sunset', rewards: ['fruit-1'] })
+      const reload = new Expedition(new PlayerPhysics())
+      expect(reload.lastSafePosition).toEqual(at)
+      expect(reload.revision).toBe(7)
+    }
+  })
+  it('同图的障碍物、陡坡、水底、未解锁外岛坏坐标也立即修复，写入失败可重试', () => {
+    const rock = anchor(islands.reef.x + 26, islands.reef.z)
+    expect(terrainNormalY(rock.x, rock.z)).toBeLessThan(.72)
+    for (const old of [benches[0], rock, { ...buildings.shrine, y: -2 },
+      ...inlandPools.map(p => ({ x: p.x, z: p.z, y: terrainHeight(p.x, p.z) }))]) {
+      slots.set(saveKey, JSON.stringify({ mapVersion: 21, lastSafePosition: old }))
+      const j = new Expedition(new PlayerPhysics())
+      expect(j.player).toMatchObject(spawn)
+      expect(JSON.parse(slots.get(saveKey)!)).toMatchObject({ revision: 1, mapVersion: 21, lastSafePosition: anchor(spawn.x, spawn.z) })
+    }
+    const raw = JSON.stringify({ lastSafePosition: mapleSpring, visited: ['autumn'] })
+    slots.set(saveKey, raw)
+    vi.spyOn(localStorage, 'setItem').mockImplementationOnce(() => { throw Error('quota') })
+    const j = new Expedition(new PlayerPhysics())
+    expect(j.saved).toBe(false)
+    expect(slots.get(saveKey)).toBe(raw)
+    expect(j.flush()).toBe(true)
+    expect(JSON.parse(slots.get(saveKey)!)).toMatchObject({ mapVersion: 21, lastSafePosition: anchor(docks[2].x, docks[2].start) })
+  })
   it('只读继承旧档的声音、画风、鱼拓，新开旅程也从不改旧档', () => {
     const old = JSON.stringify({ style: 2, mood: 'night', muted: true, volume: .24, met: ['松伯'], rewards: ['fruit-1', 'hat'],
       gyotaku: { koi: { maxCm: 38, count: 2 } }, introSeen: true })
@@ -504,6 +692,8 @@ describe('跨系统回归 · 缺字段与离港', () => {
     const j = new Expedition(new PlayerPhysics(buildings.tower))
     expect(j.onboarding).toBe('free_roam')
     expect(j.tools.sailboat).toBe(true)
+    expect(j.player).toMatchObject(spawn)
+    stand(j.player, buildings.tower)
     expect(j.perform()).toBe(true)
     expect(j.reconcile()).toBe(false)
   })
@@ -536,11 +726,20 @@ describe('跨系统回归 · 缺字段与离港', () => {
     expect(j.stale).toBe(true)
     expect(setItem).not.toHaveBeenCalled()
   })
-  it('四岛均标名，远海四角与定位箭头有完整留白', () => {
+  it('群岛旅图新档只标汐风本岛，逐座登岛后揭开雾与岛名，远海四角与定位箭头有完整留白', () => {
     const j = new Expedition(new PlayerPhysics())
-    const svg = travelMap(j)
-    for (const site of Object.values(islands)) expect(svg).toContain(site.name)
-    expect(svg.match(/opacity=".65"/g)).toHaveLength(3)
+    const landings = [neighbors.云婆婆, buildings.shrine, anchor(islands.reef.x + 7, islands.reef.z)]
+    const outer = [islands.spring, islands.autumn, islands.reef]
+    for (let count = 0; count <= landings.length; count++) {
+      if (count) {
+        stand(j.player, landings[count - 1])
+        j.collect()
+      }
+      const page = pageContent('map', j)
+      expect(page).toContain('汐风本岛')
+      expect(page.match(/opacity=".65"/g) ?? []).toHaveLength(outer.length - count)
+      for (const [i, island] of outer.entries()) expect(page.includes(island.name), island.name).toBe(i < count)
+    }
     for (const x of [-550, 550]) for (const z of [-550, -540, 325, 540, 550]) {
       const [u, v] = paperPoint({ x, z })
       expect(Math.min(u, 760 - u, v, 420 - v)).toBeGreaterThan(14)
@@ -573,7 +772,7 @@ describe('跨系统回归 · 缺字段与离港', () => {
     }
     console.info('返航五环高度与里程', crossings)
     expect(ring).toBe(5)
-    for (const [i, [y]] of crossings.entries()) expect(Math.abs(y + .8 - homewardRings[i].y)).toBeLessThan(i === 4 ? 5 : 9)
+    for (const [i, [y]] of crossings.entries()) expect(Math.abs(y + .8 - homewardRings[i].y)).toBeLessThan(1.5)
     expect(p.y).toBeGreaterThan(13.2)
     const landing = { ...spawn, z: docks[0].bell.z - 3 }
     for (let i = 0; i < 1200 && p.mode === 'glide'; i++) {
@@ -582,7 +781,8 @@ describe('跨系统回归 · 缺字段与离港', () => {
     }
     console.info('归港着陆', p.mode, p.x, p.y, p.z, j.longestGlide)
     expect(p.mode).toBe('walk')
-    expect(distance(p, spawn)).toBeLessThan(36)
+    expect(onPier(docks[0], p.x, p.z), JSON.stringify({ x: p.x, z: p.z })).toBe(true)
+    expect(Math.abs(p.x - docks[0].x)).toBeLessThan(1)
     expect(j.longestGlide).toBeGreaterThan(1000)
     j.flush()
     expect(new Expedition(new PlayerPhysics()).longestGlide).toBe(j.longestGlide)
@@ -606,3 +806,68 @@ describe('跨系统回归 · 缺字段与离港', () => {
     expect(lit).toBeGreaterThan(10)
   })
 })
+
+it('十六位角色及换位后的墨墨，从各方向交谈时，实模射线可同时看见脸部中央和两侧', () => {
+  const world = buildWorld({ yunParasol: true, liyinChimes: true, rallyBanner: true, fisheryCurtain: true, acheVane: true })
+  const rig = new CameraRig(), player = new PlayerPhysics(), journey = new Expedition(player)
+  const ray = new Raycaster(), hits: string[] = []
+  for (const [i, name] of [...residentNames, '墨墨' as const].entries()) {
+    journey.quests.momoBrave = i === residentNames.length
+    const site = journey.siteFor(name), cat = name === '团子'
+    const id = residentModels[name]
+    const height = cat ? .24 : joint(model(name === '波波' || name in travelers ? 'expansion' : 'neighbors', id), id + 'Head').position.y
+    Object.assign(player, site)
+    rig.camera.position.copy(site)
+    world.update(player, 1, rig.camera, site, { momoBrave: journey.quests.momoBrave })
+    world.scene.updateMatrixWorld(true)
+    const scenery: Mesh[] = []
+    const nearby = new Sphere(new Vector3().copy(site), 5.5), bounds = new Sphere(), transform = new Matrix4()
+    world.scene.traverseVisible(node => {
+      if (!(node instanceof Mesh) || node.material.transparent) return
+      if (!node.geometry.boundingBox) node.geometry.computeBoundingBox()
+      if (!node.geometry.boundingSphere) node.geometry.computeBoundingSphere()
+      const extent = node.geometry.boundingSphere!
+      if (!(node instanceof InstancedMesh)) {
+        if (nearby.intersectsSphere(bounds.copy(extent).applyMatrix4(node.matrixWorld))) scenery.push(node)
+        return
+      }
+      // Test only local instances instead of raycasting through the entire forest.
+      for (let k = 0; k < node.count; k++) {
+        node.getMatrixAt(k, transform)
+        transform.premultiply(node.matrixWorld)
+        if (!nearby.intersectsSphere(bounds.copy(extent).applyMatrix4(transform))) continue
+        const mesh = new Mesh(node.geometry, node.material)
+        mesh.name = node.name
+        mesh.matrixWorld.copy(transform)
+        scenery.push(mesh)
+      }
+    })
+    for (let j = 0; j < 24; j++) {
+      const a = j * Math.PI / 12
+      player.x = site.x + 2 * Math.sin(a)
+      player.z = site.z + 2 * Math.cos(a)
+      rig.frameSpeaker(player, site)
+      rig.portrait(3)
+      rig.camera.updateMatrixWorld()
+      const eye = rig.camera.position
+      expect(distance(eye, site), name).toBeGreaterThan(1.2)
+      if (cat) {
+        expect(rig.focus.y - site.y).toBeLessThan(.4)
+        expect(eye.y - site.y).toBeLessThan(1.5)
+      }
+      for (const offset of [-1, 0, 1]) {
+        const side = offset * (cat ? .09 : .16)
+        const face = new Vector3(site.x + side * Math.cos(a), site.y + height, site.z - side * Math.sin(a))
+        const projected = face.clone().project(rig.camera)
+        expect(Math.max(Math.abs(projected.x), Math.abs(projected.y)), name).toBeLessThan(.85)
+        const direction = face.clone().sub(eye)
+        ray.near = rig.camera.near
+        ray.far = direction.length() - .05
+        ray.set(eye, direction.normalize())
+        const hit = ray.intersectObjects(scenery, false)[0]
+        if (hit) hits.push([name, j, offset, hit.object.name, hit.object.parent?.name, ...hit.point.toArray().map(n => n.toFixed(2))].join('/'))
+      }
+    }
+  }
+  expect(hits, String(hits.length)).toEqual([])
+}, 30000)

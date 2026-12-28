@@ -1,21 +1,21 @@
-import { anchor, buildings, clamp, distance, docks, easels, flightHill, flowers, islandAt, islandIds,
-  LIMIT, lookout, songbo, spawn, steps, sunflowerMeadow, walkingSurface, windSites,
+import { anchor, braveMomo, buildings, clamp, distance, docks, easels, flightHill, flowers, islandAt, islandIds,
+  LIMIT, neighbors, obstructed, onPier, shore, spawn, steps, sunflowerMeadow, terrainNormalY, travelers, walkingSurface, waterSurfaceAt, windSites,
   type Island, type Point, type Position } from '../world/archipelagoV2'
 import { MOODS, type DaylightController, type DaylightMood } from '../world/daylightMoods'
 import { boatDeck } from '../player/boatController'
 import { near, PlayerPhysics } from '../player/playerPhysics'
 import { islandPrintCount, restoreGyotakuRecords, type GyotakuRecords } from './anglingAndGyotaku'
 
-export const neighbors = {
-  松伯: songbo, 小浪: anchor(buildings.court.x - 4, buildings.court.z), 波波: anchor(20, 54),
-  茶婶: anchor(98, -49), 云婆婆: anchor(-353, 185), 墨墨: anchor(154, -156),
-  阿澈: anchor(-107, -119), 璃音: anchor(386, 195),
-}
-export const braveMomo = anchor(lookout.x + lookout.width / 2 - .4, lookout.z + 1)
-export const activities = { battledore: buildings.court, flightTrial: buildings.mill }
+export { braveMomo, neighbors, travelers }
 export type Neighbor = keyof typeof neighbors
+export type Traveler = keyof typeof travelers
+export type TalkableResident = Neighbor | Traveler
+export const travelerNames = Object.keys(travelers) as Traveler[]
+export const isTraveler = (name: TalkableResident): name is Traveler => Object.hasOwn(travelers, name)
+export const activities = { battledore: buildings.court, flightTrial: buildings.mill }
 export type Activity = keyof typeof activities
 export const names = Object.keys(neighbors) as Neighbor[]
+export const talkableNames = [...names, ...travelerNames]
 const stages = ['meet_songbo', 'first_glide', 'first_climb', 'free_roam'] as const
 export type OnboardingStage = typeof stages[number]
 export interface UnlockedTools { sailboat: boolean; fishingRod: boolean; hagoita: boolean; reedFlute: boolean }
@@ -43,7 +43,7 @@ export const finds = [
 export interface Interaction { label: string; start?: () => void }
 export type Candidate = Interaction & { site: Position; radius: number; enabled?: () => boolean; tool?: keyof UnlockedTools }
 export interface JourneyHooks {
-  talk?(neighbor: Neighbor): void
+  talk?(neighbor: TalkableResident): void
   play?(activity: Activity): void
   score?(area: string, mode: PlayerPhysics['mode']): void
   journal?(expedition: Expedition): void
@@ -52,6 +52,7 @@ export interface JourneyHooks {
   flute?(): void
 }
 export const saveKey = 'shiokaze.journey.2'
+const mapVersion = 21
 const legacyKey = 'shiokaze.journey.1'
 const freshRun = () => globalThis.crypto?.randomUUID?.() ?? Date.now().toString(36) + Math.random().toString(36).slice(2)
 function parseSlot(raw: string | null) {
@@ -62,11 +63,13 @@ function parseSlot(raw: string | null) {
     throw Error('Invalid journey version')
   return data
 }
-function safePosition(at?: Position) {
-  if (!at || !Number.isFinite(at.x) || !Number.isFinite(at.z) || !Number.isFinite(at.y) ||
+function safePosition(at: Position | undefined, version: unknown) {
+  if (version !== mapVersion || !at || !Number.isFinite(at.x) || !Number.isFinite(at.z) || !Number.isFinite(at.y) ||
       Math.max(Math.abs(at.x), Math.abs(at.z)) > LIMIT) return
   const y = walkingSurface(at.x, at.z)
-  if (y > 0 && Math.abs(y - at.y) < .35) return { x: at.x, y, z: at.z }
+  if (y > 0 && Math.abs(y - at.y) < .35 && !obstructed(at.x, y, at.z) &&
+      terrainNormalY(at.x, at.z) >= .72 && (waterSurfaceAt(at.x, at.z) ?? -Infinity) - y < .35)
+    return { x: at.x, y, z: at.z }
 }
 
 export class Expedition {
@@ -87,6 +90,8 @@ export class Expedition {
   postcards = new Set<string>()
   rewards = new Set<Reward>()
   met = new Set<Neighbor>()
+  // Passing encounters never become errands or journal entries.
+  metTravelers = new Set<Traveler>()
   bestRally = 0
   bestFlight = 0
   longestGlide = 0
@@ -121,7 +126,7 @@ export class Expedition {
     let migrate = false
     try {
       const raw = this.lastRaw = localStorage.getItem(saveKey) ?? null
-      if (raw !== null) this.restore(parseSlot(raw))
+      if (raw !== null) migrate = this.restore(parseSlot(raw))
       else {
         const legacy = localStorage.getItem(legacyKey)
         // A damaged v1 file must never lock a clean v2 slot.
@@ -154,6 +159,7 @@ export class Expedition {
     }
     for (const id of islandIds) if (has(data.visited, id)) this.visited.add(id)
     for (const name of names) if (has(data.met, name)) this.met.add(name)
+    for (const name of travelerNames) if (has(data.metTravelers, name)) this.metTravelers.add(name)
     for (const item of Array.isArray(data.rewards) ? data.rewards : []) {
       if (typeof item === 'string' && /^(fruit-[1-8]|hat)$/.test(item)) this.rewards.add(item as Reward)
     }
@@ -165,17 +171,30 @@ export class Expedition {
     this.bestRally = Number.isSafeInteger(data.bestRally) && data.bestRally > 0 ? data.bestRally : 0
     this.bestFlight = Number.isFinite(data.bestFlight) && data.bestFlight > 0 ? data.bestFlight : 0
     this.wearingHat = this.rewards.has('hat') && data.wearingHat !== false
-    const at = safePosition(data.lastSafePosition)
-    if (at) {
-      const yaw = Number.isFinite(data.yaw) ? data.yaw : spawn.yaw
-      Object.assign(this.player, at, { yaw, lastSafePosition: at, mode: 'walk', vx: 0, vy: 0, vz: 0 })
-      const dock = docks.find(d => d.id === islandAt(at.x, at.z))
-      if (dock) this.player.boat.call(dock)
+    const old = data.lastSafePosition
+    const safe = safePosition(old, data.mapVersion)
+    let at = safe
+    if (!at) {
+      // The shoreline allowance includes the entire old pier and its berth.
+      const islandDock = Number.isFinite(old?.x) && Number.isFinite(old?.z) &&
+        docks.find(d => d.id !== 'main' && this.visited.has(d.id) && shore(d.id, old.x, old.z) >= -30)
+      at = islandDock ? anchor(islandDock.x, islandDock.start) : anchor(spawn.x, spawn.z)
+      this.dirtyCheckpoint = true
     }
+    const yaw = safe && Number.isFinite(data.yaw) ? data.yaw : spawn.yaw
+    Object.assign(this.player, at, { yaw, lastSafePosition: at, mode: 'walk', waterY: 0, vx: 0, vy: 0, vz: 0 })
+    const id = islandAt(at.x, at.z)
+    const dock = docks.find(d => d.id === id || onPier(d, at.x, at.z))
+    if (dock) this.player.boat.call(dock)
     this.reconcile()
+    // Commit once, after the constructor restores the clock and applies rewards.
+    return !safe
   }
 
-  siteFor(name: Neighbor) { return name === '墨墨' && this.quests.momoBrave ? braveMomo : neighbors[name] }
+  siteFor(name: TalkableResident) {
+    if (isTraveler(name)) return travelers[name]
+    return name === '墨墨' && this.quests.momoBrave ? braveMomo : neighbors[name]
+  }
 
   reconcile() {
     const state = () => [this.hasMainChime, ...Object.values(this.tools), this.onboarding]
@@ -192,7 +211,13 @@ export class Expedition {
     if (changed) this.dirtyCheckpoint = true
     return changed
   }
-  meet(name: Neighbor) {
+  meet(name: TalkableResident) {
+    if (isTraveler(name)) {
+      if (this.metTravelers.has(name)) return false
+      this.metTravelers.add(name)
+      this.save()
+      return true
+    }
     const first = !this.met.has(name)
     this.met.add(name)
     if (first && name === '茶婶') this.quests.teaParcel = true
@@ -331,7 +356,7 @@ export class Expedition {
       const gap = (site.x - p.x) ** 2 + (site.z - p.z) ** 2 + (site.y - p.y) ** 2
       if (gap < best) { nearest = event; best = gap }
     }
-    for (const name of names) {
+    for (const name of talkableNames) {
       const site = this.siteFor(name)
       const event = { label: '与' + name + '交谈', start: () => this.hooks.talk ? this.hooks.talk(name) : this.meet(name) }
       if (name === '松伯' && !this.hasMainChime && near(p, site, 5)) return event
@@ -414,6 +439,7 @@ export class Expedition {
     this.postcards = new Set()
     this.rewards = new Set()
     this.met = new Set()
+    this.metTravelers = new Set()
     this.bestRally = this.bestFlight = this.longestGlide = 0
     this.wearingHat = this.introSeen = false
     this.lastScore = ''
@@ -449,11 +475,11 @@ export class Expedition {
     if (!Number.isSafeInteger(revision)) return false
     try {
       const raw = JSON.stringify({
-        runId: this.runId, revision, lastSafePosition: this.lastSafePosition, yaw: this.player.yaw,
+        runId: this.runId, revision, mapVersion, lastSafePosition: this.lastSafePosition, yaw: this.player.yaw,
         onboarding: this.onboarding, tools: this.tools, quests: this.quests, hasMainChime: this.hasMainChime,
         daylightPhase: this.clock?.snapshot() ?? this.phase, mood: this.mood, autoDaylight: this.autoDaylight,
         gyotaku: this.gyotaku, awake: [...this.player.awake], visited: [...this.visited], explored: [...this.explored],
-        postcards: [...this.postcards], rewards: [...this.rewards], met: [...this.met],
+        postcards: [...this.postcards], rewards: [...this.rewards], met: [...this.met], metTravelers: [...this.metTravelers],
         bestRally: this.bestRally, bestFlight: this.bestFlight, longestGlide: this.longestGlide, introSeen: this.introSeen,
         style: this.style, wearingHat: this.wearingHat, volume: this.volume, muted: this.muted,
       })

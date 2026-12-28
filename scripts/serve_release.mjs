@@ -10,6 +10,8 @@ const types = {
   '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.glb': 'model/gltf-binary',
+  '.png': 'image/png',
+  '.svg': 'image/svg+xml',
 }
 const files = new Map()
 function add(path) {

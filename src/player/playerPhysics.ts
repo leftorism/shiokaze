@@ -1,8 +1,12 @@
 import { breakwater, buildings, clamp, DECK, distance, docks, flowers, FOG_LINE, inWarmth, LIMIT,
-  obstructed, overArch, smooth, spawn, steps, walkingSurface, winds, windSites, type Point, type Position } from '../world/archipelagoV2'
+  obstructed, overArch, smooth, spawn, steps, terrainNormalY, walkingSurface, waterSurfaceAt, winds, windSites, type Point, type Position } from '../world/archipelagoV2'
 import { BoatController, boatDeck, cameraAxes, heading } from './boatController'
 
 export const COYOTE = .13, BUFFER = .12, HOLD = .245, STEP = 1 / 120
+/** Travel along the face between successive holds of the same forepaw. */
+export const CLIMB_STRIDE = 1.15
+const climbSpeed = 4.6
+const swimDepth = .48
 export interface Controls {
   forward: number; right: number; yaw: number; run: boolean; dive?: boolean
   jump: boolean; pressed: boolean; instantSpin?: boolean; interact: boolean; flute: boolean
@@ -20,6 +24,7 @@ export class PlayerPhysics {
   vy = 0
   vz = 0
   mode: Mode = 'walk'
+  waterY = 0
   capacity = 1
   fluff = 1
   tools = { sailboat: false, fishingRod: false, hagoita: false, reedFlute: false }
@@ -39,6 +44,12 @@ export class PlayerPhysics {
   awake = new Set<string>()
   private coast = 0
   readonly wallNormal = { nx: 0, nz: 0 }
+  /** Horizontal distance into the wall at foot level, and run per metre of rise. */
+  wallContactOffset = 0
+  wallRun = 0
+  climbPhase = 0
+  private pullClock = 0
+  readonly mantleContact = { x: 0, y: Infinity, z: 0 }
   get mantleRemaining() { return this.mantle }
   private steepEscapeAvailable = true
   millBoost = false
@@ -53,17 +64,27 @@ export class PlayerPhysics {
     this.x = at.x
     this.y = at.y
     this.z = at.z
-    if (at.y > Math.max(0, floor(at.x, at.z)) + .06) this.mode = 'air'
+    const bed = floor(at.x, at.z)
+    this.waterY = waterSurfaceAt(at.x, at.z) ?? 0
+    if (this.waterY - bed >= swimDepth && at.y <= this.waterY + .04) {
+      this.mode = 'swim'
+      this.y = this.waterY
+    } else if (at.y > Math.max(0, bed) + .06) this.mode = 'air'
     this.yaw = at.yaw ?? spawn.yaw
-    if (this.mode === 'walk' && at.y > 0 && this.gentle(at.x, at.z))
+    if (this.mode === 'walk' && this.gentle(at.x, at.z) && this.canCheckpoint(bed))
       this.lastSafePosition = { x: at.x, y: at.y, z: at.z }
   }
 
   get available() { return Math.max(0, this.capacity - Math.floor(this.dew)) }
   get riding() { return this.boat.underway }
-  get shadowY() { return this.riding ? boatDeck : Math.max(0, this.floor(this.x, this.z)) }
+  get shadowY() { return this.riding ? boatDeck : this.mode === 'swim' ? this.waterY : Math.max(0, this.floor(this.x, this.z)) }
 
   get settled() { return this.mode === 'walk' && this.grounded >= .1 && Math.abs(this.vy) < .01 }
+
+  private canCheckpoint(floor: number) {
+    return floor > 0 && this.waterY - floor < .35 && Math.abs(this.y - floor) < .35 &&
+      (this.floor !== walkingSurface || (terrainNormalY(this.x, this.z) >= .72 && !obstructed(this.x, floor, this.z)))
+  }
 
   cancelInput() {
     this.pendingSpin = false
@@ -103,6 +124,68 @@ export class PlayerPhysics {
     this.steepEscapeAvailable = false
   }
 
+  private measureWall(move: Point, height: number, stairs: boolean) {
+    // Locate the contour ahead, even when both samples at the player are on
+    // the flat apron. Two flanking intersections also resolve diagonal steps.
+    const ray = (side: number) => {
+      const x = this.x + side * move.z, z = this.z - side * move.x
+      // Find the first crossing, including narrow convex ledges. A missed
+      // probe must never become a fictitious wall at the far end of the ray.
+      let lo = -.22, hi = .08
+      while (this.floor(x + hi * move.x, z + hi * move.z) < height) {
+        if (hi >= .32) return undefined
+        lo = hi
+        hi += .08
+      }
+      for (let i = 0; i < 10; i++) {
+        const t = (lo + hi) * .5
+        if (this.floor(x + t * move.x, z + t * move.z) >= height) hi = t
+        else lo = t
+      }
+      return hi
+    }
+    const depth = ray(0)
+    if (depth === undefined) return false
+    const x = this.x + depth * move.x, z = this.z + depth * move.z
+    const dx = this.floor(x - .025, z) - this.floor(x + .025, z)
+    const dz = this.floor(x, z - .025) - this.floor(x, z + .025)
+    const gradient = Math.hypot(dx, dz)
+    // The last triangle on a convex lip can already be walkable ahead
+    // while the feet are still on the steep face behind it.
+    if (!stairs && gradient < .04) return false
+    const face = this.wallNormal
+    if (gradient > .01 && gradient < .55) {
+      face.nx = dx / gradient
+      face.nz = dz / gradient
+      this.wallRun = Math.min(2.6, .05 / gradient)
+    } else {
+      const skew = ((ray(.085) ?? depth) - (ray(-.085) ?? depth)) / .17
+      const length = Math.hypot(1, skew)
+      face.nx = (-move.x + skew * move.z) / length
+      face.nz = (-move.z - skew * move.x) / length
+      this.wallRun = 0
+    }
+    this.wallContactOffset = -depth * (face.nx * move.x + face.nz * move.z) - (height - this.y) * this.wallRun
+    return true
+  }
+
+  private markLip(top: number) {
+    const depth = this.wallContactOffset + (top - this.y) * this.wallRun
+    this.mantleContact.x = this.x - this.wallNormal.nx * depth
+    this.mantleContact.z = this.z - this.wallNormal.nz * depth
+    this.mantleContact.y = top
+  }
+
+  private pull(rise: number) {
+    // Integrate two sine pulses per stride exactly. Over complete cycles the
+    // displacement is unchanged, independently of the physics step size.
+    const period = CLIMB_STRIDE / Math.hypot(1, this.wallRun)
+    const before = this.pullClock
+    this.pullClock = (before + rise / period) % 1
+    const w = 4 * Math.PI
+    return rise + .28 * period / w * (Math.cos(w * before) - Math.cos(w * this.pullClock))
+  }
+
   playFlute() {
     if (!this.tools.reedFlute) return 0
     this.song = 1.6
@@ -123,6 +206,7 @@ export class PlayerPhysics {
     this.steepEscapeAvailable = true
     this.draft = ''
     this.mode = 'boat'
+    this.waterY = 0
     this.x = this.boat.x
     this.z = this.boat.z
     this.y = boatDeck
@@ -360,16 +444,20 @@ export class PlayerPhysics {
       this.z <= steps[0].z + .04 && this.z > steps[steps.length - 1].z && move.z < -.2 &&
       (walking || this.mode === 'climb') && uphill && Math.abs(this.y - under) < .1
     const grabbing = !lamp && moving && !blocked(nextX, nextZ) && !this.draft && this.fluff > 0 && this.vy <= 0 &&
-      (stairGrip || wall || (this.mode === 'climb' && ahead > this.y + .1) || (input.run && ahead > this.y + .65))
+      (stairGrip || wall || (this.mode === 'climb' && ahead > this.y + .1) || (input.run && ahead > this.y + .65)) &&
+      this.measureWall(move, this.y + Math.min(.035, Math.max(.001, Math.max(ahead, target) - this.y)), stairGrip)
     if (grabbing) {
-      const nx = floorAt(nextX - .19, nextZ) - floorAt(nextX + .19, nextZ)
-      const nz = floorAt(nextX, nextZ - .19) - floorAt(nextX, nextZ + .19)
-      const norm = Math.hypot(nx, nz)
-      this.wallNormal.nx = norm ? nx / norm : -move.x
-      this.wallNormal.nz = norm ? nz / norm : -move.z
+      if (this.mode !== 'climb') this.pullClock = this.climbPhase = 0
+      // Get the hands onto a flat lip before the collision point crests it.
+      // A continuous ramp (including the training steps) is not a ledge.
+      if (this.wallRun < 1 && ahead - this.y < 1.35 && ahead >= this.y &&
+        this.gentle(this.x + move.x * .55, this.z + move.z * .55)) this.markLip(ahead)
+      else this.mantleContact.y = Infinity
       this.mode = 'climb'
-      const rise = stairGrip ? Math.max(0, target - this.y) : dt * 4.6
-      this.fluff = Math.max(0, this.fluff - rise / 4.6 * (this.y < 35 ? .87 : this.y < FOG_LINE ? 1.06 : 1.32))
+      const rise = stairGrip ? Math.max(0, target - this.y) : this.pull(dt * climbSpeed)
+      this.climbPhase += rise * Math.hypot(1, this.wallRun) / CLIMB_STRIDE
+      this.wallContactOffset += rise * this.wallRun
+      this.fluff = Math.max(0, this.fluff - rise / climbSpeed * (this.y < 35 ? .87 : this.y < FOG_LINE ? 1.06 : 1.32))
       this.vy = 0
       this.y += rise
       this.mantle = 0
@@ -379,11 +467,13 @@ export class PlayerPhysics {
         this.gentle(this.x + move.x * .55, this.z + move.z * .55)) {
         this.vy = 3.6
         this.mantle = .22
+        if (!Number.isFinite(this.mantleContact.y)) this.markLip(ahead)
       }
     }
     if (target <= this.y + stride && !blocked(nextX, nextZ)) {
       this.x = nextX
       this.z = nextZ
+      if (grabbing) this.wallContactOffset += (this.x - startX) * this.wallNormal.nx + (this.z - startZ) * this.wallNormal.nz
     } else if (!grabbing) {
       if (!blocked(nextX, this.z) && floorAt(nextX, this.z) <= this.y + 1e-6) this.x = nextX
       if (!blocked(this.x, nextZ) && floorAt(this.x, nextZ) <= this.y + 1e-6) this.z = nextZ
@@ -391,22 +481,25 @@ export class PlayerPhysics {
     if (this.mode === 'glide') this.glideDistance += Math.hypot(this.x - startX, this.z - startZ)
     const arch = this.floor === walkingSurface && overArch(this.x, this.z)
     const floor = arch && this.y >= 13.2 ? 13.21 : this.floor(this.x, this.z)
+    // walkingSurface already includes piers, roofs, bath steps and bridge decks.
+    this.waterY = waterSurfaceAt(this.x, this.z) ?? 0
     if (arch && this.y < 7.55 && this.y + this.vy * dt >= 7.55) this.vy = 0
     this.y += this.vy * dt
     const snap = (walking || this.mantle > 0) ? Math.max(.14, travel * 1.15) : 0
-    if (!grabbing && this.vy <= 0 && this.y <= Math.max(0, floor) + snap) {
-      this.y = Math.max(0, floor)
+    const deep = this.waterY - floor >= swimDepth
+    if (!grabbing && this.vy <= 0 && this.y <= (deep ? this.waterY + .04 : Math.max(0, floor) + snap)) {
+      this.y = deep ? this.waterY : Math.max(0, floor)
       this.vy = 0
-      this.mode = floor < 0 ? 'swim' : 'walk'
+      this.mode = deep ? 'swim' : 'walk'
       this.pendingSpin = false
       if (this.approach) {
         this.approach = undefined
         this.vx = this.vz = 0
       }
-      this.grounded = floor >= 0 && this.gentle(this.x, this.z) ? this.grounded + dt : 0
+      this.grounded = !deep && floor >= 0 && this.gentle(this.x, this.z) ? this.grounded + dt : 0
       if (this.settled) {
         this.fluff = Math.min(this.available, this.fluff + dt * 5)
-        if (floor > 0) {
+        if (this.canCheckpoint(floor)) {
           this.lastSafePosition.x = this.x
           this.lastSafePosition.y = this.y
           this.lastSafePosition.z = this.z

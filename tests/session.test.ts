@@ -4,6 +4,7 @@ import { neighbors, saveKey, type Neighbor } from '../src/game/expedition'
 import { anchor, benches, bridges, buildings, distance, docks, easels, flightHill, flowers, homewardRings, seaGate,
   spawn, steps, sunflowerMeadow, walkingSurface } from '../src/world/archipelagoV2'
 import { boatDeck } from '../src/player/boatController'
+import { StaminaWheel } from '../src/ui/staminaWheel'
 import { advance, avatar, backend, control, draw, fishing, journey, release, rig, send, sound,
   standAt, state, tap, useSession, visibility, world } from './sessionHarness'
 
@@ -20,7 +21,7 @@ function meet(name: Neighbor) {
 describe('禾风的第一天', () => {
   it('开场交还控制时正对松伯，首句交付主风铃和船匙，菜单与对话分别混音', async () => {
     expect(state()).toMatchObject({
-      version: '2.0.0', visited: ['main'], nearbyNPCs: ['松伯'], met: [], ensembleVoices: 1,
+      version: '2.1.0', residentCount: 16, visited: ['main'], nearbyNPCs: ['松伯'], met: [], ensembleVoices: 1,
       tools: { fishingRod: false, sailboat: false, hagoita: false, reedFlute: false },
       journal: { pages: ['map', 'letters'] }, player: { mode: 'walk', bank: 0, wing: 0 },
     })
@@ -158,19 +159,26 @@ describe('禾风的第一天', () => {
     }
     step.mockRestore()
   })
-  it('攀爬抓握和游泳打水分别驱动岩石与水声，停下时不补拍', () => {
+  it('石阶起步、攀爬抓握和游泳打水按接触帧切换音效，停下时不补拍', () => {
     const contact = vi.spyOn(sound, 'stepFoot')
-    for (const [at, surface] of [[steps[0], 'rock'], [{ ...seaGate, y: 0 }, 'water']] as const) {
+    const surfaces = { walk: 'stone', climb: 'rock', swim: 'water' }
+    for (const [at, modes] of [[steps[0], ['walk', 'climb']], [{ ...seaGate, y: 0 }, ['swim']]] as const) {
       standAt(at)
       contact.mockClear()
+      const heard = new Set<string>()
       send('KeyW')
-      for (let i = 0; i < 18; i++) advance(50)
-      release('KeyW')
-      expect(contact.mock.calls.length).toBeGreaterThan(0)
-      for (const [material, , speed] of contact.mock.calls) {
-        expect(material).toBe(surface)
-        expect(speed).toBeGreaterThan(0)
+      for (let i = 0; i < 18; i++) {
+        const before = contact.mock.calls.length
+        advance(50)
+        for (const [material, , speed] of contact.mock.calls.slice(before)) {
+          const mode = journey.player.mode
+          expect(surfaces).toHaveProperty(mode, material)
+          expect(speed).toBeGreaterThan(0)
+          heard.add(mode)
+        }
       }
+      release('KeyW')
+      expect([...heard]).toEqual(modes)
     }
     advance(1200)
     contact.mockClear()
@@ -450,6 +458,28 @@ describe('云顶天风台与归港', () => {
 })
 
 describe('暂停、休息与重开', () => {
+  it('安全回港和确认重开各重置一次动作与体力轮，取消重开不重置', () => {
+    const motion = vi.spyOn(avatar, 'reset')
+    const wheel = vi.spyOn(StaminaWheel.prototype, 'reset')
+    try {
+      tap('Escape')
+      control('newJourney').click()
+      control('keepSave').click()
+      expect(motion).not.toHaveBeenCalled()
+      expect(wheel).not.toHaveBeenCalled()
+      control('return').click()
+      expect(motion).toHaveBeenCalledTimes(1)
+      expect(wheel).toHaveBeenCalledTimes(1)
+      tap('Escape')
+      control('newJourney').click()
+      control('resetSave').click()
+      expect(motion).toHaveBeenCalledTimes(2)
+      expect(wheel).toHaveBeenCalledTimes(2)
+    } finally {
+      motion.mockRestore()
+      wheel.mockRestore()
+    }
+  })
   it.each(['Escape', 'Tab', 'blur', 'conversation', 'sketch'])('空中短按被 %s 打断不会误旋尾', route => {
     const p = journey.player
     const site = route === 'conversation' ? neighbors.松伯 : route === 'sketch' ? easels[2] : spawn

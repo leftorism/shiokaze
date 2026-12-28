@@ -1,7 +1,7 @@
 import type { Controls, PlayerPhysics } from '../player/playerPhysics'
 import { idle } from '../player/playerPhysics'
 import { cameraAxes } from '../player/boatController'
-import { buildings, clamp, distance, mix, type Point, type Position } from '../world/archipelagoV2'
+import { bridges, buildings, clamp, distance, docks, mix, type Point, type Position } from '../world/archipelagoV2'
 import type { Expedition } from './expedition'
 
 const court = buildings.court
@@ -144,10 +144,12 @@ export class Rally {
   }
 }
 
-export const launchPad = { x: -117, z: -105, y: 78 }
-// Follow the ravine above the bamboo road, then descend after the last ridge.
-const route = [[-112, 76, -86], [-101, 72, -55], [-88, 67, -25],
-  [-71, 52, 6], [-49, 36, 37], [-21, 18, 73]]
+const bridge = bridges[0], port = docks[0]
+export const launchPad = { x: bridge.x - 9, z: bridge.z, y: bridge.y + 11 }
+// Skim the outlet of the koi pond, bank over the western beach and
+// leave a clear turn onto the pier after the last hoop.
+const route = [[-119, 77, -85], [-108, 72, -54], [-91, 65, -24],
+  [-73, 51, 7], [-50, 35, 38], [port.x - 21, 18, port.bell.z - 6]]
 export const rings = route.map(([east, up, south], index) => {
   const previous = route[index - 1]
   const from = previous ? { x: previous[0], z: previous[2] } : launchPad

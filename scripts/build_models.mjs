@@ -1,10 +1,13 @@
 import { createHash } from 'node:crypto'
-import { accessSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { accessSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import { checkFittings } from './model_fittings.mjs'
 
 const cwd = fileURLToPath(new URL('..', import.meta.url))
+const staging = resolve(cwd, '.blender-tmp/v21_assets')
+const atlas = 'scripts/gouache_atlas.py'
 export const modelBuilds = [
   { kit: 'sugar_glider', script: 'scripts/kit_sugar_glider.py', files: ['hefeng'] },
   { kit: 'skiff', script: 'scripts/kit_skiff_v2.py', files: ['post_skiff'] },
@@ -15,15 +18,35 @@ export const modelBuilds = [
 ]
 
 function build({ kit, script }) {
-  const tmp = resolve(cwd, '.blender-tmp', kit)
+  const tmp = resolve(staging, kit)
   mkdirSync(tmp, { recursive: true })
-  const env = { ...process.env, BLENDER_USER_CONFIG: tmp, BLENDER_USER_SCRIPTS: tmp, TEMP: tmp, TMP: tmp }
+  const env = { ...process.env, BLENDER_USER_CONFIG: tmp, BLENDER_USER_SCRIPTS: tmp, TEMP: tmp, TMP: tmp, PYTHONDONTWRITEBYTECODE: '1' }
   const result = spawnSync(process.env.BLENDER_PATH || 'D:\\Blender\\blender.exe', [
     '--background', '--factory-startup', '--python-exit-code', '1', '--python', script,
   ], { cwd, env, stdio: 'inherit', windowsHide: true })
   if (result.error) throw result.error
   if (result.status !== 0) throw new Error(`${script}: Blender exited with ${result.status ?? result.signal}`)
 }
+
+function prepareAtlas(check) {
+  accessSync(resolve(cwd, atlas))
+  if (!check) build({ kit: 'atlas', script: atlas })
+  else {
+    // Full CRC, extension margins and channel means, with no Blender or NumPy.
+    const result = spawnSync(process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3'),
+      ['-B', atlas, '--check'], { cwd, stdio: 'inherit', windowsHide: true })
+    if (result.error && result.error.code !== 'ENOENT') throw result.error
+    if (!result.error && result.status !== 0) throw new Error('Gouache atlas validation failed')
+  }
+  const png = readFileSync(resolve(cwd, 'public/models/gouache_atlas.png'))
+  if (png.length < 33 || png.toString('hex', 0, 16) !== '89504e470d0a1a0a0000000d49484452' ||
+      png.readUInt32BE(16) !== 2048 || png.readUInt32BE(20) !== 1024) throw new Error('Invalid 2048 × 1024 atlas')
+}
+
+const glassNodes = new Set(['EdoChime_Glass', 'GlassWorkshop_Glass', 'Lighthouse_Glass', 'OnsenRyokan_Glass',
+  'ShishiOdoshi_Glass', 'HinokiBath_Glass', 'SeaGlass_Glass', 'DriftBottle_Glass'])
+const glowNodes = new Map([['SeaFireflyCluster_PigmentGlow', [.1376, .2592, .32]],
+  ['PuffFruit_PigmentGlow', [.57, .23256, .01197]]])
 
 function checkModel(name) {
   const file = `${name}.glb`
@@ -35,9 +58,10 @@ function checkModel(name) {
   const end = 20 + bytes.readUInt32LE(12)
   if (end + 8 > bytes.length || bytes.toString('ascii', end + 4, end + 8) !== 'BIN\0' ||
       end + 8 + bytes.readUInt32LE(end) !== bytes.length) throw new Error(`${file}: invalid binary chunk`)
-  const { scene, scenes, nodes, meshes, materials, accessors, bufferViews, buffers, skins = [], animations = [] } =
+  const { scene, scenes, nodes, meshes, materials, accessors, bufferViews, buffers, skins = [], animations = [], images, textures } =
     JSON.parse(bytes.toString('utf8', 20, end))
   const fail = reason => { throw new Error(`${file}: ${reason}`) }
+  if (images?.length || textures?.length) fail('texture data must stay in the shared atlas')
   const bin = bytes.subarray(end + 8)
   if (buffers.length !== 1 || buffers[0].uri || !Number.isSafeInteger(buffers[0].byteLength) ||
       buffers[0].byteLength > bin.length ||
@@ -48,7 +72,7 @@ function checkModel(name) {
   // accessor's own offsets and stride, checking ranges before every read.
   const unsigned = [5121, 5123, 5125], floats = [5126]
   const widths = { 5121: 1, 5123: 2, 5125: 4, 5126: 4 }
-  const dimensions = { SCALAR: 1, VEC3: 3, VEC4: 4, MAT4: 16 }
+  const dimensions = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4, MAT4: 16 }
   const natural = x => Number.isSafeInteger(x) && x >= 0
   function block({ bufferView, byteOffset = 0 }, rows, columns, type, packed = false) {
     const view = bufferViews[bufferView]
@@ -105,6 +129,53 @@ function checkModel(name) {
   }
   roots.forEach(visit)
   if (seen.size !== nodes.length || (name === 'expansion' && roots.length !== 18)) throw new Error(`${file}: invalid scene graph`)
+  const byName = new Map(nodes.map(n => [n.name, n]))
+  function child(parent, childName) {
+    const node = byName.get(childName)
+    if (!node || !byName.get(parent)?.children?.some(i => nodes[i] === node)) fail(`missing ${parent}/${childName}`)
+    return node
+  }
+  if (name === 'landmarks') {
+    for (const key of ['TimberPierModule', 'CaveArch', 'CliffLookout', 'KaresansuiGarden', 'StoneLantern', 'Jizo'])
+      if (!roots.some(i => nodes[i].name === key)) fail('missing root ' + key)
+    child('Belfry', 'GreatBell')
+    child('Torii', 'Cypress')
+    child('EdoChime', 'Tanzaku')
+  }
+  if (name === 'flora' && (roots.length !== 15 || !roots.some(i => nodes[i].name === 'MeadowGrass' &&
+      nodes[i].mesh !== undefined && !nodes[i].children?.length))) fail('missing single-mesh meadow')
+  if (name === 'neighbors') child('XiaolangHead', 'SummerHat')
+  const residents = name === 'neighbors' ? ['Songbo', 'Xiaolang', 'Chashen', 'Ache', 'Momo', 'Yun', 'Liyin']
+    : name === 'expansion' ? ['Goro', 'Kuri', 'Mame', 'Gen', 'Saru', 'Nami', 'Kuro', 'Hana'] : []
+  if (residents.length) {
+    const expected = name === 'neighbors' ? residents : [...residents, 'FoxMask', 'PinwheelPin',
+      'MapleFuroshiki', 'StarChimeCharm', 'CloudButterfly', 'HermitCrab', 'SeaFireflyCluster',
+      'DriftBottle', 'CampfirePot', 'RegattaBuoy']
+    if (roots.map(i => nodes[i].name).join() !== expected.join()) fail('resident kit roots changed')
+    // Freeze all original pivots, joint names and parenting as well as the
+    // detachable hat. Geometry and material accessors remain free to change.
+    const graph = name === 'neighbors' ? 'fb49c3bcc1d738b365195f1cd016e0362098fe2701314149c71b9d72fdaae4ad'
+      : '299ffe7cd1bcc93d230f9f9a85557d191e2d678e7bafe07aaccf216f80dc8b81'
+    if (createHash('sha256').update(JSON.stringify(nodes)).digest('hex') !== graph)
+      fail('resident graph changed')
+    console.log(`  ${residents.length} resident rigs, node graph and pivots unchanged`)
+  }
+  for (const id of residents) for (const part of ['Body', 'Head', 'ArmL', 'ArmR']) {
+    const n = child(part.startsWith('Arm') ? id + 'Body' : id, id + part)
+    if (!n.children?.some(i => nodes[i].mesh !== undefined)) fail(`empty joint ${n.name}`)
+  }
+  if (name === 'hefeng') {
+    child('Hefeng', 'Hat')
+    if (skins.length !== 1 || skins[0].joints.length !== 46 || bytes.length > 1_200_000) fail('invalid courier')
+    // Frozen from the original Blender 4.5.9 export, including TRS, hierarchy,
+    // the seven mesh nodes and the exact little-endian inverse bind data.
+    const digest = b => createHash('sha256').update(b).digest('hex')
+    const bind = read(skins[0].inverseBindMatrices, 'MAT4', floats, 46)
+    if (digest(bytes.toString('utf8', 20, end).match(/"nodes":(\[\{.*?\}\]),"materials"/)?.[1] ?? '') !== '01a023bab318039a95e9665d73b1cff997dede882bb47d84008004dec9e7df7d' ||
+        digest(Buffer.from(Float32Array.from(bind).buffer)) !== 'eb9cbf03c270f924ccc88b18d02316363e63e8621a55c6a6a385238eff4ff735' ||
+        skins[0].joints.join() !== '45,27,20,9,0,1,2,3,4,5,6,7,8,14,13,12,11,10,19,18,17,16,15,22,21,23,24,25,26,31,30,29,28,32,36,35,34,33,37,44,43,42,41,40,39,38')
+      fail('courier bind pose changed')
+  }
   for (const { joints, inverseBindMatrices, skeleton } of skins) {
     if (!joints.length || new Set(joints).size !== joints.length || joints.some(id => !seen.has(id)) ||
         (skeleton !== undefined && !seen.has(skeleton))) fail('invalid joint palette')
@@ -130,6 +201,7 @@ function checkModel(name) {
     }
   }
   let batches = 0, glass = 0, triangles = 0, morphs = 0
+  const fittings = new Map()
   const targetCounts = new Map()
   for (const node of nodes) {
     if (node.mesh === undefined) continue
@@ -143,11 +215,12 @@ function checkModel(name) {
     if (mesh.extras?.targetNames && mesh.extras.targetNames.length !== n) fail(`invalid target names on ${node.name}`)
     for (const { attributes, material, indices, mode = 4, targets = [] } of mesh.primitives) {
       if (mode !== 4 || !materials[material]) fail(`invalid primitive on ${node.name}`)
-      const count = read(attributes.POSITION, 'VEC3', floats).length / 3
+      const positions = read(attributes.POSITION, 'VEC3', floats)
+      const count = positions.length / 3
       read(attributes.NORMAL, 'VEC3', floats, count)
       const color = accessors[attributes.COLOR_0]
       if (!['VEC3', 'VEC4'].includes(color?.type)) fail(`missing vertex colors on ${node.name}`)
-      read(attributes.COLOR_0, color.type, [5121, 5123, 5126], count, color.componentType !== 5126)
+      const rgba = read(attributes.COLOR_0, color.type, [5121, 5123, 5126], count, color.componentType !== 5126)
       checkSkin(node, attributes, count)
       if (targets.length !== n) fail(`inconsistent morph count on ${node.name}`)
       for (const target of targets) {
@@ -158,11 +231,85 @@ function checkModel(name) {
       }
       const index = read(indices, 'SCALAR', unsigned)
       if (index.length % 3 || index.some(i => i >= count)) fail(`invalid triangles on ${node.name}`)
+      if (residents.length && /^(AcheBody|AcheArmR|XiaolangHead|SummerHat|MomoArmR|YunHead|Liyin(Body|Arm[LR])|Nami(Head|Body|Arm[LR]))_Pigment$/.test(node.name)) {
+        const part = node.name.split('_')[0]
+        // Ear/hat and hairpin comparisons are head-local. All other parts
+        // are compared in body space, including Nami's whiskers and cape.
+        const origin = ['XiaolangHead', 'YunHead'].includes(part) ? [0,0,0] : byName.get(part).translation ?? [0,0,0]
+        fittings.set(part, { positions, index, origin })
+      }
+      const uv = read(attributes.TEXCOORD_0, 'VEC2', floats, count)
+      if (node.name === 'WeepingSakura') {
+        let pink = 0
+        for (let i=0; i<count; i++) {
+          const study = Math.floor(uv[2*i]/32)
+          if (study === 4) continue // cherry bark
+          if (study !== 3) fail('unexpected sakura petal study')
+          const j = i*dimensions[color.type]
+          if (rgba[j] < .48 || rgba[j] < rgba[j+1]*1.08 || rgba[j] < rgba[j+2])
+            fail('cool or grey pigment in sakura petal shadows')
+          pink++
+        }
+        if (!pink) fail('missing sakura petals')
+        console.log(`  WeepingSakura: ${pink} warm blossom vertices`)
+      }
+      for (let i = 0; i < uv.length; i += 2) {
+        const u = uv[i], v = uv[i+1]
+        if (u < 2 || u > 254 || u % 32 < 2 || u % 32 > 30 || v < 2 || v > 30) fail('UV out of bounds on ' + node.name)
+      }
+      for (let i = 0; i < index.length; i += 3) {
+        const tile = Math.floor(uv[2*index[i]]/32)
+        if (tile !== Math.floor(uv[2*index[i+1]]/32) || tile !== Math.floor(uv[2*index[i+2]]/32))
+          fail('triangle crosses atlas tiles on ' + node.name)
+      }
+      if (node.name === 'MeadowGrass' && (mesh.primitives.length !== 1 || index.length < 270 || index.length > 450))
+        fail('meadow geometry budget')
+      const bounds = {
+        TimberPierModule_Pigment: [-2, -3.2, -2, 2, 0, 2],
+        CliffLookout_Pigment: [-4.5, -3.8, -2.5, 4.5, null, 2.5],
+        KaresansuiGarden_Pigment: [-5.8, -.18, -4.8, 5.8, null, 4.8],
+        CaveArch_Pigment: [null, -1.2, null, null, null, null],
+        MeadowGrass: [null, -.09, null, null, .54, null],
+      }[node.name]
+      if (bounds) {
+        const min = [Infinity, Infinity, Infinity], max = min.map(x => -x)
+        let clear = Infinity, deck = -Infinity, peaks = -Infinity
+        for (let i = 0; i < positions.length; i += 3) {
+          const x = positions[i], y = positions[i+1], z = positions[i+2]
+          for (let j = 0; j < 3; j++) {
+            min[j] = Math.min(min[j], positions[i+j])
+            max[j] = Math.max(max[j], positions[i+j])
+          }
+          if (Math.abs(x) < .1) clear = Math.min(clear, y)
+          if (Math.abs(x) < 4.1 && Math.abs(z) < 2.1) deck = Math.max(deck, y)
+          if (Math.floor(uv[i/3*2]/32) === 3) peaks = Math.max(peaks, y)
+        }
+        const actual = [...min, ...max]
+        if (bounds.some((v, i) => v !== null && Math.abs(actual[i] - v) > .001))
+          fail(`${node.name} bounds ${actual.join(', ')}`)
+        if (node.name === 'CaveArch_Pigment' && (Math.abs(max[0]-min[0]-7.6) > .3 || Math.abs(clear-4.5) > .1))
+          fail(`cave opening or span: ${clear}, ${max[0]-min[0]}`)
+        if (node.name === 'CliffLookout_Pigment' && Math.abs(deck) > .001) fail('lookout deck height')
+        if (node.name === 'KaresansuiGarden_Pigment' && Math.abs(peaks-.08) > .001) fail('sand ridge height')
+        console.log(`  ${node.name}: ${index.length/3} triangles, bounds ${actual.map(v => v.toFixed(3)).join(' ')}`)
+      }
+      const mat = materials[material]
+      if (mat.alphaMode === 'BLEND') {
+        const alpha = mat.pbrMetallicRoughness?.baseColorFactor?.[3]
+        if (!glassNodes.delete(node.name) || !Number.isFinite(alpha) ||
+            Math.abs(alpha - (node.name === 'SeaGlass_Glass' ? .55 : .38)) > 1e-6) fail('unexpected glass ' + node.name)
+      }
+      if (glowNodes.has(node.name)) {
+        if (!mat.emissiveFactor || glowNodes.get(node.name).some((v, i) => Math.abs(v - mat.emissiveFactor[i]) > 1e-6))
+          fail('changed emission on ' + node.name)
+        glowNodes.delete(node.name)
+      }
       triangles += index.length / 3
       if (materials[material].alphaMode === 'BLEND') glass++
       batches++
     }
   }
+  if (residents.length) checkFittings(name, fittings)
   for (const clip of animations) {
     const tracks = new Set()
     for (const { sampler, target } of clip.channels) {
@@ -201,6 +348,7 @@ if (import.meta.main) {
   // Keep --check usable on machines without Blender. A complete, validated
   // rebuild produces the baseline for the next committed set of assets.
   const manifest = resolve(cwd, 'scripts/models.sha256.json')
+  prepareAtlas(args.length !== 0)
   const hashes = args.length ? JSON.parse(readFileSync(manifest, 'utf8')) : {}
   const files = modelBuilds.flatMap(job => job.files)
   if (new Set(files).size !== files.length) throw new Error('Duplicate model output')
@@ -214,6 +362,11 @@ if (import.meta.main) {
       hashes[name] = hash
     }
   }
-  if (!args.length) writeFileSync(manifest, JSON.stringify(hashes, null, 2) + '\n')
+  if (glassNodes.size || glowNodes.size) throw new Error('Missing glass or luminous meshes')
+  if (!args.length) {
+    const tmp = resolve(staging, 'models.sha256.json')
+    writeFileSync(tmp, JSON.stringify(hashes, null, 2) + '\n')
+    renameSync(tmp, manifest)
+  }
   console.log(`Verified ${files.length} GLB files and SHA-256 digests.`)
 }

@@ -1,7 +1,7 @@
-import type { Activity, Expedition, Neighbor } from './expedition'
+import type { Activity, Expedition, Neighbor, TalkableResident } from './expedition'
 import { islandPrintCount } from './anglingAndGyotaku'
 
-export const neighborsBook: Record<Neighbor, { role: string; note: string; pitch: number }> = {
+export const neighborsBook: Record<TalkableResident, { role: string; note: string; pitch: number }> = {
   松伯: { role: '青瓦邮便舍的老局长', note: '邮戳上只有日期，没有时辰。松伯说，绕远一点也没关系。', pitch: 262 },
   小浪: { role: '夏滨球场的小队长', note: '他在沙地上画了条歪歪的边线，好把我的脚印也圈进去。', pitch: 494 },
   波波: { role: '东岸渔舍的老渔夫', note: '水獭爷爷的胡须一抖一抖，和浮漂一个节拍。', pitch: 294 },
@@ -10,18 +10,59 @@ export const neighborsBook: Record<Neighbor, { role: string; note: string; pitch
   墨墨: { role: '见晴台的小画师', note: '画里的海很大，画板却只往栏杆那边挪了一寸。', pitch: 330 },
   阿澈: { role: '竹溪水车坊的发明家', note: '六个竹圈，六种绳结。他说风也要认路。', pitch: 415 },
   璃音: { role: '岚岛的风铃匠', note: '她举起一枚蓝风铃，透过去，远处的船正好装在里面。', pitch: 554 },
+  花音: { role: '压花见习生', note: '夹子里有一枚很像翼膜的蒲公英。', pitch: 587 },
+  栗婶: { role: '茶坡的采茶人', note: '竹篓上搭着一片遮眉的茶叶。', pitch: 370 },
+  豆豆: { role: '雾林小小探险家', note: '笋尖比他的耳朵还高。', pitch: 659 },
+  黑太: { role: '橘帽登山客', note: '背包里叮当作响。', pitch: 392 },
+  猿吉: { role: '守着柚子桶的汤客', note: '头顶的毛巾纹丝不动。', pitch: 247 },
+  玄叔: { role: '岚山古祠守', note: '扫帚靠在桥栏边听风。', pitch: 220 },
+  五郎: { role: '白鸥灯台守', note: '三十年没看腻一片海。', pitch: 196 },
+  团子: { role: '秘湾营地的三花猫', note: '会数小鱼干。', pitch: 740 },
 }
 type Reply = 'show'
 export interface Choice { label: string; action: Reply | Activity }
-export interface Conversation { name: Neighbor; text: string; choices: Choice[] }
+export interface Conversation { name: TalkableResident; text: string; choices: Choice[] }
 
-export function talk(journey: Expedition, name: Neighbor, reply?: Reply): Conversation {
+export function talk(journey: Expedition, name: TalkableResident, reply?: Reply): Conversation {
   const hadFlute = journey.tools.reedFlute
   const first = journey.meet(name)
   const say = (text: string, ...choices: Choice[]) => ({ name, text, choices })
   const q = journey.quests
   const flute = hadFlute ? '' : '这支青芦苇笛送你。'
   switch (name) {
+    case '花音':
+      return say(first
+        ? '咦，刚从红旗那儿飘下来的是你呀。我连压花夹都摊开了，还以为是好大一朵蒲公英。对了，北面海崖底下有个海蚀洞，顺着咖喱香就能找到秘湾。'
+        : '我在找一种闻起来像咖喱的花。走了半天，找到了锅。')
+    case '栗婶':
+      return say(first
+        ? '我歇一歇。篓里的新茶倒好，一步石阶也没爬，就抢先出了汗。你看旁边凸出来的石垣？抓着它往上爬，穿过茶垄就是茶屋。'
+        : '抄近道上去啦？要是看见茶婶，就说我也快到了。别说我还坐在这儿。')
+    case '豆豆':
+      return say(first
+        ? '嘘，听！咕嘟，咕嘟。原来底下那么大一条瀑布，全是从这口长苔藓的石洞里冒出来的！我抱着笋跑上来，它比我先看见。'
+        : '水过了水车，进锦鲤潭，再往西跳两下就到海里了。我数的。笋也数了。')
+    case '黑太':
+      if (journey.summitChimeHung) return say('听见了！恭喜登顶！我拿热可可跟你碰个杯吧。铛！……隔着罐头碰也挺响的。')
+      return say(first
+        ? '呼……睡垫带了，热可可带了三罐。开罐器嘛，在汐见港。背后那排岩台直通金色的木漏日，攒三四格风绒，分段爬比绕路快多啦。'
+        : '每层都站稳了喘口气，风绒就回来了。要是弄湿了，去杉树底下那片金光里晒晒。')
+    case '猿吉':
+      return say(first
+        ? '慢点儿，慢点儿。头上这条毛巾，从码头到这儿，一条蓝杠都没歪。上头露天汤的水，是拿竹笕从后山火山岩的苔缝里接来的。'
+        : '泡汤的柚子，一人一个。这个留给毛巾。它也走了一路。')
+    case '玄叔':
+      return say(first
+        ? '刚扫干净半边桥，一阵风又铺满了。算啦，留给客人踩着听响吧。过桥顺着那排红鸟居走，就能听见古祠的钟。'
+        : '沙沙，沙沙。你踩的是昨天的叶子。今天这批还没干透。')
+    case '五郎':
+      return say(first
+        ? '我守了三十年灯，白石大拱门底下的海流还是比我熟路。把船头对准两墩正中，顺着水过，别急着拐。天黑再去瞧瞧船尾。'
+        : '夜里那一道蓝光是海萤。你划一下桨，它们就替你的船点一盏小灯。')
+    case '团子':
+      return say(first
+        ? '喵？（三花猫嗅嗅你的邮包，把篝火旁的小碟子往你脚边推了推。碟底画着一条小鱼干。）'
+        : '喵、喵。（团子翻过碟子。背面画着两条。）')
     case '松伯': {
       if (journey.summitChimeHung) {
         if (!q.homecoming) { q.homecoming = true; journey.save() }

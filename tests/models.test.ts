@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import * as THREE from 'three'
 import { joint, libraries, model } from '../src/render/models'
+import { isTraveler } from '../src/game/expedition'
 import { islanders, residentModels, residentNames, residentSites } from '../src/entities/npcs'
 import { sugarGliderAvatar } from '../src/player/sugarGliderAvatar'
 import { PlayerPhysics } from '../src/player/playerPhysics'
@@ -159,11 +160,16 @@ describe('Blender GLB → 水粉着色器', () => {
     expect(new THREE.Box3().setFromObject(skiff).max.y).toBeGreaterThan(5)
   })
 
-  it('八位邻里独立身体、头部、手臂。地标含清透玻璃、短册及活动钟', () => {
+  it('十五位邻里和旅人各有独立身体、头部、手臂。地标含清透玻璃、短册及活动钟', () => {
     const scene = new THREE.Scene()
+    expect(new Set(Object.values(residentModels)).size).toBe(16)
     for (const name of residentNames) {
-      const id = name === '波波' ? 'Nami' : residentModels[name]
-      const root = model(name === '波波' ? 'expansion' : 'neighbors', id, scene)
+      const id = residentModels[name]
+      if (name === '团子') {
+        expect(joint(model('wildlife', id), 'CatTail').parent?.name).toBe('CalicoCat')
+        continue
+      }
+      const root = model(isTraveler(name) || name === '波波' ? 'expansion' : 'neighbors', id, scene)
       for (const part of ['Head','Body','ArmL','ArmR']) expect(joint(root, id + part).children.length).toBeGreaterThan(0)
     }
     for (const name of ['Torii','EdoChime','StoneLantern','Jizo','Belfry']) model('landmarks', name, scene)
@@ -181,15 +187,15 @@ describe('Blender GLB → 水粉着色器', () => {
     })
   })
 
-  it('八位岛民共用注视与气泡，松伯靠近时转头呼吸，远离后隐藏', () => {
+  it('十六处注视与气泡，松伯转头呼吸，玄叔扫地，团子摆尾，远离后隐藏', () => {
     const bubbles: { textContent: string; hidden: boolean }[] = []
     vi.stubGlobal('document', { createElement: () => ({ style: {} }), getElementById: () => ({ append: (item: typeof bubbles[number]) => bubbles.push(item) }) })
     try {
       const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(52, 16 / 9, .1, 100)
       const update = islanders(scene), site = residentSites.松伯
-      expect(residentNames).toHaveLength(8)
-      expect(scene.children).toHaveLength(8)
-      expect(bubbles).toHaveLength(8)
+      expect(residentNames).toHaveLength(16)
+      expect(scene.children).toHaveLength(16)
+      expect(bubbles).toHaveLength(16)
       const player = new PlayerPhysics({ ...site, x: site.x + 2 })
       camera.position.set(site.x, site.y + 2, site.z + 6)
       camera.lookAt(site.x, site.y + 1, site.z)
@@ -203,6 +209,26 @@ describe('Blender GLB → 水粉着色器', () => {
       update(player, 1, camera, residentSites.云婆婆, false)
       expect(bubble?.hidden).toBe(true)
       expect(joint(scene, 'Songbo').visible).toBe(false)
+      let time = 1
+      for (const name of residentNames) {
+        const p = residentSites[name]
+        Object.assign(player, p)
+        camera.position.set(p.x, p.y + 2, p.z + 6)
+        camera.lookAt(p.x, p.y + 1, p.z)
+        update(player, ++time, camera, p, false)
+        const root = joint(scene, residentModels[name])
+        expect(root.visible, name).toBe(true)
+        const foot = new THREE.Box3().setFromObject(root, true).min.y
+        expect(Math.abs(foot - p.y), name + ' 脚底偏移 ' + (foot - p.y)).toBeLessThan(.1)
+        expect(root.position).toMatchObject({ x: p.x, y: p.y, z: p.z })
+        expect(bubbles.find(item => item.textContent === name + '  ···')?.hidden, name).toBe(false)
+        if (name === '玄叔' || name === '团子') {
+          const rotation = joint(root, name === '玄叔' ? 'GenArmR' : 'CatTail').rotation
+          const initial = rotation.clone()
+          update(player, time + .38, camera, p, false)
+          expect(rotation.equals(initial)).toBe(false)
+        }
+      }
     } finally {
       vi.unstubAllGlobals()
     }

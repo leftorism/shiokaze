@@ -27,8 +27,13 @@
         <div><div class="meta"><span id="island"></span><span class="divider"></span><span id="height"></span></div><h1 id="area"></h1></div>
       </div>
       <p id="wish"></p>
-      <div id="meter" aria-label="风绒体力"></div>
+      <div id="meter" role="meter" aria-label="风绒体力" aria-valuemin="0" aria-valuemax="1" aria-valuenow="1">
+        <span class="meter-label">体力 <b>1 / 1</b></span>
+        <span class="plumes" aria-hidden="true"></span>
+        <span class="dew" hidden></span>
+      </div>
     </header>
+    <div id="staminaWheel" hidden aria-hidden="true"></div>
     <aside>
       <button id="journalButton">手账 <small>Tab</small></button>
       <div class="compass">

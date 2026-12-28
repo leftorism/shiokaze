@@ -9,6 +9,8 @@ from math import cos, sin, pi, tau, copysign
 from pathlib import Path
 
 import bmesh
+import os
+import runpy
 import bpy
 from mathutils import Euler, Vector
 
@@ -636,11 +638,16 @@ def export():
         obj = bpy.data.objects.new(node.name+'_Pigment',mesh)
         scene.collection.objects.link(obj)
         obj.parent = node
+    final_path = OUT
+    tmp_path = Path(__file__).resolve().parents[1] / '.blender-tmp' / 'v21_assets' / final_path.name
+    tmp_path.parent.mkdir(parents=True, exist_ok=True)
+    runpy.run_path(str(Path(__file__).with_name('gouache_atlas.py')))['bake_scene']('wildlife')
     result = bpy.ops.export_scene.gltf(
-        filepath=str(OUT), export_format='GLB', export_yup=True,
+        filepath=str(tmp_path), export_format='GLB', export_yup=True,
         export_animations=False, export_cameras=False, export_lights=False,
-        export_vertex_color='ACTIVE', export_texcoords=False, export_extras=False)
+        export_vertex_color='ACTIVE', export_texcoords=True, export_extras=False)
     assert result == {'FINISHED'}, result
+    os.replace(tmp_path, final_path)
     print('Wildlife:', OUT, OUT.stat().st_size, 'bytes')
 
 

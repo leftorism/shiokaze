@@ -8,6 +8,7 @@ import json
 import runpy
 import struct
 
+import os
 import bpy
 from mathutils import Vector, Quaternion
 import numpy as np
@@ -484,16 +485,17 @@ def build(output):
     reef_key()
     for key,(x,y,z) in PINS.items():
         bpy.data.objects[key].location=(x,-z,y)
+    runpy.run_path(str(Path(__file__).with_name('gouache_atlas.py')))['bake_scene']('post_skiff')
     status = bpy.ops.export_scene.gltf(filepath=str(output),export_format='GLB',export_yup=True,
              export_vertex_color='ACTIVE',export_normals=True,export_animations=False,
-             export_texcoords=False,export_extras=False,export_lights=False,export_cameras=False,
+             export_texcoords=True,export_extras=False,export_lights=False,export_cameras=False,
              export_morph=True,export_morph_normal=True)
     assert status=={'FINISHED'}
     add_clips(output)
 
 
 def verify(path):
-    stats,meshes,doc = KIT['read_model'](path,['PostSkiff'],1_900_000)
+    stats,meshes,doc = KIT['read_model'](path,['PostSkiff'],2_750_000)
     nodes = stats['roots']['PostSkiff']['nodes']
     assert set(nodes)=={'PostSkiff','PostSkiff_Pigment','SailMast_Pigment','DripL','DripR',*PINS}
     assert stats['draws']<12
@@ -603,4 +605,4 @@ if __name__=='__main__':
              proof('oarlock',(1.16,1.13,.25),(7,4,6),3.4,'Row',.56),
              proof('release',(2.58,.531,1.09),(3,2.6,9),2.94,'Row',1.23),
              proof('mail',(0,1.19,.98),(3,5,7),4.8,'Stow',1.03)]
-    KIT['publish'](OUT,OUT.parents[2]/'.blender-tmp'/'skiff',build,verify,views)
+    KIT['publish'](OUT,OUT.parents[2]/'.blender-tmp'/'v21_assets'/'skiff',build,verify,views)

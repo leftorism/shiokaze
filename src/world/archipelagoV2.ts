@@ -6,10 +6,10 @@ export const FOG_LINE = 112
 export const CLOUD_LINE = 148
 export const DECK = 1.32
 export const islands = {
-  main: { name: '汐风本岛', x: 0, z: -120, radius: 210, peak: 180 },
-  spring: { name: '樱见汤岛', x: -320, z: 185, radius: 96, peak: 68 },
-  autumn: { name: '红叶岚岛', x: 325, z: 200, radius: 100, peak: 80 },
-  reef: { name: '白鸥灯台岛', x: -15, z: 325, radius: 27, peak: 35 },
+  main: { name: '汐风本岛', x: 0, z: -120, radius: 182, peak: 180 },
+  spring: { name: '樱见汤岛', x: -268, z: 158, radius: 82, peak: 68 },
+  autumn: { name: '红叶岚岛', x: 272, z: 170, radius: 85, peak: 80 },
+  reef: { name: '白鸥灯台岛', x: -14, z: 276, radius: 27, peak: 35 },
 } as const
 export type Island = keyof typeof islands
 export const islandIds = Object.keys(islands) as Island[]
@@ -31,9 +31,15 @@ export function shore(id: Island, x: number, z: number) {
   const folds = .034 * Math.sin(5 * a) + .023 * Math.sin(9 * a) + .012 * Math.sin(16 * a)
   let offset: number
   if (id === 'main') {
-    const bay = c > 0 ? 30 * (1 - smooth(.025, .39, s)) : 44 * (1 - smooth(.03, .29, s))
+    // Keep the sheltered harbour and the northern sea cave at their old latitudes.
+    const bay = c > 0 ? 2 * (1 - smooth(.025, .39, s)) : 16 * (1 - smooth(.03, .29, s))
     const capes = 10 * smooth(.79, .99, s) + 6 * smooth(.25, .5, s) * smooth(.8, .5, s)
-    offset = capes - bay + site.radius * folds * smooth(.03, .25, s)
+    const beach = c > 0 && dx < 0 ? 9 * smooth(.06, .18, s) * (1 - smooth(.36, .55, s)) : 0
+    // Cut coves into the empty flanks below the cedar passes and the
+    // southern shoulder of the estuary. Retain the headlands at the mouth.
+    const coves = 31 * smooth(.33, 0, Math.abs(a + 2.34)) + 21 * smooth(.38, 0, Math.abs(a - 2.24)) +
+      24 * smooth(.37, 0, Math.abs(a + 1.04))
+    offset = beach + capes - bay - coves + site.radius * folds * smooth(.03, .25, s)
   } else if (id === 'reef') {
     offset = site.radius * folds
   } else {
@@ -85,34 +91,66 @@ const flagZ = 44 - Math.sqrt(38 ** 2 - 30 ** 2)
 const approach = path([[0, 56, DECK], [2, 51, DECK], [13, 50, DECK], [20, 39, 2.6],
   [23, 30, 4.8], [30, flagZ, 7.5], [35, flagZ, 7.5], [35, 16, 7.5]])
 export const steps = path([[35, 16, 7.5], [35, 10, 10.1]], .4)
-const teaRoad = path([[35, 10, 10.1], [43, 2, 12], [69, 0, 15], [97, -9, 18], [127, -1, 21],
-  [149, -22, 25], [151, -52, 29], [139, -68, 32], [116, -62, 34], [105, -42, 36],
-  [89, -42, 36], [74, -49, 38], [64, -69, 41], [78, -88, 44], [113, -96, 46],
-  [144, -111, 49], [165, -141, 53], [158, -157, 55]])
-const bambooRoad = path([[158, -157, 55], [128, -168, 57], [101, -155, 59], [83, -125, 61],
-  [57, -113, 63], [28, -91, 65], [33, -66, 67], [9, -47, 68], [-29, -39, 66],
-  [-54, -55, 63], [-83, -42, 60], [-113, -48, 61], [-135, -72, 64], [-132, -98, 67],
-  [-122, -105, 68], [-98, -105, 68], [-82, -106, 68], [-66, -96, 70], [-48, -112, 75],
-  [-37, -138, 81], [-34, -163, 88], [-45, -186, 92], [-71, -182, 96], [-95, -154, 100],
-  [-130, -145, 103], [-155, -165, 107], [-158, -200, 110], [-143, -226, 114], [-113, -238, 118]])
-const cedarRoad = path([[-113, -238, 118], [-86, -219, 121], [-54, -215, 125], [-27, -236, 129],
-  [2, -246, 132], [36, -239, 135], [61, -259, 138], [94, -251, 140], [109, -227, 143],
-  [103, -203, 145], [79, -190, 148], [61, -163, 151], [51, -143, 154], [27, -135, 157],
-  [11, -119, 159], [-8, -125, 161], [-14, -153, 163], [-3, -187, 166], [17, -210, 169],
-  [40, -209, 172], [48, -190, 174], [35, -171, 176], [20, -177, 178], [17.75, -171, 180], [14, -161, 180]])
+const teaRoad = path([[35, 10, 10.1], [43, 2, 12], [68, 0, 15], [93, -9, 20], [107, -9, 21],
+  [128, -26, 26], [128, -48, 31], [110, -42, 36], [89, -42, 36], [68, -54, 39],
+  [66, -77, 42], [85, -87, 44], [113, -91, 46], [136, -110, 49], [155, -137, 53],
+  [158, -157, 55]])
+// Cross the mill bridge east to west, then climb the dry side of the gorge.
+// This leaves the whole western outflow downhill of the approach.
+const bambooRoad = path([[158, -157, 55], [129, -152, 57], [100, -115, 60], [85, -104, 61], [52, -99, 62],
+  [19, -83, 63], [-15, -72, 64], [-46, -80, 66], [-78, -101, 68], [-89, -105, 68],
+  [-123, -105, 68], [-139, -123, 74], [-129, -149, 80], [-102, -153, 85], [-92, -136, 88],
+  [-82, -147, 92], [-91, -170, 98], [-108, -183, 104], [-99, -199, 108], [-80, -193, 110],
+  [-69, -166, 112.5], [-64, -164, 112.5]])
+const cedarRoad = path([[-64, -164, 112.5], [-64, -167, 113.3], [-64, -177, 117.6], [-64, -181, 118],
+  [-60, -185, 118.6], [-54, -192, 122.7], [-54, -205, 125], [-26, -216, 129],
+  [2, -226, 132], [40, -235, 136], [76, -226, 140], [89, -205, 144], [83, -196, 147.7], [79, -190, 148],
+  [51, -149, 154], [27, -135, 157], [-4, -131, 161], [-14, -153, 163], [-3, -187, 166],
+  [17, -210, 169], [40, -209, 172], [48, -190, 174], [35, -171, 176], [20, -177, 178],
+  [17.75, -171, 180], [14, -161, 180]])
 export const trail = [approach, steps, teaRoad, bambooRoad, cedarRoad].flatMap((part, i) => i ? part.slice(1) : part)
 export const islandPaths = [
-  path([[-320, 105, DECK], [-320, 116, 4], [-305, 128, 8], [-288, 140, 12], [-281, 153, 12],
-    [-266, 171, 16], [-260, 194, 20], [-276, 207, 24], [-302, 197, 28], [-311, 172, 32],
-    [-338, 154, 35], [-361, 162, 38], [-367, 183, 40], [-351, 192, 40], [-332, 200, 43],
-    [-343, 220, 48], [-360, 225, 52], [-353, 241, 57], [-326, 247, 62], [-320, 225, 65], [-304, 229, 68], [-304, 243, 68]]),
-  path([[325, 117, DECK], [325, 127, 2.5], [347, 137, 4], [370, 148, 5], [391, 174, 5],
-    [399, 198, 5], [391, 223, 10], [363, 240, 15], [345, 224, 20], [365, 207, 24],
-    [359, 184, 28], [339, 177, 32], [330, 190, 34], [303, 190, 34], [284, 177, 40],
-    [276, 154, 46], [254, 175, 51], [256, 199, 56], [276, 223, 61], [290, 246, 66],
-    [313, 256, 72], [326, 235, 76], [319, 228, 80], [310, 218, 80]]),
+  path([[-268, 92, DECK], [-268, 100, 3], [-254, 110, 7], [-239, 119, 12], [-235, 134, 12],
+    [-219, 150, 16], [-218, 167, 20], [-235, 178, 24], [-254, 168, 28], [-262, 145, 32],
+    [-282, 133, 35], [-303, 141, 38], [-307, 156, 40], [-294, 165, 40], [-278, 174, 43],
+    [-289, 191, 48], [-300, 196, 52], [-295, 206, 57], [-272, 211, 62], [-266, 192, 65],
+    [-254, 196, 68], [-254, 207, 68]]),
+  path([[272, 102, DECK], [272, 110, 5], [294, 110, 5], [315, 132, 5], [327, 156, 9],
+    [324, 178, 13], [306, 191, 16], [293, 182, 20], [306, 163, 25], [290, 149, 30],
+    [277, 162, 34], [253, 162, 34], [234, 148, 41], [230, 131, 46], [212, 151, 52],
+    [219, 176, 58], [240, 201, 64], [260, 215, 70], [277, 202, 76], [269, 191, 80],
+    [259, 186, 80]]),
 ]
 export const roads = { main: trail, spring: islandPaths[0], autumn: islandPaths[1] }
+// Mark the same road vertices used to place the stone treads. Keep both
+// end joints inside a stair run even where two segments are equally close.
+const stairJoints = new Set<Position>()
+function stairRun(route: Position[], bottom: number, top: number) {
+  const run = route.filter(p => p.y >= bottom && p.y <= top)
+  const treads = [run[0]]
+  for (const [i, p] of run.entries()) {
+    stairJoints.add(p)
+    if (!i) continue
+    const a = run[i - 1], count = Math.ceil(distance(a, p) / .42)
+    for (let j = 1; j <= count; j++) treads.push(interpolate(a, p, j / count))
+  }
+  return treads
+}
+export const stairsSegments: Position[][] = [
+  steps, stairRun(teaRoad, 25, 30), stairRun(bambooRoad, 74, 80),
+  stairRun(cedarRoad, 119, 123), stairRun(roads.spring, 25, 30),
+  stairRun(roads.spring, 48, 53), stairRun(roads.autumn, 42, 48),
+  stairRun(roads.autumn, 71, 76),
+]
+for (const p of trail) if (p.x === 35 && p.z <= 16 && p.z >= 10) stairJoints.add(p)
+
+export const toriiAvenue = Array.from({ length: 6 }, (_, i) => {
+  const route = roads.autumn
+  const k = route.findIndex(p => p.y >= 59 + 2 * i)
+  const a = route[k - 1], b = route[k + 1]
+  return { ...route[k], yaw: Math.atan2(b.x - a.x, b.z - a.z), scale: .68 + .025 * i }
+})
+
 const mileage = [0]
 for (let i = 1; i < trail.length; i++) mileage.push(mileage[i - 1] + distance(trail[i - 1], trail[i]))
 export function trailPoint(fraction: number) {
@@ -140,8 +178,7 @@ const shoulder = 8
 for (const route of Object.values(roads)) {
   for (let i = 1; i < route.length; i++) {
     const a = route[i - 1], b = route[i], dx = b.x - a.x, dz = b.z - a.z
-    const stairs = (route === trail && ((a.x === 35 && a.z <= 16 && a.z > 10) || (a.y >= 81 && a.y < 92))) ||
-      (route === islandPaths[0] && a.y >= 24 && a.y < 38)
+    const stairs = stairJoints.has(a) || stairJoints.has(b)
     const segment = { ...a, dx, dz, dy: b.y - a.y, lengthSq: dx * dx + dz * dz, stairs }
     for (let east = cell(Math.min(a.x, b.x) - shoulder); east <= cell(Math.max(a.x, b.x) + shoulder); east++) {
       for (let south = cell(Math.min(a.z, b.z) - shoulder); south <= cell(Math.max(a.z, b.z) + shoulder); south++) {
@@ -174,19 +211,54 @@ export function road(x: number, z: number) {
 export const terraces = {
   post: [5, 44, DECK, 6, 4], inn: [-15, 44, DECK, 5, 4], fishery: [24, 52, DECK, 5, 4],
   court: [-47, 42, 2, 10, 7], tea: [98, -50, 36, 7, 5], lookout: [157, -157, 55, 6, 4],
-  mill: [-103, -119.3, 68, 4.5, 2.3], pool: [-110, -97, 67.1, 6, 5],
+  mill: [-103, -119.3, 68, 6.25, 2.3], pool: [-110, -97, 67.1, 6, 5],
   cave: [0, -277, 5, 6, 4], summit: [14, -161, 180, 11, 9],
-  bath: [-350, 184, 40, 6, 5], ryokan: [-295, 151, 12, 6, 5], sakura: [-304, 243, 68, 8, 7],
-  shrine: [310, 218, 80, 9, 7], glass: [390, 194, 5, 6, 5],
-  bambooBridge: [-110, -105, 68, 8, 3], mapleBridge: [317, 190, 34, 9, 4],
-  westPass: [-113, -238, 118, 5, 4], cedar: [-54, -215, 125, 5, 4],
-  fogPass: [2, -246, 132, 5, 4], northPass: [94, -251, 140, 5, 4],
+  bath: [-293, 158, 40, 6, 5], ryokan: [-245, 130, 12, 6, 5], sakura: [-254, 207, 68, 8, 7],
+  shrine: [259, 186, 80, 9, 7], glass: [283, 117, 5, 6, 5],
+  bambooBridge: [-110, -105, 68, 8, 3], mapleBridge: [265, 162, 34, 9, 4],
+  westPass: [-64, -181, 118, 4, 3], cedar: [-54, -205, 125, 5, 4],
+  fogPass: [2, -226, 132, 5, 4], northPass: [76, -226, 140, 5, 4],
   eastPass: [79, -190, 148, 5, 4], clouds: [27, -135, 157, 5, 4],
   saddle: [-14, -153, 163, 5, 4], ridge: [40, -209, 172, 5, 4],
+  teaBend: [99, -9, 20.5, 4, 3], sourceBank: [-62, -164, 112.5, 3, 1.25],
+  monkeyRest: [-214, 166, 20, 2, 2], shrineKeeper: [254, 165, 34, 2, 2],
 } as const
-const pads = Object.values(terraces)
+
+export interface CliffLedge extends Position { yaw: number; climbHeight: number; label: string }
+// Yaw points uphill in the player's frame. Break the longest faces with
+// another resting shelf so even the damp upper climbs fit a few charges.
+export const cliffLedges: CliffLedge[] = [
+  { label: '茶坡石垣捷径台', x: 98, z: -16, y: 23, yaw: 0, climbHeight: 13 },
+  { label: '紫阳花云梯岩架', x: 84, z: -91, y: 45, yaw: 0, climbHeight: 16 },
+  { label: '飞瀑观澜岩台', x: -85, z: -136, y: 88, yaw: Math.PI / 4, climbHeight: 8 },
+  { label: '雾林黑太攀岩台', x: -73, z: -199, y: 109, yaw: Math.atan2(13, 2), climbHeight: 17 },
+  { label: '天风鹰嘴崖', x: 32, z: -145, y: 158, yaw: 0, climbHeight: 16 },
+]
+export const waysideSpouts = [
+  { x: 86, z: -46, y: 36.5, yaw: .7 }, { x: -100, z: -102, y: 68, yaw: Math.PI },
+  { x: -266, z: 148, y: 32, yaw: 2.1 }, { x: 278, z: 165, y: 34, yaw: -2.6 },
+]
+export const hikerCamps = [
+  { x: 72.6, z: -48, y: 38, yaw: -1 }, { x: -68, z: -161, y: 112.5, yaw: 2.5 },
+  { x: -59, z: -195, y: 123, yaw: 1.3 }, { x: 22, z: -139, y: 158, yaw: .42 },
+]
+// Leave room for the western footbath bench and its level apron.
+export const onsenSource = { x: terraces.bath[0] - 3.3, z: terraces.bath[1] - 5.3, y: 41.8, yaw: .6 }
+type Pad = readonly [x: number, z: number, height: number, halfX: number, halfZ: number]
+const flatPad = (p: Position, r: number): Pad => [p.x, p.z, p.y, r, r]
+const rockShelves: Pad[] = [
+  [84, -97, 53, 2.5, 1.8], [-82, -139, 96, 1.6, 1.6],
+  [-66, -199, 118, 2, 2], [-60, -201, 126, 2, 1.6],
+  [32, -152, 166, 3, 3], [32, -162, 174, 3, 4],
+  ...cliffLedges.map(p => flatPad(p, 2)),
+]
+const pads: Pad[] = [
+  ...Object.values(terraces),
+  ...waysideSpouts.map(p => flatPad(p, 1.6)), ...hikerCamps.map(p => flatPad(p, 2.2)),
+  ...toriiAvenue.map(p => flatPad(p, 1.1)), ...rockShelves,
+]
 export const teaField = { center: 97, north: -33, rows: 6, spacing: 2.25, drop: .75, halfWidth: 11 }
-export const bridges = [{ x: -110, z: -105, span: 10, y: 68 }, { x: 317, z: 190, span: 12, y: 34 }]
+export const bridges = [{ x: -110, z: -105, span: 10, y: 68 }, { x: 265, z: 162, span: 12, y: 34 }]
 export const bridgeRise = (offset: number, span: number) => .95 * (1 - (offset * 2 / span) ** 2)
 export const lookout = { x: 157, z: -157, y: 55, width: 9, depth: 5 }
 
@@ -209,9 +281,36 @@ export const aqueductPath = [
   ...path([[-95, waterwheel.z, 67.78], wheelWater], .8),
   ...path([wheelWater, [-108, waterwheel.z, 67.65], [-110, -113, 67.6], [-110, -105, 67.4], [-110, -97, 67.1]], .8).slice(1),
 ]
-export const mapleCreek = path([[314, 205, 42], [317, 197, 34], [317, 190, 32.9],
-  [317, 183, 32.6], [323, 168, 23], [338, 153, 12]], 1.4)
-export const bambooCreek = [position([-53, -165, 111.5]), ...waterfallTiers.flatMap(tier => [tier.lip, tier.foot, tier.pool]), ...aqueductPath.slice(1)]
+// Grotto mouths face local +Z. Their backs rise into the rock, opposite the outlet.
+export const springSource = { x: -53, z: -165, y: 112.5, grottoYaw: Math.atan2(-7, 11), radius: 4.2 }
+export const mapleSpring = { x: 265, z: 175, y: 44, grottoYaw: Math.PI, radius: 3.6 }
+export const mapleCreek: Position[] = [mapleSpring, ...path([[265, 175, 44], [265, 171.3, 43.95], [265, 166, 34],
+  [265, 162, 32.9], [265, 156, 32.6], [259, 143, 24], [261, 127, 15], [255, 114, 8],
+  [259, 104, 2.4], [261, 99, .44], [262, 94, .02]], 1.2).slice(1)]
+export const bambooCreek: Position[] = [springSource,
+  ...waterfallTiers.flatMap(tier => [tier.lip, tier.foot, tier.pool]), ...aqueductPath.slice(1)]
+
+export const estuaryTiers = [
+  { lip: position([-144, -94, 52]), foot: position([-148, -94, 34]), pool: position([-153, -94, 34]) },
+  { lip: position([-167, -99, 22]), foot: position([-171, -99, 5.5]), pool: position([-176, -99, 5.5]) },
+]
+const [upper, lower] = estuaryTiers
+export const westEstuary: Position[] = [
+  bambooCreek[bambooCreek.length - 1], position([-116, -97, 67.1]), position([-125, -91, 64]),
+  position([-136, -90, 58]), upper.lip, upper.foot, upper.pool, position([-161, -99, 29]),
+  lower.lip, lower.foot, lower.pool, position([-181, -99, 2]), position([-184, -99, .32]), position([-188, -99, .02]),
+]
+const westCreek = [...bambooCreek, ...westEstuary.slice(1)]
+const westPools = [...waterfallTiers, ...estuaryTiers]
+const millRunout = [waterfallTiers[2].foot, waterfallTiers[2].pool, aqueductPath[1]]
+const [koiX, koiZ, koiY, koiWidth, koiDepth] = terraces.pool
+// Match the radii of the eight horizontal water meshes, including their shallows.
+export const inlandPools = [
+  ...[springSource, mapleSpring].map(p => ({ ...p, rx: p.radius, rz: p.radius })),
+  { x: koiX, z: koiZ, y: koiY, rx: koiWidth, rz: koiDepth },
+  ...waterfallTiers.map(({ pool }) => ({ ...pool, rx: 4.12, rz: 4.03 })),
+  ...estuaryTiers.map(({ pool }) => ({ ...pool, rx: 4.16, rz: 3.91 })),
+]
 function channel(x: number, z: number, course: Position[]) {
   let nearest = Infinity, level = 0
   for (let i = 1; i < course.length; i++) {
@@ -222,26 +321,53 @@ function channel(x: number, z: number, course: Position[]) {
   }
   return { distance: Math.sqrt(nearest), level }
 }
+function springBowl(h: number, x: number, z: number, source: typeof springSource) {
+  const dx = x - source.x, dz = z - source.z, r = Math.hypot(dx, dz)
+  if (r > 13) return h
+  const back = -dx * Math.sin(source.grottoYaw) - dz * Math.cos(source.grottoYaw)
+  const wall = smooth(source.radius - .3, source.radius + 1.8, back) * (1 - smooth(8, 13, r))
+  const bank = mix(source.y + .46, h, smooth(source.radius, source.radius + 3, r))
+  const bowl = mix(source.y - 1.3, bank, smooth(source.radius * .69, source.radius + .24, r))
+  return Math.max(bowl, mix(bowl, source.y + 13, wall))
+}
 function cutStream(id: Island, x: number, z: number, h: number) {
-  const bamboo = id === 'main' && x >= -119 && x <= -45 && z >= -174 && z <= -88
-  if (!bamboo && !(id === 'autumn' && x > 305 && x < 346 && z > 145 && z < 213)) return h
-  const { distance: d, level } = channel(x, z, bamboo ? bambooCreek : mapleCreek)
-  const flume = bamboo && x < -94 && x > -109 && z < -111
-  // The mill's south wall sits on the z = -117 vertex row. Keep it dry
-  // while leaving clearance over the full 1.18 m paddle width.
+  const bamboo = id === 'main' && x >= -202 && x <= -40 && z >= -178 && z <= -78
+  if (!bamboo && !(id === 'autumn' && x >= 242 && x <= 278 && z >= 81 && z <= 188)) return h
+  const { distance: d, level } = channel(x, z, bamboo ? westCreek : mapleCreek)
+  // Open the downstream bank one grid cell before the flume bends south.
+  // The opposite bank still supports the mill's front corners.
+  const flume = bamboo && x < -94 && x > -109 && z < -111 && (x > -107 || z < waterwheel.z + .62)
+  // Ease the sides of the lower valleys into the stream instead of building
+  // a thin raised channel on a slope. Keep bridge approaches and the mill dry.
+  if (d < 11) {
+    const valley = level + .48 + .42 * Math.max(0, d - 3)
+    const open = bamboo ? smooth(-118, -126, x) : smooth(157, 151, z)
+    h = mix(h, valley, open * (1 - smooth(3, 11, d)))
+  }
   const bed = flume ? .62 : 1.9, edge = flume ? .9 : 4.4
   if (d < edge) {
     const bank = mix(level + .42, h, smooth(bed, edge, d))
     h = mix(level - (flume ? 1.55 : 1.05), bank, smooth(bed, flume ? edge : 3.15, d))
   }
   if (bamboo) {
-    for (const { pool } of waterfallTiers) {
+    // At the last bend a vertex on the low runout can be closer to the
+    // steep curtain above it. Cut the lower channel independently, leaving
+    // a grid cell beyond the ribbon for the interpolated bank triangles.
+    if (x > -99 && x < -85 && z > -122 && z < -112) {
+      const runoff = channel(x, z, millRunout)
+      h = mix(Math.min(h, runoff.level - 1.05), h, smooth(3.1, 3.55, runoff.distance))
+    }
+    for (const { pool } of westPools) {
       const r = Math.hypot(x - pool.x, z - pool.z)
-      h = mix(pool.y - 1.25, h, smooth(2.6, 5.2, r))
+      h = mix(Math.min(h, pool.y - 1.25), h, smooth(2.6, 5.2, r))
     }
     h = mix(65.8, h, smooth(.72, 1.12, Math.hypot((x + 110) / 6, (z + 97) / 5)))
+    h = mix(-.6, h, smooth(2.8, 5.6, Math.hypot(x + 186, z + 99)))
   }
-  return h
+  const source = bamboo ? springSource : mapleSpring
+  const bowl = springBowl(h, x, z, source)
+  // Keep the outlet open where the pool rim meets the first channel segment.
+  return mix(Math.min(h, bowl), bowl, smooth(1.9, 3, d))
 }
 
 // A sparse irregular elevation field guides the broad slopes well beyond the
@@ -251,11 +377,11 @@ function guides(route: Position[], extra: Knot[]) {
 }
 const controls = {
   main: guides(trail, [[-65, 12, 12], [-90, 0, 15], [-150, -36, 27], [120, 26, 6], [8, 7, 6],
-    [-178, -130, 61], [-146, -115, 78], [-110, -116, 68], [-81, -127, 79], [-66, -146, 96],
+    [-178, -130, 37], [-146, -115, 60], [-110, -116, 68], [-81, -127, 79], [-66, -146, 96],
     [-60, -163, 110], [-45, -203, 127], [5, -271, 13], [-118, -268, 78], [109, -266, 93],
     [147, -208, 75], [115, -131, 78], [53, -100, 52], [6, -157, 180], [14, -169, 180]]),
-  spring: guides(islandPaths[0], [[-294, 149, 12], [-353, 185, 40], [-318, 248, 65], [-390, 193, 31]]),
-  autumn: guides(islandPaths[1], [[390, 194, 5], [301, 214, 79], [320, 190, 34], [313, 166, 20], [261, 221, 58]]),
+  spring: guides(islandPaths[0], [[-245, 130, 12], [-293, 158, 40], [-262, 211, 65], [-328, 164, 31]]),
+  autumn: guides(islandPaths[1], [[283, 117, 5], [250, 185, 79], [265, 162, 34], [259, 140, 20], [219, 181, 58]]),
 }
 function relief(id: keyof typeof controls, x: number, z: number, depth: number) {
   let weighted = 0, total = 0
@@ -276,12 +402,12 @@ function relief(id: keyof typeof controls, x: number, z: number, depth: number) 
     h -= 16 * smooth(6, 1, Math.abs(z + 67 + .24 * x + folds)) * smooth(61, 12, Math.abs(x - 110))
     h += 10 * smooth(25, 3, Math.abs(x - 72 + .23 * (z + 152) + folds)) * smooth(90, 20, Math.abs(z + 150))
   } else if (id === 'spring') {
-    h += 9 * smooth(6, 0, Math.abs(x + 335 + .53 * (z - 210) + folds)) * smooth(54, 15, Math.abs(z - 220))
+    h += 9 * smooth(6, 0, Math.abs(x + 281 + .53 * (z - 179) + folds)) * smooth(54, 15, Math.abs(z - 187))
   } else {
-    h += 12 * smooth(4, 0, Math.abs(z - 210 - .38 * (x - 290) + folds)) * smooth(55, 22, Math.abs(x - 287))
+    h += 12 * smooth(4, 0, Math.abs(z - 179 - .38 * (x - 242) + folds)) * smooth(55, 22, Math.abs(x - 240))
   }
   h = clamp(h + folds, 2.1, islands[id].peak - 1)
-  const coast = id === 'main' ? 46 : id === 'spring' && z > 230 ? 13 : 24
+  const coast = id === 'main' ? 46 : id === 'spring' && z > 196 ? 13 : 24
   return mix(Math.min(2, depth * .33), h, smooth(4, coast, depth))
 }
 
@@ -310,14 +436,22 @@ function sample(id: Island, x: number, z: number) {
   if (id === 'main' && z > -40) h = harbor(x, z, h)
   const lane = road(x, z)
   h = mix(lane.height, h, smooth(2.25, shoulder, lane.distance))
-  for (const [cx, cz, y, halfX, halfZ] of pads) {
+  const shoulderWidth = mix(2, 6, smooth(2.25, 5, lane.distance))
+  for (const pad of pads) {
+    const [cx, cz, y, halfX, halfZ] = pad
     const margin = Math.max(Math.abs(x - cx) - halfX, Math.abs(z - cz) - halfZ)
-    const apron = mix(2, 6, smooth(2.25, 5, lane.distance))
+    if (margin >= shoulderWidth) continue
+    // Rock faces must be steep enough to grip, without softening the shelf below.
+    const apron = rockShelves.includes(pad) ? 1.45 : shoulderWidth
     if (margin < apron) h = mix(y, h, smooth(.25, apron, margin))
   }
   if (id === 'main' && x >= 35 && x <= 52 && Math.abs(z - flagZ) < 9) {
     const ramp = mix(7.5, 3.8, smooth(35, 46, x))
     h = mix(ramp, h, smooth(5, 9, Math.abs(z - flagZ)))
+  }
+  if (id === 'spring') {
+    const r = Math.hypot(x - onsenSource.x, z - onsenSource.z)
+    h = mix(onsenSource.y, h, smooth(.9, 1.8, r))
   }
   h = cutStream(id, x, z, h)
   return clamp(h, 0, islands[id].peak) * smooth(0, 3.5, depth)
@@ -400,6 +534,14 @@ export function bridgeDeck(x: number, z: number) {
     if (Math.abs(x - b.x) <= b.span / 2 && Math.abs(z - b.z) <= 1) return b.y + bridgeRise(x - b.x, b.span)
   }
 }
+export function waterSurfaceAt(x: number, z: number): number | undefined {
+  if (bridgeDeck(x, z) !== undefined) return
+  for (const pool of inlandPools) {
+    if (Math.abs(x - pool.x) <= pool.rx && ((x - pool.x) / pool.rx) ** 2 + ((z - pool.z) / pool.rz) ** 2 <= 1)
+      return pool.y
+  }
+  return terrainHeight(x, z) < 0 ? 0 : undefined
+}
 export function ground(x: number, z: number) {
   if (docks.some(dock => onPier(dock, x, z))) return DECK
   if (Math.abs(x - lookout.x) <= lookout.width / 2 && Math.abs(z - lookout.z) <= lookout.depth / 2) return lookout.y
@@ -419,13 +561,32 @@ export const spawn = { ...anchor(docks[0].x, docks[0].start), yaw: spawnYaw }
 export const songbo = { ...anchor(spawn.x + Math.sin(spawnYaw) * 4.8, spawn.z - Math.cos(spawnYaw) * 4.8), yaw: spawnYaw - Math.PI }
 // A wide clockwise arc over the eastern cliffs, the bay and the white arch.
 export const homewardRings: Position[] = [
-  { x: lookout.x, y: 161, z: -115 }, { x: 254, y: 126, z: 85 },
-  { x: 60, y: 81, z: 300 }, { x: -174.5, y: 43, z: 250 }, { ...seaArch, y: 16 },
+  { x: lookout.x, y: 160, z: -115 }, { x: 246, y: 126.5, z: 80 },
+  { x: 60, y: 80, z: 311 }, { x: -174.5, y: 42, z: 250 }, { ...seaArch, y: 16 },
 ]
-export const residentSites = { 松伯: songbo }
 export const flightHill = { ...anchor(35, flagZ), yaw: Math.PI / 2 }
 export const sunflowerMeadow = { ...anchor(74, flagZ), halfWidth: 23, halfDepth: 8 }
 export const tutorial = { spawn, songbo, berth: docks[0].berth, flag: flightHill, meadow: sunflowerMeadow, steps }
+
+// The dialogue system and the scenery generator must use exactly the same sites.
+export const neighbors = {
+  松伯: songbo, 小浪: anchor(buildings.court.x - 4, buildings.court.z), 波波: anchor(20, 54),
+  茶婶: anchor(buildings.tea.x, buildings.tea.z + 1), 云婆婆: anchor(buildings.bath.x - 3, buildings.bath.z + 1),
+  墨墨: anchor(lookout.x - 3, lookout.z + 1), 阿澈: anchor(buildings.mill.x - 5.5, buildings.mill.z),
+  璃音: anchor(buildings.glass.x - 4, buildings.glass.z + 1),
+}
+export const travelers = {
+  花音: anchor(sunflowerMeadow.x + .7, sunflowerMeadow.z + sunflowerMeadow.halfDepth - .1),
+  栗婶: anchor(terraces.teaBend[0], terraces.teaBend[1] - 2),
+  豆豆: anchor(terraces.sourceBank[0] + 1, terraces.sourceBank[1]),
+  黑太: anchor(hikerCamps[2].x + 1.5, hikerCamps[2].z),
+  猿吉: anchor(terraces.monkeyRest[0], terraces.monkeyRest[1]),
+  玄叔: anchor(terraces.shrineKeeper[0], terraces.shrineKeeper[1]),
+  五郎: anchor(buildings.lighthouse.x - 5, buildings.lighthouse.z - 5),
+  团子: anchor(buildings.cave.x - 2, buildings.cave.z - 2.5),
+}
+export const braveMomo = anchor(lookout.x + lookout.width / 2 - .4, lookout.z + 1)
+export const residentSites = { ...neighbors, ...travelers }
 
 export const blockers = [
   { ...buildings.post, width: 8.2, depth: 5.4, height: 7.12 },
@@ -566,11 +727,11 @@ export const board = anchor(-3, 52)
 export const trialSigns = { regatta: anchor(4, 54), skyglide: anchor(21, -156) }
 export const easels = [
   { name: '汐见夏港', ...anchor(9, 53) }, { name: '紫阳花崖', ...anchor(160, -159) },
-  { name: '竹林水车', ...anchor(-117, -103) }, { name: '樱见汤岛', ...anchor(-300, 246) },
-  { name: '红叶岚岛', ...anchor(305, 221) }, { name: '云顶神乐台', ...anchor(7, -156) },
+  { name: '竹林水车', ...anchor(-117, -103) }, { name: '樱见汤岛', ...anchor(-250, 210) },
+  { name: '红叶岚岛', ...anchor(250.5, 192.2) }, { name: '云顶神乐台', ...anchor(7, -156) },
 ]
-export const sunbeams = [anchor(-53, -215), anchor(94, -251), anchor(27, -135), anchor(40, -209)]
-export const lanterns = [anchor(-114, -241), anchor(0, -249), anchor(81, -187), anchor(-17, -154), anchor(42, -212)]
+export const sunbeams = [anchor(-53, -205), anchor(76, -226), anchor(27, -135), anchor(40, -209)]
+export const lanterns = [anchor(-67, -184), anchor(0, -229), anchor(81, -187), anchor(-17, -154), anchor(42, -212)]
 export const sources = [
   { ...buildings.bath, radius: 3.5, height: 4 },
   ...lanterns.map(point => ({ ...point, radius: 2.7, height: 4 })),
@@ -584,21 +745,21 @@ export function inWarmth(player: Position) {
   })
 }
 export const flowers = [anchor(-8, 46), anchor(103, -49), anchor(-116, -107), anchor(4, -277),
-  anchor(-110, -240), anchor(-309, 245), anchor(316, 222), anchor(-6, 325)].map((point, i) => ({
+  anchor(-61, -183), anchor(-259, 209), anchor(265, 190), anchor(-5, 276)].map((point, i) => ({
   ...point, id: 'flower-' + (i + 1), lift: [26, 39, 62, 68, 55, 64, 69, 52][i],
 }))
 export const winds = [
   { ...anchor(161, -155), to: islands.autumn }, { ...anchor(-119, -104), to: islands.spring },
-  { ...anchor(-354, 186), to: islands.main },
+  { ...anchor(-297, 160), to: islands.main },
 ].map((point, i) => ({ ...point, id: 'chime-' + (i + 1) }))
 export const windSites = [...flowers, ...winds]
 export const benches = [
   { ...anchor(-16, 52), yaw: Math.PI, name: '防波堤' },
   { ...anchor(94, -50), yaw: Math.PI / 2, name: '野点伞' },
-  { ...anchor(-353.5, 182), yaw: Math.PI / 2, name: '樱见足汤' },
+  { ...anchor(-296.5, 156), yaw: Math.PI / 2, name: '樱见足汤' },
   { ...anchor(7, -165), yaw: Math.PI, name: '云上木台' },
-  { ...anchor(-54, -218), yaw: 0, name: '杉木岭' },
-  { ...anchor(97, -253), yaw: Math.PI / 2, name: '雾海见晴台' },
+  { ...anchor(-54, -208), yaw: 0, name: '杉木岭' },
+  { ...anchor(79, -228), yaw: Math.PI / 2, name: '雾海见晴台' },
   { ...anchor(30, -132), yaw: Math.PI, name: '木漏日' },
 ]
 for (const lamp of [breakwater, ...lanterns]) {
@@ -611,17 +772,17 @@ for (const seat of benches) {
 }
 insert(fixtures, waterwheel, waterwheel.y - waterwheel.radius, waterwheel.y + waterwheel.radius, waterwheel.radius, .67)
 export const waystones = [
-  { ...anchor(93, -53), text: '沿石垣向东走到见晴台，再循水声折入竹溪。' },
-  { ...anchor(-116, -236), text: '雾里跟着石灯笼走。金色的木漏日能晒干翅尖的露水。' },
+  { ...anchor(93, -53), text: '沿石垣往西走，过紫阳花坡再折向东，就能到见晴台。' },
+  { ...anchor(-67, -179), text: '雾里跟着石灯笼走。金色的木漏日能晒干翅尖的露水。' },
 ]
 export const trailMarkers = [buildings.post, buildings.tea, lookout, buildings.mill, buildings.cave,
   sunbeams[1], buildings.tower, buildings.bath, buildings.glass, buildings.court]
 export const signs = [
   { ...board, name: '汐见港', views: [0, 9, 1, 3, 7, 8, 4, 6], text: '松伯在青瓦屋檐下等你。绕到屋后，红旗就是试飞草坡。' },
   { ...anchor(153, -155), name: '风铃坂岔口', views: [1, 2, 3, 5], text: '向西听水车，向南望茶田。' },
-  { ...anchor(-111, -235), name: '杉并木入口', views: [5, 6, 4], text: '沿石灯笼走进雾林，日光下有歇脚的木椅。' },
-  { ...anchor(-291, 148), name: '温泉前街', views: [7, 0, 6], text: '循着樱花石阶，去半山的桧木汤院。' },
-  { ...anchor(386, 191), name: '琉璃海湾', views: [8, 0, 6], text: '沿溪过太鼓桥，古祠的晚钟就听得清了。' },
+  { ...anchor(-61, -179), name: '杉并木入口', views: [5, 6, 4], text: '沿石灯笼走进雾林，日光下有歇脚的木椅。' },
+  { ...anchor(-241, 127), name: '温泉前街', views: [7, 0, 6], text: '循着樱花石阶，去半山的桧木汤院。' },
+  { ...anchor(279, 114), name: '琉璃海湾', views: [8, 0, 6], text: '沿溪过太鼓桥，古祠的晚钟就听得清了。' },
 ]
 export function region(point: Position) {
   const pier = docks.find(dock => onPier(dock, point.x, point.z, 5))
@@ -631,7 +792,7 @@ export function region(point: Position) {
   let area: string
   if (id === 'reef') area = '白鸥灯台'
   else if (id === 'spring') area = y >= 60 ? '落樱见晴崖' : y >= 34 ? '山樱露天汤' : '温泉前街'
-  else if (id === 'autumn') area = y >= 70 ? '岚山钟楼台' : x > 374 ? '琉璃海湾' : '红枫溪谷'
+  else if (id === 'autumn') area = y >= 70 ? '岚山钟楼台' : z < buildings.glass.z + 11 ? '琉璃海湾' : '红枫溪谷'
   else if (y >= 174) area = '云顶天风台'
   else if (y >= FOG_LINE) area = '杉并木雾林'
   else if (z < -255) area = '幽泉秘湾'
@@ -643,17 +804,23 @@ export function region(point: Position) {
   return { island: islands[id].name, area }
 }
 
-const protectedSites = [...benches, ...waystones, ...signs, ...easels, ...windSites, ...sunbeams, ...lanterns,
-  ...Object.values(trialSigns), breakwater, songbo, ...docks.map(dock => ({ x: dock.x, z: dock.start }))]
+const protectedSites = [...Object.values(residentSites), braveMomo]
+const protectedProps = [...benches, ...waystones, ...signs, ...easels, ...windSites, ...sunbeams, ...lanterns,
+  ...waysideSpouts, ...toriiAvenue, onsenSource,
+  ...Object.values(trialSigns), breakwater, ...docks.map(dock => ({ x: dock.x, z: dock.start }))]
 export const teaSeat = anchor(buildings.bath.x + 3.9, buildings.bath.z - 1.2)
 export function reserved(point: Point, id: Island) {
   const { x, z } = point
   if (id === 'main' && ((z > 35 && Math.abs(x) < 30) || (x > 26 && x < 110 && Math.abs(z - flagZ) < 11))) return true
   if (id === 'spring' && (distance(point, buildings.bath) <= 10.8 || distance(point, teaSeat) <= 10.8)) return true
-  if (id === 'reef' && distance(point, buildings.lighthouse) < 6) return true
+  if (id === 'reef' && distance(point, buildings.lighthouse) <= 11.5) return true
   if (road(x, z).distance < 3.2 || pads.some(([cx, cz, , w, d]) => Math.abs(x - cx) < w + .7 && Math.abs(z - cz) < d + .7)) return true
-  if (protectedSites.some(site => distance(site, point) < 3)) return true
-  if (id === 'main' && x > -119 && x < -45 && z > -174 && z < -88 && channel(x, z, bambooCreek).distance < 5) return true
-  if (id === 'autumn' && channel(x, z, mapleCreek).distance < 4) return true
+  // Leave room for low branches between the follow camera and hikers or climbers.
+  if (hikerCamps.some(site => distance(site, point) < 7.4) || cliffLedges.some(site => distance(site, point) < 6.2)) return true
+  const siteClearance = terrainHeight(x, z) >= 110 ? 7.4 : 6.5
+  if (protectedSites.some(site => distance(site, point) <= siteClearance) || protectedProps.some(site => distance(site, point) < 3)) return true
+  if (id === 'main' && x < -42 && z > -179 && z < -80 && (channel(x, z, westCreek).distance < 5 ||
+    distance(point, springSource) < 9 || westPools.some(({ pool }) => distance(point, pool) < 5.5))) return true
+  if (id === 'autumn' && (channel(x, z, mapleCreek).distance < 4.5 || distance(point, mapleSpring) < 8)) return true
   return !validateGrounding(x, z, .85, .55).ok
 }

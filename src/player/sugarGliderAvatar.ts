@@ -3,7 +3,7 @@ import { clone } from 'three/addons/utils/SkeletonUtils.js'
 import { joint, model } from '../render/models'
 import { seaBreeze } from '../world/breeze'
 import { wrist as rallyGrip } from '../game/activities'
-import type { PlayerPhysics } from './playerPhysics'
+import { CLIMB_STRIDE, type PlayerPhysics } from './playerPhysics'
 
 export type Outfit = 'hat'
 type Side = 'L' | 'R'
@@ -16,6 +16,8 @@ export interface SugarGliderOptions {
 export interface GliderPose {
   seated?: boolean
   wallNormal?: { nx: number; nz: number }
+  wallContactOffset?: number
+  wallRun?: number
   mantle?: number | boolean
   /** Normalized pilot inputs. With no input, infer from vertical velocity. */
   dive?: number
@@ -29,7 +31,8 @@ export interface GliderPose {
   rally?: boolean
 }
 type Motion = Pick<PlayerPhysics, 'x' | 'y' | 'z' | 'yaw' | 'vy' | 'mode'> &
-  Partial<Pick<PlayerPhysics, 'vx' | 'vz' | 'speed' | 'spin' | 'song' | 'shadowY' | 'floor' | 'riding'>> &
+  Partial<Pick<PlayerPhysics, 'vx' | 'vz' | 'speed' | 'spin' | 'song' | 'shadowY' | 'waterY' | 'floor' | 'riding' |
+    'wallNormal' | 'wallContactOffset' | 'wallRun' | 'climbPhase' | 'mantleRemaining' | 'mantleContact'>> &
   { boat?: { speed: number; sailing?: boolean; rowing?: boolean } }
 
 const { sin, cos, PI, exp, hypot, sqrt, min, max, abs } = Math
@@ -45,7 +48,8 @@ const wrap = (a: number) => Math.atan2(sin(a), cos(a))
 const V = THREE.Vector3, Q = THREE.Quaternion
 const up = new V(0, 1, 0)
 const idleCurl = [-.093, .085, .314, .34, .35, .34, .35]
-const runningCurl = [-.12, .155, .282, .331, .267, .212, .16]
+const trotStep = .68, hopLength = .98
+const cycle = (x: number) => x - Math.floor(x)
 // Absolute headings describe a curl around the seated haunch. Small negative
 // proximal pitches lower the brush to the floor before the tip turns forward.
 const seatYaw = [1.10, 1.64, 2.17, 2.63, 3.11, 3.58, 3.95]
@@ -220,7 +224,7 @@ function contactShadow(parent: THREE.Group, foot: boolean) {
   mesh.name = foot ? 'PawShadow' : 'BodyShadow'
   parent.add(mesh)
   const normal = up.clone(), local = new V(), inverse = new Q()
-  return (p: THREE.Vector3, ground: number, surface: THREE.Vector3, dt: number, height: number) => {
+  return (p: THREE.Vector3, ground: number, surface: THREE.Vector3, dt: number, height: number, opacity = 1) => {
     normal.lerp(surface, 1 - exp(-24 * dt)).normalize()
     local.copy(p)
     local.y = ground + .018
@@ -229,8 +233,59 @@ function contactShadow(parent: THREE.Group, foot: boolean) {
     mesh.quaternion.setFromUnitVectors(up, normal).premultiply(inverse.copy(parent.quaternion).invert())
     const scale = foot ? .216 : .68 + min(.24, height * .029)
     mesh.scale.set(scale, 1, scale * (foot ? 1.14 : .92))
-    mesh.material.opacity = (foot ? .51 : .38) * exp(-height * (foot ? 7 : .32))
+    mesh.material.opacity = opacity * (foot ? .51 : .38) * exp(-height * (foot ? 7 : .32))
     mesh.visible = mesh.material.opacity > .002
+  }
+}
+
+/** Two broken washes around the waterline and two tapered ribbons in one draw. */
+function swimFoam(parent: THREE.Group) {
+  const segments = 64, strips = 4, count = strips * (segments + 1) * 2
+  const position = new THREE.BufferAttribute(new Float32Array(count * 3), 3).setUsage(THREE.DynamicDrawUsage)
+  const color = new THREE.BufferAttribute(new Float32Array(count * 4), 4).setUsage(THREE.DynamicDrawUsage)
+  const geometry = new THREE.BufferGeometry(), indices: number[] = []
+  for (let i = 0; i < count; i += 2) {
+    if (i % (2 * (segments + 1))) indices.push(i - 2, i - 1, i, i, i - 1, i + 1)
+  }
+  geometry.setIndex(indices)
+  geometry.setAttribute('position', position)
+  geometry.setAttribute('color', color)
+  const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({
+    transparent: true, vertexColors: true, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true,
+  }))
+  mesh.name = 'SwimFoamRing'
+  mesh.visible = mesh.frustumCulled = false
+  parent.add(mesh)
+  return (time: number, alpha: number, wake: number, surfaceY: number) => {
+    mesh.visible = alpha > .003
+    if (!mesh.visible) return
+    mesh.position.y = surfaceY + .026 - parent.position.y
+    mesh.material.opacity = alpha
+    let j = 0
+    for (let strip = 0; strip < strips; strip++) {
+      const outer = strip === 1, side = strip === 2 ? -1 : 1
+      const age = cycle(time * 7 / PI + .5 * strip)
+      for (let i = 0; i <= segments; i++) {
+        const t = i / segments, a = tau * t
+        const flecks = clamp(.59 + .37 * sin(13 * a - time * 4) + .26 * cos(23 * a + time * 6))
+        const radius = .418 + .14 * age + (outer ? .092 : 0) + .019 * cos(7 * a + time * 7)
+        const wash = sin(PI * age) ** .65 * (outer ? .58 : .9)
+        const broken = smooth(cos(a * 4 - 5 * time + strip) + .57 * sin(a * 9 + time * 3), -.96, .16)
+        for (let edge = 0; edge < 2; edge++, j++) {
+          const width = (edge - .5) * (.008 + .039 * flecks)
+          if (strip < 2) {
+            position.setXYZ(j, (radius + width) * sin(a) + .055 * sin(a * 2 - time * 3),
+              0, -.55 + (radius + .77 + width) * cos(a))
+            color.setXYZW(j, .9, 1, 1, wash * flecks * (edge ? .48 : 1) * (outer ? broken : .36 + .64 * broken))
+          } else {
+            const x = .29 + t * (.31 + .59 * wake) + .041 * sin(a * 3 - time * 7)
+            position.setXYZ(j, side * (x + width * 1.7), 0, .25 - t * (1.1 + 1.43 * wake))
+            color.setXYZW(j, .87, .99, 1, wake * sin(PI * t) ** .65 * broken * flecks * (edge ? .34 : 1))
+          }
+        }
+      }
+    }
+    position.needsUpdate = color.needsUpdate = true
   }
 }
 
@@ -279,6 +334,28 @@ function footprint(phase: number, step: number) {
   return { forward: reach * (2 * smooth(t) - 1), lift: sin(PI * t) ** 2 }
 }
 
+// Each pair travels backwards at ground speed in stance. In the air the
+// hind feet trail through extension, then fold forward under the belly.
+function boundingPaw(phase: number, fore: boolean) {
+  const u = cycle(phase), stance = fore ? .275 : .305
+  const start = fore ? .675 : .025
+  const t = clamp((u - stance) / (1 - stance))
+  // Pick up the hind feet quickly and keep the wrists up until late in
+  // flight. Symmetric arcs leave almost no visible four-paw clearance.
+  const lift = sin(PI * (fore ? t ** 1.14 : 1 - (1 - t) ** 1.65)) ** 2
+  const recover = fore ? smooth(t, 0, .88) : smooth(t, .32, .96)
+  const extend = fore ? .108 * lift : -.245 * sin(PI * smooth(t, 0, .75))
+  const gather = smooth(t, .25, .6) * (1 - smooth(t, .67, .94))
+  return { forward: start - hopLength * (min(u, stance) - stance * recover) + extend, lift, gather }
+}
+
+// Local +Z points uphill. Hold points move down at exactly the rate of
+// ascent until release, then clear the rock along its outward normal.
+function grip(phase: number) {
+  const u = cycle(phase), t = clamp((u - .58) / .42)
+  return { along: CLIMB_STRIDE * (.29 - u + smooth(t)), lift: .074 * sin(PI * t) ** 2 }
+}
+
 export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOptions | Contact = {}) {
   const config = typeof options === 'function' ? { onFootstep: options } : options
   const { animal, bones: b, rest, skeleton, paints } = instance(config.source)
@@ -292,6 +369,7 @@ export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOpt
   const setOutfits = accessories(hat)
   const toolSocket = b.HandToolR, rod = fishingRod(toolSocket)
   const bodyShadow = contactShadow(root, false)
+  const foam = swimFoam(root)
   const limbs = (['L', 'R'] as const).map(side => {
     const s = side === 'L' ? 1 : -1
     const shoulder = b['Shoulder' + side], upper = b['UpperArm' + side], wrist = b['Wrist' + side]
@@ -310,6 +388,7 @@ export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOpt
     wristL: b.WristL, wristR: b.WristR, wings: [joint(animal, 'PatagiumL'), joint(animal, 'PatagiumR')],
     cape: b.PatagiumMidL, // existing camera/debug inspector's surface handle
   }
+  for (const membrane of rig.wings) membrane.visible = false
   const springs = new Map<string, Spring>()
   let dt = 0
   function damp(key: string, target: number, rate = 26) {
@@ -317,19 +396,38 @@ export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOpt
     if (!spring) { spring = new Spring(); springs.set(key, spring) }
     return spring.advance(target, dt, rate)
   }
-  const state = { phase: .5, bank: 0, wing: 0, pressure: 0, speed: 0, impact: 0, rollout: 0, spinRate: 0 }
-  let prev: { t: number; x: number; y: number; z: number; yaw: number; vy: number; mode: string; speed: number } | undefined
+  const initialState = { phase: .5, bank: 0, wing: 0, pressure: 0, speed: 0, impact: 0, rollout: 0, spinRate: 0 }
+  const state = { ...initialState }
+  let prev: { t: number; x: number; y: number; z: number; yaw: number; vy: number; mode: string; speed: number; seated: boolean } | undefined
   let heading = 0, opening = 0, climbPhase = 0, paddle = 0, spinAngle = 0
   let takeoff = Infinity, landing = Infinity, strength = 0, coast = false, summit = Infinity
   let blinkAt = 2.31, blinkIndex = 0, started = 0
   const normal = up.clone(), groundPoint = new V(), sample = new V()
   const target = new V(), pole = new V(), aux = new V(), pivot = new V()
-  const invBody = new Q(), shoulderFrame = new Q(), orientation = new Q(), end = new Q()
-  const parentTail = new Q(), seatedTail = new Q()
+  const invBody = new Q(), shoulderFrame = new Q(), orientation = new Q(), end = new Q(), relative = new Q()
+  const parentTail = new Q(), seatedTail = new Q(), tailFrame = new Q(), tailGoal = new Q()
+  const groundFrame = new Q()
+  const tailBase = tail[0].position.clone()
   const rotation = new THREE.Euler()
   const angles = (x: number, y: number, z: number) => orientation.setFromEuler(rotation.set(x, y, z, 'YXZ'))
   const contacts: Side[] = []
   flute.visible = false
+
+  function reset() {
+    prev = undefined
+    springs.clear()
+    Object.assign(state, initialState)
+    dt = heading = opening = climbPhase = paddle = spinAngle = strength = started = blinkIndex = 0
+    takeoff = landing = summit = Infinity
+    coast = false
+    blinkAt = 2.31
+    contacts.length = 0
+    for (const wing of rig.wings) wing.visible = false
+    for (const limb of limbs) limb.trail(limb.wrist, 0, 0, true)
+    foam(0, 0, 0, 0)
+    flute.visible = false
+    rod(0, 0, 0, 0)
+  }
 
   function update(p: Motion, seconds: number, seat: boolean | GliderPose = false, controls: GliderPose = {}) {
     const pose = typeof seat === 'boolean' ? controls : seat
@@ -345,47 +443,62 @@ export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOpt
     const dx = prev ? p.x - prev.x : 0, dz = prev ? p.z - prev.z : 0
     const distance = hypot(dx, dz)
     const discontinuity = elapsed < 0 || elapsed > .32 || distance > max(.8, 32 * elapsed)
-    const travel = elapsed > 0 && walk && prev?.mode === 'walk' && !discontinuity ? distance : 0
+    const travel = elapsed > 0 && walk && prev?.mode === 'walk' && !prev.seated && !discontinuity ? distance : 0
     const speed = travel > 1e-6 ? travel / elapsed : 0
     const airspeed = max(hypot(p.vx ?? 0, p.vz ?? 0), glide ? p.speed ?? 0 : 0,
       elapsed > 0 && !discontinuity ? distance / elapsed : 0)
     const yawRate = elapsed > 0 && !discontinuity && prev ? wrap(p.yaw - prev.yaw) / elapsed : 0
-    const wall = pose.wallNormal
+    const wall = pose.wallNormal ?? p.wallNormal
     const facing = climbing && wall && hypot(wall.nx, wall.nz) > .001 ? Math.atan2(-wall.nx, wall.nz) : p.yaw
     heading += wrap(facing - heading) * (1 - exp(-dt * (glide ? 34 : 15)))
     const look = damp('look', clamp(wrap(facing - heading) + yawRate * .09, -.62, .62), 37)
     const turn = damp('turn', clamp(yawRate / 1.85, -1, 1), 21)
-    const moving = damp('steps', smooth(speed, .015, 1.6), 32)
-    const running = damp('run', smooth(speed, 5.92, 8), 24)
-    const step = mix(.91, 1.32, smooth(speed, 5.92, 8))
+    const inWater = p.mode === 'swim'
+    const surfY = p.waterY ?? 0
+    if (inWater && prev?.mode !== 'swim') {
+      opening = 0
+      for (const key of ['wings', 'shoulders', 'hind', 'pressure', 'dive', 'flare', 'bank', 'trail']) springs.delete(key)
+    }
+    const moving = damp('steps', smooth(speed, .015, 1.6), 32) * (inWater ? 0 : 1)
+    const sprint = smooth(speed, 5.92, 8)
+    const running = damp('run', sprint, 34) * (inWater ? 0 : 1)
     const oldPhase = state.phase
-    state.phase += travel / step
+    state.phase += travel * mix(1 / trotStep, 2 / hopLength, sprint)
     contacts.length = 0
-    for (let n = Math.floor(oldPhase) + 1; n <= state.phase; n++) contacts.push(n % 2 ? 'R' : 'L')
+    // A bound has two audible impacts, led by the left forepaw at 0 and
+    // the right hind paw at .5. Their partners follow by .07 and .015.
+    for (let n = Math.floor(oldPhase) + 1; n <= state.phase; n++) {
+      contacts.push(n % 2 ? 'R' : 'L')
+    }
     state.phase %= 2
     state.speed = speed
     const gait = PI * state.phase
+    const hop = state.phase * .5
     // Use the same grip and kick phases as the IK below. Frame timing disables
     // the mixer's periodic fallback for these surfaces as well as walking.
     let contactSpeed = speed
-    if (elapsed > 0 && prev && climbing && !discontinuity) {
-      const stride = hypot(distance, p.y - prev.y)
+    const wallRun = pose.wallRun ?? p.wallRun ?? 0
+    const incline = Math.atan(wallRun), alongY = cos(incline), alongZ = sin(incline)
+    const wallZ = pose.wallContactOffset ?? p.wallContactOffset ?? .5
+    if (climbing) {
       const before = climbPhase
-      climbPhase += stride * PI / .77
-      if (prev.mode === 'climb' && stride <= max(.8, 32 * elapsed)) {
+      const stride = prev?.mode === 'climb' && !discontinuity ? hypot(distance, p.y - prev.y) : 0
+      climbPhase = p.climbPhase ?? (prev?.mode === 'climb' ? before + stride / CLIMB_STRIDE : 0)
+      if (elapsed > 0 && stride > 0 && stride <= max(.8, 32 * elapsed)) {
         contactSpeed = stride / elapsed
-        for (let n = Math.floor(before / PI + .5) + 1; n <= climbPhase / PI + .5; n++)
+        for (let n = Math.floor(before * 2) + 1; n <= climbPhase * 2; n++)
           contacts.push(n % 2 ? 'R' : 'L')
       }
     }
-    if (elapsed > 0 && prev?.mode === 'swim' && p.mode === 'swim' && !discontinuity && distance > .001) {
+    const paddleBeat = time * 7
+    if (elapsed > 0 && prev?.mode === 'swim' && inWater && !discontinuity && distance > .001) {
       contactSpeed = distance / elapsed
       for (const { side, s } of limbs) {
-        const kick = time * 7 + s - PI / 2
+        const kick = paddleBeat + (s < 0 ? PI : 0) - PI / 2
         if (Math.floor(kick / tau) > Math.floor((kick - elapsed * 7) / tau)) contacts.push(side)
       }
     }
-    const handOver = sin(climbPhase)
+    const handOver = sin(tau * climbPhase)
     if (prev?.mode === 'climb' && airborne && p.vy > 0) summit = 0
     if (prev?.mode === 'walk' && airborne && p.vy > 0) takeoff = 0
     if (walk && prev && (prev.mode === 'air' || prev.mode === 'glide')) {
@@ -401,18 +514,28 @@ export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOpt
     const shock = smooth(landing, 0, .064) * (1 - smooth(landing, .064, .21 + .16 * strength)) * strength
     const rollOut = coast ? smooth(landing, 0, .047) * (1 - smooth(landing, .115, .28)) : 0
     const bound = max(running, rollOut * moving)
+    const trot = moving * (1 - bound)
     state.impact = shock
     state.rollout = rollOut
     const sit = damp('seat', seated ? 1 : 0)
     const climb = damp('climb', climbing ? 1 : 0)
     const mantle = damp('mantle', pose.mantle === undefined ? 1 - smooth(summit, .07, .245) : clamp(+pose.mantle), 38)
-    const swim = damp('swim', p.mode === 'swim' ? 1 : 0)
+    const overLip = smooth(summit, .045, .225)
+    const lip = (climbing || p.mantleRemaining) && p.mantleContact && Number.isFinite(p.mantleContact.y)
+      ? p.mantleContact : undefined
+    const lipHeight = lip ? lip.y - p.y : 0
+    const lipZ = lip ? (lip.x - p.x) * sin(heading) - (lip.z - p.z) * cos(heading) : 0
+    const brace = lip ? smooth(lipHeight, 1.27, .76) * (climbing ? climb : 1 - smooth(summit, .052, .153)) : 0
+    const vault = brace * smooth(lipHeight, .72, -.04)
+    const swimEase = damp('swim', inWater ? 1 : 0)
+    const swim = inWater ? 1 : swimEase > .0001 ? swimEase : 0
+    const beaching = walk && swim > 0
     const ride = damp('boat', boat ? 1 : 0)
     const sail = damp('sail', boat && p.boat?.sailing ? 1 : 0)
     const row = boat && p.boat?.rowing ? max(0, ride - sail) : 0
     paddle += dt * (3.48 + .19 * abs(p.boat?.speed ?? 0))
     const stroke = pose.paddlePhase ?? paddle
-    const canHoldFlute = !glide && !boat && !pose.rally && !pose.fishing
+    const canHoldFlute = !glide && !boat && !inWater && !climbing && !pose.rally && !pose.fishing
     const playing = damp('flute', canHoldFlute && (pose.flute ?? ((p.song ?? 0) > .78)) ? 1 : 0, 32)
     const song = canHoldFlute ? playing : 0
     const smile = damp('smile', clamp(pose.smile ?? song * .7))
@@ -424,14 +547,15 @@ export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOpt
     const spin = damp('spin', (p.spin ?? 0) > 0 ? 1 : 0, 29)
     state.spinRate += (((p.spin ?? 0) > 0 ? 17 : 0) - state.spinRate) * (1 - exp(-dt * 13))
     spinAngle = (spinAngle + state.spinRate * dt) % tau
-    const jump = damp('jump', airborne ? 1 : 0, 30) * (1 - mantle)
+    const jump = damp('jump', airborne ? 1 : 0, 30) * (1 - mantle) * (1 - swim) * (1 - brace)
     // Pressure is the last phase in and first phase out. Progress is
     // reversible, including when takeoff/landing interrupt the 240 ms sweep.
-    opening = clamp(opening + (glide ? dt : -dt) / .24)
-    const shoulders = damp('shoulders', smooth(opening, 0, .65), 65)
-    const wing = damp('wings', smooth(opening, .06, .83), 65)
-    const spread = damp('hind', smooth(opening, .22, .92), 65)
-    const pressure = damp('pressure', smooth(opening, .37, 1), 65)
+    opening = inWater ? 0 : clamp(opening + (glide ? dt : -dt) / .24)
+    const shoulders = damp('shoulders', smooth(opening, 0, .65), 65) * (1 - swim)
+    const wing = damp('wings', smooth(opening, .06, .83), 65) * (1 - swim)
+    for (const membrane of rig.wings) membrane.visible = wing > .02 || opening > .02
+    const spread = damp('hind', smooth(opening, .22, .92), 65) * (1 - swim)
+    const pressure = damp('pressure', smooth(opening, .37, 1), 65) * (1 - swim)
     const diving = damp('dive', glide && !pose.flare ? clamp(pose.dive ?? smooth(-p.vy, 3.4, 9.5)) : 0, 21)
     const dive = pose.flare ? 0 : diving
     const flare = damp('flare', glide ? clamp(pose.flare ?? smooth(p.vy, -.55, 3.2)) : 0, 21)
@@ -448,26 +572,65 @@ export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOpt
     else normal.copy(up)
     const hill = damp('hill', walk ? clamp(normal.z * cos(heading) - normal.x * sin(heading), -.75, .75) : 0)
     const breath = sin(2.83 * time)
-    const bob = sin(gait) ** 2 * (.043 + .062 * bound) * moving
-    const height = .495 + bob - .098 * bound - .239 * sit - .117 * ride - .17 * shock
+    const strideWave = cos(gait)
+    const flight = .5 + .5 * cos(gait - tau * .924)
+    const compress = .5 + .5 * cos(gait - tau * .32)
+    const bob = trot * (.066 * sin(gait - .46) ** 2 - .019 * cos(2 * gait - .92) - .019)
+      + bound * (.092 * flight - .029 * compress)
+    const gather = smooth(hop, .045, .18) * (1 - smooth(hop, .7, .92))
+    const height = .495 + bob + .012 * trot - (.114 - .06 * gather) * bound - .239 * sit - .117 * ride - .17 * shock
       - .082 * coil + .07 * kick + .082 * wing - .066 * abs(hill) - .058 * spin
-    const pitch = .116 * moving + .911 * bound + hill * .36 + .31 * climb + .69 * mantle
+    let landPitch = .37 * trot + (1.235 + .118 * sin(gait + .38)) * bound - hill * (.36 + .56 * bound)
+      + (incline - .055) * climb + (.88 - .44 * overLip) * mantle
       + 1.375 * shoulders + .245 * dive - 18 * rad * flare + .25 * jump + .17 * spin
-      + .16 * shock + .18 * rollOut * (1 - bound) + .67 * swim + .135 * row * cos(stroke)
+      + .16 * shock + .18 * rollOut * (1 - bound) + .135 * row * cos(stroke)
       - .215 * lift - .143 * tension + .13 * cast
-    const lean = bank + .044 * moving * cos(gait) + .09 * turn * (1 - wing) + .09 * sail
-    root.position.set(p.x, p.y - .53 * swim, p.z)
+    // During touchdown the wing fold, running bound and compression overlap.
+    // Ease into a 1.18 rad limit, then release it as the rollout ends.
+    if (walk && landing < .46 && landPitch > 1.04) {
+      const limited = 1.04 + .14 * Math.tanh((landPitch - 1.04) / .14)
+      landPitch = mix(limited, landPitch, smooth(landing, .32, .46))
+    }
+    // Pitch is measured from upright. Keep the hips 20 degrees above
+    // horizontal and lift the neck independently of the submerged shoulders.
+    const pitch = mix(mix(landPitch, .98, vault), 70 * rad, swim)
+    const rock = (5 * rad * trot * strideWave + 7 * rad * climb * handOver) * (1 - swim)
+    const twist = (.106 * trot * sin(gait) + .07 * climb * cos(tau * climbPhase)) * (1 - swim)
+    const lean = (bank + rock + .09 * turn * (1 - wing) + .09 * sail) * (1 - swim)
+    const waterline = .455 - .012 * sin(time * 2.6)
+    root.position.set(p.x, (inWater ? surfY : p.y) - swim * waterline, p.z)
     root.rotation.y = PI - heading
-    pelvis.position.set(.021 * moving * cos(gait), height, .126 * sit + .111 * mantle + .085 * climb)
-    pelvis.rotation.set(pitch, -.095 * turn * (1 - wing), lean, 'ZXY')
+    groundFrame.setFromUnitVectors(up, pivot.copy(normal).applyQuaternion(relative.copy(root.quaternion).invert()))
+    const shallow = walk && p.y <= surfY + .015 && p.floor && p.floor(p.x, p.z) <= surfY + .015 &&
+      (p.floor(p.x + .22, p.z) < surfY || p.floor(p.x - .22, p.z) < surfY ||
+        p.floor(p.x, p.z + .22) < surfY || p.floor(p.x, p.z - .22) < surfY)
+    const wet = damp('foam', inWater ? 1 : shallow ? .62 : 0, 22)
+    foam(time, inWater || shallow ? wet : 0,
+      damp('wake', inWater && !discontinuity && elapsed > 0 ? smooth(distance / elapsed, .1, 3.5) : 0, 13), surfY)
+    const clearance = .501 - .026 * sin(2 * tau * climbPhase)
+    pelvis.position.set(.018 * trot * strideWave, height, .126 * sit + .095 * mantle)
+      .lerp(aux.set(.041 * handOver, .49 * alongY + clearance * alongZ, wallZ + .49 * alongZ - clearance * alongY), climb)
+      .lerp(aux.set(0, .335 + .32 * lipHeight, lipZ - .22 + (climbing ? 0 : .19 * overLip)), vault)
+      .lerp(aux.set(0, .242, 0), swim)
+    if (beaching) pelvis.position.y = max(pelvis.position.y, ground + .24 - root.position.y)
+    pelvis.rotation.set(pitch, twist - .095 * turn * (1 - wing) * (1 - swim), lean, 'ZXY')
     invBody.copy(pelvis.quaternion).invert()
-    spine.rotation.set(.044 * shock + .011 * breath, -.13 * turn + .21 * sin(spinAngle) * spin, -.046 * moving * cos(gait))
+    const arch = bound * (.19 * compress - .084 * flight)
+    spine.rotation.set(.044 * shock + .011 * breath + arch - .045 * bound - .032 * swim,
+      (-.13 * turn + .21 * sin(spinAngle) * spin - .73 * twist) * (1 - swim), -.69 * rock)
     chest.position.y = .21 + .008 * breath + .014 * shoulders
     chest.scale.set(1 + .015 * breath, 1 + .009 * breath, 1 + .024 * breath)
-    chest.rotation.set(-.071 * flare, -.18 * look + .35 * spin + .36 * sail + .23 * row * sin(stroke)
-      - .53 * swing - .22 * cast, .056 * bank - .087 * climb * handOver)
-    head.rotation.set(-.82 * pitch + .024 * sin(time * 2.17) - .12 * climb + .117 * dive + .085 * song,
-      -.76 * look - .27 * sail + .079 * sin(time * 1.64) * (1 - max(moving, wing, song)), -.42 * lean - .084 * smile)
+    chest.rotation.set(-.071 * flare * (1 - swim) - .55 * arch - .13 * bound - .025 * swim,
+      -.18 * look * (1 - swim) + .35 * spin + .36 * sail + .23 * row * sin(stroke)
+      - .53 * swing - .22 * cast - .22 * twist, .056 * bank - .18 * rock)
+    // The scarf is skinned to Chest. Extend the neck along the chest axis
+    // and dorsally so the back of the head clears the collar in a tuck.
+    head.position.y = rest.Head.y - rest.Chest.y + .055 * bound + .09 * swim
+    head.position.z = rest.Head.z - rest.Chest.z - .046 * bound - .17 * swim
+    head.rotation.set(-.82 * pitch - .45 * arch + .075 * bound - .215 * swim + .024 * sin(time * 2.17)
+      + (climb * (.82 * incline - .73) + .117 * dive + .085 * song) * (1 - swim),
+      -.76 * look - .27 * sail + .079 * sin(time * 1.64) * (1 - max(moving, wing, song)),
+      -.42 * (lean - rock) - .13 * rock - .084 * smile)
     b.Satchel.rotation.set(.04 * breath + .065 * moving * sin(2 * gait), 0, -.086 * turn)
     b.Chime.rotation.set(.086 * sin(time * 5.7) + .16 * moving * cos(2 * gait) + .28 * wing, 0, -.37 * bank + .12 * sin(time * 4))
     rod(fish, cast, lift, tension)
@@ -478,26 +641,53 @@ export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOpt
     }
     const blink = smooth(time - blinkAt, 0, .052) * (1 - smooth(time - blinkAt, .065, .157))
     parentTail.identity()
+    tailFrame.copy(pelvis.quaternion)
+    // Wet fur flattens once at the root. A level frame on the first link
+    // keeps the remaining six yaw bends horizontal even as the torso bobs.
+    tail[0].position.copy(tailBase).lerp(aux.set(0, .024 + waterline, -.19)
+      .sub(pelvis.position).applyQuaternion(invBody), swim)
+    tail[0].scale.y = mix(1, .35, swim)
     for (let i = 0; i < 7; i++) {
       const w = i / 6, wave = time * 3.55 - i * .865
-      const resting = mix(idleCurl[i], runningCurl[i], bound) * (1 - wing)
+      const resting = idleCurl[i] * (1 - wing) * (1 - swim)
       const whip = spinAngle - i * .72
       tail[i].rotation.set(
         (i ? 0 : -pitch - .38 * kick - .26 * flare + .39 * shock + .11 * dive)
           + resting + (.029 + .05 * wing) * sin(wave) * (1 - .89 * dive)
-          + .205 * spin * sin(whip) + .066 * shock * (1 - w) + .045 * bound * sin(gait * 2 - i * .54),
-        (-.218 * (i < 3 ? 1 : -.22) * (1 - wing) * (1 - bound))
+          + .205 * spin * sin(whip) + .066 * shock * (1 - w),
+        (-.218 * (i < 3 ? 1 : -.22) * (1 - wing))
           - bank * (.237 - .135 * w) + (.038 + .041 * w) * cos(wave) * (1 - .8 * dive)
           + .232 * spin * cos(whip),
         .064 * sin(wave) * w + .225 * spin * sin(whip + 1.5), 'XYZ')
       seatedTail.copy(angles(seatPitch[i] + .044 * w * sin(wave), seatYaw[i] + .07 * w * cos(wave), 0))
       tail[i].quaternion.slerp(parentTail.invert().multiply(seatedTail), sit)
       parentTail.copy(seatedTail)
+      // Specify absolute tangents so a turn or a high-frequency whip cannot
+      // accumulate into another hook by the end of the seven-link brush.
+      const beat = gait - i * .57
+      const balance = max(trot + bound, climb, swim) * (1 - max(sit, wing))
+      if (balance > .0001) {
+        const vertical = -.24 + .42 * w ** 2 + .075 * sin(beat * 2) - min(hill, 0)
+          + bound * (.158 * cos(beat + 1.3) + .015 * w)
+        const lateral = -.64 * turn * (.28 + w) + (.09 + .092 * w) * sin(beat)
+        const sweep = mix(lateral, (.28 + .24 * w) * sin(time * 5.2 - i * .85) - .3 * turn, swim)
+        tailGoal.copy(angles(vertical * (1 - swim), sweep, 0))
+        if (climb > .0001) {
+          // Swing about the wall normal. World yaw has almost no leverage
+          // on a hanging tail, especially on a vertical face.
+          const down = -PI / 2 + .10 + .38 * w * w + .095 * sin(2 * tau * climbPhase - i * .55)
+          const sway = (.24 + .22 * w) * sin(tau * climbPhase - i * .52)
+          relative.setFromEuler(rotation.set(incline, 0, sway, 'XYZ')).multiply(angles(down, 0, 0))
+          tailGoal.slerp(relative, climb * (1 - swim))
+        }
+        tailGoal.premultiply(relative.copy(tailFrame).invert())
+        tail[i].quaternion.slerp(tailGoal, balance)
+      }
+      tailFrame.multiply(tail[i].quaternion)
     }
 
     const flutter = wind.gust * .005 + smooth(airspeed, 6, 21) * .008
     const opacity = damp('trail', glide ? smooth(airspeed, 7, 19) * .61 + abs(bank) * .46 : 0, 20)
-    const strideWave = cos(gait)
     for (const { side, s, shoulder } of limbs) {
       const earTwitch = sin(15 * time + s) * smooth(sin(2.52 * time + 1.5 * s), .78, 1)
       b['Ear' + side].rotation.set(-.51 * wing - .61 * dive - .32 * coil - .24 * jump - .18 * bound
@@ -510,55 +700,117 @@ export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOpt
       // the curved lash remains visible at the apex of a smile or blink.
       lid.position.z = lower.position.z = rest[lid.name].z - rest.Head.z - .207 * smooth(closed, .74, .965)
       b['Smile' + side].scale.setScalar(max(.001, smooth(closed, .66, .955)))
-      shoulder.rotation.z = s * (.112 * shoulders - .09 * wing) + .105 * bank
+      shoulder.position.y = rest[shoulder.name].y - rest.Chest.y - .145 * (swim + bound)
+      // Let the scapula reach ventrally on descents so the planted palm
+      // stays within the two-link reach even at the start of stance.
+      shoulder.position.z = rest[shoulder.name].z - rest.Chest.z + .105 * swim - .32 * min(0, hill) * bound
+      shoulder.rotation.z = s * (.112 * shoulders - .09 * wing - .27 * swim) + .105 * bank
     }
     root.updateMatrixWorld(true)
+    if (walk || glide) {
+      const liftHead = ground + .19 - head.matrixWorld.elements[13]
+      if (liftHead > 0) {
+        pelvis.position.y += liftHead
+        pelvis.updateMatrixWorld(true)
+      }
+    }
     for (const limb of limbs) {
-      const { side, s, thigh, shoulder, upper, mid, edge } = limb
+      const { side, s, thigh, shoulder, upper, wrist, mid, edge } = limb
       const stepPhase = state.phase + (side === 'L' ? 0 : 1)
-      const paw = footprint(stepPhase, step)
-      const fore = footprint(stepPhase + .88, step)
-      const grab = handOver * s
+      const paw = footprint(stepPhase, trotStep)
+      const hind = boundingPaw(hop - .5 - (s > 0 ? .015 : 0), false)
+      const fore = boundingPaw(hop - (s < 0 ? .07 : 0), true)
+      const hand = grip(climbPhase + (s > 0 ? 0 : .5))
+      const toe = grip(climbPhase + (s > 0 ? .56 : .06))
+      const strokePhase = paddleBeat + (s > 0 ? 0 : PI)
       const inside = max(0, -bank * s), outside = max(0, bank * s)
       // Root-space contacts are transformed back into pelvic coordinates.
       // Solve Y on the local ground, even when the pelvis pitches and rolls.
-      const footZ = paw.forward * moving - .086 * bound
-      sample.set(s * .197, 0, footZ).applyMatrix4(root.matrixWorld)
-      const level = clamp(surface(sample.x, sample.z) - ground, -.125, .125)
-      target.set(s * .197, .105 + level + paw.lift * moving * (.128 + .096 * bound), footZ)
+      // As the thigh folds up, sweep the toes around the haunch, then bring
+      // both soles back under the hips before contact.
+      const pass = .024 * smooth(paw.lift, .26, .8)
+      const footX = s * mix(mix(.197, .096 + pass, moving), .145 + .045 * hind.gather, bound)
+      const footZ = mix(paw.forward * moving, hind.forward, bound)
+      const footLift = mix(paw.lift * moving, hind.lift, bound)
+      sample.set(footX, 0, footZ).applyMatrix4(root.matrixWorld)
+      const level = clamp(surface(sample.x, sample.z) - ground, -.35, .35)
+      target.set(footX, .105 / normal.y + level + footLift * (.078 + .118 * bound), footZ)
         .sub(pelvis.position).applyQuaternion(invBody).sub(thigh.position)
-      end.copy(invBody)
-      end.multiply(angles(.24 * moving * paw.lift, 0, 0))
+      end.copy(invBody).multiply(groundFrame).multiply(angles(.24 * footLift, 0, 0))
       target.lerp(aux.set(s * .063, -.151, .413), sit)
       target.lerp(aux.set(s * .097, -.257, .14), ride)
-      target.lerp(aux.set(s * .116, -.21 + .164 * grab, .266), climb)
-      target.lerp(aux.set(s * .119, -.068 + .055 * s, .335), mantle)
-      target.lerp(aux.set(s * .104, -.254 + .083 * sin(time * 7 + s * 1.57), -.24), swim)
+      if (climb > .0001) {
+        const reach = .46 + toe.along, gap = .105 + toe.lift
+        target.lerp(aux.set(s * (.144 + .32 * toe.lift), reach * alongY + gap * alongZ,
+          wallZ + reach * alongZ - gap * alongY).sub(pelvis.position).applyQuaternion(invBody).sub(thigh.position), climb)
+        end.slerp(relative.copy(invBody).multiply(angles(incline - PI / 2, 0, 0)), climb)
+      }
+      target.lerp(aux.set(s * .08, -.066 - .24 * overLip + s * .096, .367 - .22 * overLip), mantle)
+      if (vault > 0) {
+        const stepOver = climbing ? 0 : smooth(summit, .014 + .02 * s, .105 + .02 * s)
+        target.lerp(aux.set(s * .156, lipHeight - .146 + .28 * stepOver + .075 * s,
+          lipZ - .115 + .215 * stepOver).sub(pelvis.position).applyQuaternion(invBody).sub(thigh.position), vault)
+        end.slerp(relative.copy(invBody).multiply(angles((stepOver - 1) * PI / 2, 0, 0)), vault)
+      }
+      if (swim > .0001) {
+        target.lerp(aux.set(s * .153, -.265 + .075 * sin(strokePhase) + waterline,
+          -.49 + .05 * cos(strokePhase)).sub(pelvis.position).applyQuaternion(invBody).sub(thigh.position), swim)
+        end.slerp(relative.copy(invBody).multiply(angles(.28 + .13 * cos(strokePhase), s * PI, 0)), swim)
+      }
       target.lerp(aux.set(s * .107, -.277 - .25 * kick + .16 * spin, .113 + .156 * spin), jump)
       target.lerp(aux.set(s * (.405 - .148 * dive - .036 * inside), -.393 - .068 * dive, -.03 * flare), spread)
       end.slerp(angles(.68 + .38 * dive, s * .089, 0), spread)
       end.slerp(angles(.42 - .61 * spin, 0, 0), jump)
-      end.slerp(angles(-.32, 0, 0), climb)
       pole.set(s * .205, .07, 1).lerp(aux.set(s * .347, .082, 1).applyQuaternion(invBody), bound)
+      pole.lerp(aux.set(s * .86, .82, .27), climb).lerp(aux.set(s * .45, -1, .1).applyQuaternion(invBody), swim)
       limb.legIK(target, pole, end)
-      limb.foot.rotation.x = .138 * paw.lift * moving + .235 * swim
+      limb.foot.rotation.x = .138 * footLift * (1 - climb) + .12 * swim
 
-      const swingZ = -.239 * s * strideWave * moving
-      target.set(s * (.121 + .177 * shock), -.507 + .041 * moving + .099 * shock, .188 + swingZ)
-      end.copy(angles(-.08, 0, -s * 1.24))
-      if (bound > .0001) {
-        aux.set(s * .351, .187 + fore.lift * .211, .401 + fore.forward)
-        root.localToWorld(aux)
-        shoulder.worldToLocal(aux)
-        target.lerp(aux.sub(upper.position), bound)
-        shoulderFrame.copy(root.quaternion).invert().multiply(shoulder.getWorldQuaternion(orientation)).invert()
-        end.slerp(shoulderFrame.multiply(angles(0, 0, -s * 1.33)), bound)
+      // Root-space targets keep the wrists close together while the ribcage
+      // counter-rotates. Hand axes in the bind pose point laterally outwards.
+      shoulder.getWorldQuaternion(shoulderFrame).invert().multiply(root.quaternion)
+      const armSpace = (x: number, y: number, z: number) => {
+        aux.set(x, y, z).applyMatrix4(root.matrixWorld)
+        return shoulder.worldToLocal(aux).sub(upper.position)
       }
+      const palm = (x: number, z: number) => relative.copy(shoulderFrame).multiply(angles(x, 0, z * s))
+      target.set(s * (.121 + .177 * shock), -.507 + .099 * shock, .188)
+      end.copy(angles(-.08, 0, -s * 1.24))
+      if (moving > .0001) {
+        target.lerp(armSpace(s * .102, height + .205 + .024 * s * sin(gait) + .01 * breath,
+          .46 + .041 * s * strideWave), moving)
+        end.slerp(palm(-.39 + .085 * s * sin(gait), -1.49), moving)
+      }
+      if (bound > .0001) {
+        const foreX = s * .096
+        sample.set(foreX, 0, fore.forward).applyMatrix4(root.matrixWorld)
+        const floorY = surface(sample.x, sample.z) - root.position.y
+        target.lerp(armSpace(foreX, floorY + min(.049, .0445 / normal.y) + .221 * fore.lift, fore.forward), bound)
+        end.slerp(relative.copy(shoulderFrame).multiply(groundFrame)
+          .multiply(angles(PI / 2 + .39 * fore.lift, 0, s * PI / 2)), bound)
+      }
+      wrist.scale.z = 1 - .36 * bound * (1 - fore.lift)
       target.lerp(aux.set(s * .055, -.352, .262), sit)
-      target.lerp(aux.set(s * .114, .146 + .34 * grab, .442), climb)
-      target.lerp(aux.set(s * .043, -.21, .516), mantle)
-      target.lerp(aux.set(s * (.22 + .26 * cos(time * 5 + s)), -.155, .39 * sin(time * 5 + s)), swim)
-      end.slerp(angles(0, -s * 1.36, s * .44), max(climb, mantle))
+      if (climb > .0001) {
+        const reach = 1.007 + hand.along, gap = .068 + hand.lift
+        target.lerp(armSpace(s * (.35 + .38 * hand.lift), reach * alongY + gap * alongZ,
+          wallZ + reach * alongZ - gap * alongY), climb)
+        end.slerp(palm(incline, PI / 2), climb)
+      }
+      if (mantle > .0001) {
+        target.lerp(aux.set(s * .043, -.21, .516), mantle)
+        end.slerp(palm(PI / 2, PI / 2), mantle)
+      }
+      if (brace > 0) {
+        target.lerp(armSpace(s * .254, lipHeight + .068, lipZ + .082), brace)
+        end.slerp(palm(PI / 2, PI / 2), brace)
+      }
+      if (swim > .0001) {
+        const strokeZ = .52 + .15 * cos(strokePhase) + .012 * sin(2 * strokePhase)
+        const strokeY = -.48 - .082 * sin(strokePhase) - .013 * cos(strokePhase)
+        target.lerp(armSpace(s * .152, strokeY + waterline, strokeZ), swim)
+        end.slerp(palm(PI / 2 + .52 + .44 * sin(strokePhase), PI / 2), swim)
+      }
       target.lerp(aux.set(-s * .128 + .16 * s * sin(stroke), -.165 + .12 * s * cos(stroke), .409 + .196 * cos(stroke)), row)
       target.lerp(aux.set(s * .172, -.39 + s * .11, .228 + .16 * s), sail)
       end.slerp(angles(.14, -s * 1.25, 0), ride)
@@ -594,7 +846,18 @@ export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOpt
         aux.sub(pivot.copy(b['HandTool' + side].position).applyQuaternion(end))
         target.lerp(aux, pose.rally ? 1 : row)
       }
-      limb.armIK(target, pole.set(s * (.289 - .33 * wing), -.408 + .26 * wing, -1), end)
+      pole.set(s * (.289 - .33 * wing), -.408 + .26 * wing, -1)
+      pole.lerp(aux.set(s * .84, -.88, -.28).applyQuaternion(shoulderFrame), trot)
+      pole.lerp(aux.set(s * 1.1, -.35, -.5 + .48 * compress).applyQuaternion(shoulderFrame), bound)
+      pole.lerp(aux.set(s * (.57 + 3 * hand.lift), -.72, -.47), climb)
+      pole.lerp(aux.set(s * .64, -1, -.46).applyQuaternion(shoulderFrame), swim)
+      if (beaching) {
+        // Clamp the blended stroke in world space before solving the elbow.
+        sample.copy(target).add(upper.position).applyMatrix4(shoulder.matrixWorld)
+        sample.y = max(sample.y, surface(sample.x, sample.z) + .045)
+        target.copy(shoulder.worldToLocal(sample)).sub(upper.position)
+      }
+      limb.armIK(target, pole, end)
 
       // Collapse width around each membrane control's own pivot, keeping
       // the leading and trailing seams locked to the actual IK chains.
@@ -605,36 +868,70 @@ export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOpt
       // Keep the last fold medial to the shin during the recovery stroke.
       // At full spread the same patch continues the dorsal camber.
       const fold = b['PatagiumFold' + side]
-      fold.position.set(s * mix(.164, .562 - .136 * dive, spread),
+      fold.position.set(s * mix(.145, .562 - .136 * dive, spread),
         mix(.422, .318 - .142 * dive, spread) - rest.Pelvis.y,
         mix(-.011, -.034, spread) - .058 * bulge + .39 * ripple)
-      fold.scale.set(.18 + .82 * width, .33 + .67 * spread - .16 * dive, .45 + .55 * spread)
+      fold.scale.set(.06 + .94 * width, .33 + .67 * spread - .16 * dive, .45 + .55 * spread)
       for (const control of [mid, edge]) {
         const rim = control === edge
         const home = rest[control.name]
-        const foldX = (rim ? .314 : .282) - .038 * bound - .032 * sit
         const foldY = (rim ? .481 : .552) + .054 * moving * s * strideWave + .046 * sit
         control.position.set(
-          mix(s * foldX, home.x - s * (.132 * dive + .036 * inside), wing),
+          mix(s * .145, home.x - s * (.132 * dive + .036 * inside), wing),
           mix(foldY, home.y + .024 - .255 * dive + .053 * flare, wing) - rest.Spine.y,
           mix(rim ? -.125 : -.112, home.z, wing) - (rim ? .045 : .097) * bulge
             + (rim ? ripple : .52 * flutter * pressure * cos(flutterPhase + .39)))
-        control.scale.set(.23 + .77 * width, .72 + .28 * wing - .25 * dive, 1)
+        control.scale.set(.06 + .94 * width, .72 + .28 * wing - .25 * dive, 1)
       }
     }
     root.updateMatrixWorld(true)
+    if (beaching) {
+      // A steep bank can put the target beyond the two-link reach. Preserve
+      // bone lengths and lift only by the residual measured after FK.
+      let lift = 0
+      for (const limb of limbs) {
+        sample.setFromMatrixPosition(limb.wrist.matrixWorld)
+        lift = max(lift, surface(sample.x, sample.z) + .04 - sample.y)
+      }
+      if (lift > 0) {
+        pelvis.position.y += lift
+        pelvis.updateMatrixWorld(true)
+      }
+    }
     skeleton.update()
     groundPoint.set(p.x, ground, p.z)
-    bodyShadow(groundPoint, ground, normal, dt, max(0, p.y - ground))
+    bodyShadow(groundPoint, ground, normal, dt, max(0, p.y - ground), 1 - .68 * swim)
     for (const limb of limbs) {
       limb.trail(limb.wrist, seconds, opacity, discontinuity)
       sample.setFromMatrixPosition(limb.foot.matrixWorld)
       const level = clamp(surface(sample.x, sample.z), ground - .25, ground + .25)
-      limb.shadow(sample, level, normal, dt, max(0, sample.y - level - .066))
+      limb.shadow(sample, level, normal, dt, max(0, sample.y - level - .066), 1 - max(climb, swim))
     }
-    prev = { t: seconds, x: p.x, y: p.y, z: p.z, yaw: p.yaw, vy: p.vy, mode: p.mode, speed: airspeed }
+    prev = { t: seconds, x: p.x, y: p.y, z: p.z, yaw: p.yaw, vy: p.vy, mode: p.mode, speed: airspeed, seated: !!seated }
     // Fire after FK, so the callback can sample the just-planted paw.
-    for (const side of contacts) config.onFootstep?.(side, contactSpeed)
+    if (config.onFootstep) for (const side of contacts) {
+      if (climbing) {
+        // Test the newly planted wrist and its diagonal supporting foot
+        // against the actual face, not the extrapolated IK plane.
+        const reachesRock = (bone: THREE.Bone) => {
+          sample.setFromMatrixPosition(bone.matrixWorld)
+          for (let i = 0; i <= 4; i++) {
+            const d = i * .08
+            if (surface(sample.x + d * sin(facing), sample.z - d * cos(facing)) >= sample.y - .075) return true
+          }
+          return false
+        }
+        if (!p.floor || !(reachesRock(b['Wrist' + side]) || reachesRock(side === 'L' ? b.FootR : b.FootL))) continue
+      } else if (walk) {
+        // A crossfade or a dropped frame can skip the actual support pose.
+        // Never sound a contact for a paw that is still in the air.
+        const fore = side === 'L' && bound > .5
+        sample.setFromMatrixPosition(b[(fore ? 'Wrist' : 'Foot') + side].matrixWorld)
+        const gap = fore ? min(.049, .0445 / normal.y) : .066 / normal.y
+        if (abs(sample.y - surface(sample.x, sample.z) - gap) > .02) continue
+      }
+      config.onFootstep(side, contactSpeed)
+    }
   }
 
   function dispose() {
@@ -642,13 +939,13 @@ export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOpt
     skeleton.dispose()
     for (const [source, material] of paints) if (source !== material) material.dispose()
     for (const node of [...root.children, ...toolSocket.children]) {
-      if (node instanceof THREE.Mesh && node.name.match(/^(Wingtip|PawShadow|BodyShadow|FishingRod)/)) {
+      if (node instanceof THREE.Mesh && node.name.match(/^(Wingtip|PawShadow|BodyShadow|FishingRod|SwimFoamRing)/)) {
         node.geometry.dispose()
         for (const m of Array.isArray(node.material) ? node.material : [node.material]) m.dispose()
       }
     }
   }
-  return { root, rig, hat, animal, toolSocket, state, setOutfits, update, dispose }
+  return { root, rig, hat, animal, toolSocket, state, setOutfits, update, reset, dispose }
 }
 
 export const createSugarGliderAvatar = sugarGliderAvatar

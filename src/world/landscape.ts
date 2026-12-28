@@ -1,13 +1,13 @@
 import * as THREE from 'three'
 import { gouache } from '../render/pixelRenderer'
+import { plantInstances, westEstuary } from './propBuilders'
 import { aqueductPath, bambooCreek, buildings, docks, flightHill, gridStride, islandIds, islands,
-  mapleCreek, road, roads, shore, smooth, terrainHeight, validateGrounding, type Position } from './islandTerrain'
-import { beam, box, cluster, group, pole, rock, seeded, sheet } from './model'
+  mapleCreek, road, shore, smooth, terrainHeight, validateGrounding, type Position } from './islandTerrain'
+import { beam, cluster, group, pole, seeded, sheet } from './model'
 import { seaBreeze } from './breeze'
 import type { Parent, XYZ } from './model'
 
 const rand = seeded(24196)
-const pick = (palette: number[]) => palette[Math.floor(rand() * palette.length)]
 const grass = new THREE.Color(0x90c94e), ochre = new THREE.Color(0xf0ce87), sand = new THREE.Color(0xffe1a6)
 const stone = new THREE.Color(0x988d76), chalk = new THREE.Color(0xc6b69a)
 
@@ -17,13 +17,24 @@ function streamDistance(x: number, z: number, course: Position[]) {
   for (let i = 1; i < course.length; i++) {
     const a = course[i - 1], b = course[i]
     const dx = b.x - a.x, dz = b.z - a.z
+    if (!dx && !dz) continue
     const t = THREE.MathUtils.clamp(((x - a.x) * dx + (z - a.z) * dz) / (dx * dx + dz * dz), 0, 1)
     best = Math.min(best, (x - a.x - t * dx) ** 2 + (z - a.z - t * dz) ** 2)
   }
   return Math.sqrt(best)
 }
 
+function bankDistance(course: Position[]) {
+  const area = new THREE.Box2()
+  for (const p of course) area.expandByPoint(new THREE.Vector2(p.x, p.z))
+  area.expandByScalar(5)
+  return (x: number, z: number) => x < area.min.x || x > area.max.x || z < area.min.y || z > area.max.y
+    ? 5 : streamDistance(x, z, course)
+}
+
 export function buildLand(scene: Parent) {
+  const bamboo = bankDistance(bambooCreek), mill = bankDistance(aqueductPath)
+  const maple = bankDistance(mapleCreek), estuary = bankDistance(westEstuary)
   for (const id of islandIds) {
     const island = islands[id]
     const stride = gridStride(id)
@@ -60,10 +71,7 @@ export function buildLand(scene: Parent) {
       }
       const path = id === 'reef' ? null : road(x, z)
       if (path && path.distance < 2 && slope > .45) shade.lerp(ochre, 1 - smooth(1.02, 1.72, path.distance + accent * .12))
-      let bank = 5
-      if (x > -119 && x < -45 && z > -174 && z < -88) {
-        bank = streamDistance(x, z, x < -94 && z > -120 ? aqueductPath : bambooCreek)
-      } else if (x > 305 && x < 346 && z > 145 && z < 213) bank = streamDistance(x, z, mapleCreek)
+      const bank = id === 'main' ? Math.min(bamboo(x, z), mill(x, z), estuary(x, z)) : id === 'autumn' ? maple(x, z) : 5
       if (bank < 4.4) {
         shade.lerp(creekSand, 1 - smooth(2, 4.4, bank + accent * .16))
         shade.lerp(streamStone, 1 - smooth(.82, 2.85, bank + accent * .28))
@@ -107,28 +115,41 @@ export function buildLand(scene: Parent) {
   }
 }
 
-export function vegetation(parent: Parent) {
-  for (let column = 0; column < 46; column++) {
-    const angle = column * Math.PI / 23
-    const reef = islands.reef
-    const radius = reef.radius + shore('reef', reef.x + Math.sin(angle) * reef.radius, reef.z + Math.cos(angle) * reef.radius) - 1.9
-    const x = reef.x + Math.sin(angle) * radius, z = reef.z + Math.cos(angle) * radius
-    const height = 5 + rand() * 13
-    pole(parent, pick([0x718891, 0x9b9984, 0xafa98f, 0x809098]), x, height * .5 - .65, z, 2.43, height + 1.4, .68, 6)
-    rock(parent, 0x83954b, x, height, z, 1.55, .63, 1.54)
-  }
-  for (const route of Object.values(roads)) for (const point of route) {
-    const angle = rand() * 2 * Math.PI, radius = 2.1 + rand() * 2
-    const x = point.x + Math.sin(angle) * radius, z = point.z + Math.cos(angle) * radius
-    const path = road(x, z)
-    if (path.distance < 1.9 || path.distance > 3.6 || path.stairs || point.y < 3) continue
-    for (let blade = -1; blade < 2; blade++) {
-      const east = x + .10 * blade
-      const ground = validateGrounding(east, z, .12, .09)
-      if (!ground.ok || Math.abs(ground.baseY - point.y) > .6) continue
-      rock(parent, pick([0xf0d557, 0xdbe663, 0x689735]), east, ground.baseY + .10, z, .052, .23, .05).rotation.z = -.39 * blade
+export function vegetation(scene: Parent) {
+  const reef = islands.reef, random = seeded(3097)
+  const crags: THREE.Matrix4[] = [], stones: THREE.Matrix4[] = []
+  const rock = new THREE.Object3D()
+  // Follow each inlet's actual waterline. A submerged shelf and occasional
+  // foreground stone break up the taller, landward bedding planes.
+  for (let i = 0; i < 46; i++) {
+    const angle = (i + random() * .55) * Math.PI / 23
+    const dx = Math.sin(angle), dz = Math.cos(angle)
+    const radius = reef.radius + shore('reef', reef.x + dx * reef.radius, reef.z + dz * reef.radius)
+    for (let j = 0; j < 2 + Number(i % 3 === 0); j++) {
+      const r = radius + [-1.7, -.35, .44][j] + random() * .55
+      const offset = (random() - .5) * 2.6
+      rock.position.set(reef.x + dx * r + dz * offset, -.52 - random() * .5, reef.z + dz * r - dx * offset)
+      rock.rotation.set((random() - .5) * .24, angle + (random() - .5) * .97, (random() - .5) * .21)
+      const height = j === 0 ? 3.5 + 4.5 * random() : j === 1 ? 1.1 + 2.2 * random() : .9 + random()
+      rock.scale.set(1.08 + random() * .82, height, .95 + random() * .58)
+      rock.updateMatrix()
+      ;(j === 2 ? stones : crags).push(rock.matrix.clone())
     }
   }
+  const pier = docks[0], beach: THREE.Matrix4[] = []
+  for (const side of [-1, 1]) for (let i = 0; i < 8; i++) {
+    const x = pier.x + side * (4.4 + 1.51 * i), z = pier.start + 1.65 - i * .14
+    const site = validateGrounding(x, z, .9, .24)
+    if (!site.ok) continue
+    rock.position.set(x, site.minY - .18, z)
+    rock.rotation.set(0, random() * Math.PI, 0)
+    rock.scale.set(.83 + random() * .32, .46 + random() * .29, .72)
+    rock.updateMatrix()
+    beach.push(rock.matrix.clone())
+  }
+  plantInstances(scene, 'LayeredCliffRock', crags)
+  plantInstances(scene, 'MossRock', stones)
+  plantInstances(scene, 'MossRock', beach)
 }
 
 export function skyline(parent: Parent) {
@@ -142,27 +163,13 @@ export function skyline(parent: Parent) {
       cluster(root, 0xffffff, (rand() - .5) * width, layer * height * .2, rand() * 35, size * 1.25, size, size, true)
     }
     for (let ledge = 0; ledge < 4; ledge++) {
-      rock(root, 0x548ca1, rand() * 140 - 70, -root.position.y, 40 + rand() * 39, 48, 8 + rand() * 21, 28)
+      cluster(root, 0x548ca1, rand() * 140 - 70, -root.position.y, 40 + rand() * 39, 48, 8 + rand() * 21, 28)
     }
   }
 }
 
 export function portDetails(parent: Parent) {
-  const { post } = buildings, pier = docks[0]
-  for (const side of [-1, 1]) {
-    for (let i = 0; i < 8; i++) {
-      const x = pier.x + side * (4.4 + 1.51 * i), z = pier.start + 1.65 - i * .14
-      const site = validateGrounding(x, z, .9, .24)
-      if (site.ok) rock(parent, pick([0xcebe9e, 0xada997, 0xe2d4ae]), x, site.baseY - .28, z, 1.03, .74, .78).rotation.y = rand()
-    }
-    for (let i = 0; i < 3; i++) {
-      const x = post.x + side * (6.8 + i * 1.46), z = post.z + 1.9 + rand() * .27
-      const site = validateGrounding(x, z, .72, .12)
-      if (!site.ok) continue
-      box(parent, 0xbd7844, x, site.baseY + .39, z, 1.14, .81, .79)
-      for (const band of [-1, 1]) box(parent, 0xf5bd76, x + band * .39, site.baseY + .41, z, .085, .83, .83)
-    }
-  }
+  const { post } = buildings
   const cord = (i: number): XYZ => [post.x + (i - 8) * 1.37, post.y + 7.4 - Math.sin(i * Math.PI / 16) * 2, post.z + 5.6 - i * .04]
   for (let index = 0; index <= 16; index++) {
     const [x, y, z] = cord(index)

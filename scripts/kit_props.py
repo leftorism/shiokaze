@@ -1,7 +1,7 @@
 """Island workshop, in metres. Coordinates are Y up, Z towards the player.
 
 Run Blender 4.5 in background, factory startup, with TEMP, TMP and
-BLENDER_USER_CONFIG set to <project>/.blender-tmp/props. No dependency on
+BLENDER_USER_CONFIG set to <project>/.blender-tmp/v21_assets/props. No dependency on
 the other kit generators or on a .blend file. The export is checked on disk.
 """
 import json
@@ -14,13 +14,14 @@ from functools import lru_cache
 from math import cos, sin, pi, tau, sqrt
 from pathlib import Path
 
+import runpy
 import bpy
 import bmesh
 from mathutils import Vector as V, Euler, Matrix
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = ROOT / 'public' / 'models' / 'props.glb'
-TEMP_DIR = ROOT / '.blender-tmp' / 'props'
+TEMP_DIR = ROOT / '.blender-tmp' / 'v21_assets' / 'props'
 MODELS = ('Signboard', 'SketchEasel', 'DockBell', 'PinwheelFlower', 'ChimeStand',
           'PuffFruit', 'SilverPlume', 'AmberPinecone', 'SeaGlass', 'TreasureChest',
           'HagoitaPaddle', 'Shuttlecock', 'BreezeRing')
@@ -991,12 +992,17 @@ def main():
                     pinecone,glass,chest,paddle,shuttle,breeze):
         builder()
     bake()
+    final_path = TARGET
+    tmp_path = Path(__file__).resolve().parents[1] / '.blender-tmp' / 'v21_assets' / final_path.name
+    tmp_path.parent.mkdir(parents=True, exist_ok=True)
+    runpy.run_path(str(Path(__file__).with_name('gouache_atlas.py')))['bake_scene']('props')
     result = bpy.ops.export_scene.gltf(
-        filepath=str(TARGET),export_format='GLB',export_yup=True,
+        filepath=str(tmp_path),export_format='GLB',export_yup=True,
         export_animations=False,export_cameras=False,export_lights=False,
-        export_vertex_color='ACTIVE',export_texcoords=False,export_extras=False)
+        export_vertex_color='ACTIVE',export_texcoords=True,export_extras=False)
     assert result=={'FINISHED'}
-    verify(TARGET)
+    verify(tmp_path)
+    os.replace(tmp_path, final_path)
 
 
 if __name__=='__main__':

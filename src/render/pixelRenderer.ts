@@ -21,6 +21,39 @@ const lightSpace = { value: new THREE.Matrix4() }
 const standingRoof = { value: new THREE.Vector4(...noRoof) }
 const playerFootY = { value: 0 }
 const subject = { value: new THREE.Vector3() }
+
+// Each 16px slot repeats its 8px study twice, including the same half-period
+// guard on all four sides as the 512px production slots.
+function createFallbackGouacheAtlas() {
+  const bytes = new Uint8Array(64 * 32 * 4)
+  for (let y = 0; y < 32; y++) for (let x = 0; x < 64; x++) {
+    const tile = (y >> 4) * 4 + (x >> 4)
+    const u = (x % 8) * Math.PI / 4, v = (y % 8) * Math.PI / 4
+    const stroke = Math.sin(u + tile + 2 * Math.cos(v)) * Math.cos(v * 2 - u)
+    const dry = Math.sin((tile % 3 + 1) * u + 3 * v + tile)
+    const value = Math.round(243 + 8 * stroke + 4 * dry)
+    bytes.set([value, value, value - 2, 255], (y * 64 + x) * 4)
+  }
+  return prepareAtlas(new THREE.DataTexture(bytes, 64, 32))
+}
+
+function prepareAtlas(texture: THREE.Texture) {
+  // The PNG stores linear pigment multipliers in top-to-bottom row order.
+  texture.colorSpace = THREE.NoColorSpace
+  texture.flipY = false
+  texture.wrapS = texture.wrapT = THREE.ClampToEdgeWrapping
+  texture.minFilter = THREE.LinearMipmapLinearFilter
+  texture.magFilter = THREE.LinearFilter
+  texture.generateMipmaps = true
+  texture.needsUpdate = true
+  return texture
+}
+const fallbackAtlas = createFallbackGouacheAtlas()
+const gouacheAtlas = { value: fallbackAtlas }
+export function setGouacheAtlas(texture: THREE.Texture = fallbackAtlas) {
+  gouacheAtlas.value = texture === fallbackAtlas ? fallbackAtlas : prepareAtlas(texture)
+}
+
 export const noiseGLSL = `
   float hash21(vec2 point){
     vec3 cell=fract(vec3(point.xyx)*vec3(.1031,.1030,.0973));
@@ -65,26 +98,55 @@ export function swayDepthMaterial() {
 }
 
 const materials = new Map<string, THREE.ShaderMaterial>()
-export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud' | 'painted' = 'solid', occluder = kind === 'leaves') {
-  const key = `${tint}-${kind}-${occluder}`
+export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud' | 'painted' = 'solid',
+  occluder = kind === 'leaves', groundBlend = false) {
+  const key = `${tint}-${kind}-${occluder}-${groundBlend}`
   const cached = materials.get(key)
   if (cached) return cached
+  const useAtlas = kind === 'painted' || kind === 'leaves'
   const material = new THREE.ShaderMaterial({
     vertexColors: kind === 'land' || kind === 'painted',
     side: kind === 'painted' ? THREE.DoubleSide : THREE.FrontSide,
-    defines: occluder ? { CAMERA_OCCLUDER: 1 } : {},
+    defines: {
+      ...(occluder && { CAMERA_OCCLUDER: 1 }),
+      ...(useAtlas && { USE_GOUACHE_ATLAS: 1 }),
+      ...(groundBlend && { GROUND_BLEND: 1 }),
+    },
     uniforms: { ...daylight.uniforms, time, mist, breeze, shadowMap, lightSpace, subject, playerFootY, standingRoof, sun: { value: sun }, tint: { value: new THREE.Color(tint) },
+      ...(useAtlas && { gouacheAtlas }),
       sway: { value: kind === 'leaves' ? 1 : 0 }, cloud: { value: kind === 'cloud' ? 1 : 0 } },
     vertexShader: `
       uniform float time, sway, cloud, glitterStrength, moonGlow;
       uniform vec2 breeze;
       uniform vec3 tint;
       varying vec3 world, pigment, norm;
+      #ifdef USE_GOUACHE_ATLAS
+        varying vec2 vAtlasUv;
+        #ifdef USE_INSTANCING
+          attribute float floraRoot;
+        #endif
+      #endif
+      #if defined(GROUND_BLEND) || defined(USE_GOUACHE_ATLAS)
+        varying float vRawLocalY;
+      #endif
       #include <skinning_pars_vertex>
       #include <morphtarget_pars_vertex>
       ${windGLSL}
       void main(){
         float rawLocalY = position.y;
+        #ifdef USE_GOUACHE_ATLAS
+          vAtlasUv = uv;
+        #endif
+        #ifdef GROUND_BLEND
+          vRawLocalY = rawLocalY;
+        #elif defined(USE_GOUACHE_ATLAS)
+          // Forest batches reuse the default material. A height above the
+          // entire contact band leaves all unmarked meshes untouched.
+          vRawLocalY = 1.0;
+          #ifdef USE_INSTANCING
+            if (floraRoot > .5) vRawLocalY = rawLocalY;
+          #endif
+        #endif
         #include <morphinstance_vertex>
         #include <beginnormal_vertex>
         #include <morphnormal_vertex>
@@ -126,6 +188,41 @@ export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud
       uniform float mist, cloud, moonGlow, playerFootY;
       varying vec3 world, pigment, norm;
       ${noiseGLSL}
+      #if defined(GROUND_BLEND) || defined(USE_GOUACHE_ATLAS)
+        varying float vRawLocalY;
+      #endif
+      #ifdef USE_GOUACHE_ATLAS
+        varying vec2 vAtlasUv;
+        uniform sampler2D gouacheAtlas;
+        vec3 paintBrush(inout vec3 normal, float camDist) {
+          // ShaderMaterial supplies (0,0) when a procedural mesh has no UVs.
+          if (abs(vAtlasUv.x) + abs(vAtlasUv.y) < 1e-4) return vec3(1.0);
+          float tileId = clamp(floor(vAtlasUv.x / 32.0), 0.0, 7.0);
+          vec2 localUv = vec2(vAtlasUv.x - tileId * 32.0, vAtlasUv.y);
+          float col = mod(tileId, 4.0);
+          float row = floor(tileId / 4.0);
+          vec2 slotOrigin = vec2(col * 0.25, row * 0.5);
+          vec2 slotScale = vec2(0.25, 0.5);
+          vec2 wrapped = fract(localUv);
+          vec2 atlasUv = slotOrigin + (0.25 + 0.5 * wrapped) * slotScale;
+          // Differentiate the continuous coordinates across every repeat.
+          vec2 dUx = dFdx(localUv) * 0.5 * slotScale;
+          vec2 dUy = dFdy(localUv) * 0.5 * slotScale;
+          vec3 texBrush = textureGrad(gouacheAtlas, atlasUv, dUx, dUy).rgb;
+
+          // Convert the screen-space height derivative to a surface gradient.
+          // Bound its slope at silhouettes and keep the shadow bias geometric.
+          float height = dot(texBrush, vec3(.2126, .7152, .0722));
+          vec3 dx = dFdx(world), dy = dFdy(world);
+          vec3 across = cross(dy, normal), along = cross(normal, dx);
+          float area = dot(dx, across);
+          vec3 slope = (across * dFdx(height) + along * dFdy(height)) * sign(area);
+          slope *= .024 / max(abs(area), 1e-7);
+          float distant = smoothstep(85.0, 140.0, camDist);
+          normal = normalize(normal - (1.0 - distant) * slope / (1.0 + 6.0 * length(slope)));
+          return mix(texBrush, vec3(1.0), distant);
+        }
+      #endif
       #ifdef CAMERA_OCCLUDER
         float bayer4(vec2 pixel){
           const float thresholds[16]=float[16](0.,8.,2.,10.,12.,4.,14.,6.,3.,11.,1.,9.,15.,7.,13.,5.);
@@ -154,6 +251,10 @@ export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud
         vec3 normal=normalize(norm);
         vec3 view=normalize(cameraPosition-world);
         float dist=length(cameraPosition-world);
+        vec3 base=pigment, geometricNormal=normal;
+        #ifdef USE_GOUACHE_ATLAS
+          base *= paintBrush(normal, dist);
+        #endif
         float lambert=dot(normal,sun);
         if(cloud>.5){
           vec3 milk=mix(cloudShadow,cloudHighlight,smoothstep(-.64,.22,lambert+normal.y*.5));
@@ -175,11 +276,26 @@ export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud
         vec2 brush=world.xz+world.y*vec2(.48,.63);
         float paint=wash(brush*1.4)*.055+wash(brush*.33)*.09-.065;
         float light=lambert+paint;
-        float bands=(.22*smoothstep(-.32,-.17,light)+.52*smoothstep(.02,.14,light)+.26*smoothstep(.51,.68,light))*sunlight(normal);
-        vec3 cool=pigment*coolShadowTint+shadowLift*(.72+normal.y*.23);
-        vec3 warm=pigment*warmTint+warmLift;
+        float bands=(.22*smoothstep(-.32,-.17,light)+.52*smoothstep(.02,.14,light)+.26*smoothstep(.51,.68,light))*sunlight(geometricNormal);
+        float contactAO = 1.0;
+        #if defined(GROUND_BLEND) || defined(USE_GOUACHE_ATLAS)
+          if (vRawLocalY < .75) {
+            float stain = wash(world.xz * 1.85);
+            float rootY = vRawLocalY + (stain - .5) * .34;
+            float root = 1.0 - smoothstep(-0.35, 0.58, rootY);
+            // Linear sand, stream stone and moss from the island palette.
+            vec3 shore = mix(vec3(.47,.45,.25), vec3(1.,.75,.38), stain);
+            vec3 moss = mix(vec3(.107,.402,.175), vec3(.279,.584,.076), stain);
+            vec3 earth = mix(shore, moss, smoothstep(2.1, 3.5, world.y));
+            base = mix(base, earth, root * (.36 + stain * .18));
+            contactAO = 1.0 - .24 * (1.0 - smoothstep(-.19, .27, rootY));
+          }
+        #endif
+        vec3 cool=base*coolShadowTint+shadowLift*(.72+normal.y*.23);
+        vec3 warm=base*warmTint+warmLift;
         vec3 color=mix(cool,warm,bands)*(1.+paint);
         color+=pow(1.-clamp(dot(normal,view),0.,1.),3.)*max(0.,lambert)*rimTint;
+        color *= contactAO;
         color*=mix(vec3(1.),vec3(.47,.54,.71),moonGlow);
         float peak=max(color.r,max(color.g,color.b));
         if(peak>.76 && dist<58.){
@@ -192,6 +308,7 @@ export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud
         gl_FragColor=vec4(color,1.);
       }`,
   })
+  if (useAtlas) Object.assign(material.defaultAttributeValues, { floraRoot: [0] })
   materials.set(key, material)
   return material
 }

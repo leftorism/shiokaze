@@ -19,13 +19,19 @@ Windows 双击「启动游戏.cmd」可自动打开浏览器。请保留服务�
 存档保存在浏览器当前站点，换浏览器或端口会使用不同存档。退出时关闭游戏标签，再按 Ctrl+C 关闭服务。
 
 蜜袋鼯·禾风的五倍四季群岛覆盖 1100m × 1100m。按 E 与松伯交谈，领主风铃与船铃匙。
+沿着溪水，从高山涌泉岩窟经五级飞瀑走到西峡入海口。山间有 5 处悬崖攀爬捷径，群岛上有 16 位岛民与旅人等你相遇。
+近看脚边的草苔，水彩晕染来自随游戏提供的 2048 × 1024 手绘水粉图集 gouache_atlas.png。
 四大工具逐步获赠。小浪送羽子板，波波送竹钓竿，茶婶或阿澈送青芦苇笛。
 6 条邻里委托会改变岛上风景，180m 云顶天风台挂铃时最多能听到七声部合奏。
 WASD 移动，地面按 Shift 奔跑。空格跳跃，按住 W+空格巡航滑翔，A/D 转向，Shift 主动俯冲，S 拉升，J 旋尾。
+加速时，禾风从前倾小跑转为四足弹跳奔跑。攀岩时对角伸爪，浮水时身体舒展成流线，身后溅起浪花。
+左上角常驻风绒体力读数。攀岩或旋尾时，留意身旁的环形体力轮，回满后它会渐隐。
 挂铃后沿五枚金环盘旋滑翔回汐见港。E 互动、登船或上岸，R 吹笛，F 抛竿，见「！」按 F、空格或 E 提竿。
 Tab 翻开 3 页和纸手账，内有群岛旅图、邻里书信和领竿后展开的和纸鱼拓。方向键翻页，Esc 返回或暂停。
+新旅程的旅图只标出汐风本岛。每登上一座外岛，旅图就会添上它的名字。
 菜单和对话用 Tab 或 Shift+Tab 移动焦点，T 切天光，F1 切画风。拖动鼠标环视，滚轮调整远近。
 进度写入 shiokaze.journey.2。首次建立时只读继承 v1 的 shiokaze.journey.1 画风、音量、静音设置和鱼拓，保留原档。
+继续已有的 v2 旅程时，旧版地图坐标会自动安全回退到附近已到访的外岛码头或汐见港，保留工具和故事进度。
 切后台或退出时记住探索格和最近安全位置。看到另一标签页已更新的提示时，请刷新本页。
 """ % VERSION
 
@@ -61,6 +67,7 @@ def verify(kind):
         prefix = 'models/' if kind == 'web' else 'public/models/'
         for model in (ROOT / 'public/models').glob('*.glb'):
             assert archive.read(prefix + model.name) == model.read_bytes(), model.name
+        assert archive.read(prefix + 'gouache_atlas.png') == (ROOT / 'public/models/gouache_atlas.png').read_bytes(), 'gouache_atlas.png'
         assert not any(BLOCKED.intersection(Path(name).parts) for name in names
                        if name != 'release/RELEASE_NOTES.md')
         expected = set()
@@ -68,7 +75,7 @@ def verify(kind):
             assert archive.read(name) == data, name
             expected.add(name)
         assert set(names) == expected
-        print(kind, len(names), 'entries, 9 GLBs, all files byte-verified')
+        print(kind, len(names), 'entries, 9 GLBs + gouache atlas, all files byte-verified')
 
 
 def checksums():

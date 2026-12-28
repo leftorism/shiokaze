@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  GhibliComposer, createIslandReverb, islandScores, midiToHz, themeFor,
+  GhibliComposer, createIslandReverb, islandScores, midiToHz, ringIslandNotes, themeFor,
 } from '../src/audio/ghibliComposer'
 import type { MusicContextState, MusicTheme } from '../src/audio/ghibliComposer'
 
@@ -123,6 +123,9 @@ const routes: [MusicContextState, MusicTheme][] = [
   [{ island: '汐风内海', area: '青岚海峡' }, 'harbor'],
   [{ island: 'reef', area: '白鸥灯台' }, 'harbor'],
   [{ area: '夏滨球场' }, 'harbor'],
+  [{ island: 'east' }, 'east'],
+  [{ island: '鸣砂东岛', area: '鸣砂浅湾' }, 'east'],
+  [{ area: '白垩海风风车塔' }, 'east'],
   [{ area: '石垣茶畑' }, 'terrace'],
   [{ area: '紫阳花崖' }, 'terrace'],
   [{ area: '风铃山道' }, 'terrace'],
@@ -142,6 +145,23 @@ const routes: [MusicContextState, MusicTheme][] = [
 ]
 
 describe('regional scores', () => {
+  it('rings five glass bells in order, then releases each fundamental and overtone', () => {
+    const audio = new MockAudio()
+    const bus = Object.assign(audio.createGain(), { context: audio.ctx }) as unknown as GainNode
+    const scale = [76, 79, 81, 84, 86]
+    ringIslandNotes(undefined, scale)
+    expect(audio.active.size).toBe(0)
+    ringIslandNotes(bus, scale)
+    expect(audio.oscillators).toHaveLength(15)
+    scale.forEach((note, i) => {
+      const tone = audio.oscillators[3 * i]
+      expect(tone.hz).toBeCloseTo(midiToHz(note))
+      expect(tone.startAt).toBeCloseTo(i * .23)
+    })
+    audio.advance(2.8)
+    expect(audio.active.size).toBe(0)
+    expect(audio.oscillators.every(o => o.disconnected === 1 && !o.onended)).toBe(true)
+  })
   it('selects by region and island, with both games taking precedence', () => {
     const { composer } = setup()
     for (const [state, expected] of routes) {
@@ -153,9 +173,9 @@ describe('regional scores', () => {
     expect(composer.getActiveTheme()).toBe('terrace')
   })
 
-  it('has six distinct themes and correctly tuned reference pitches', () => {
-    expect(Object.keys(islandScores).sort()).toEqual(['autumn', 'harbor', 'minigame', 'spring', 'summit', 'terrace'])
-    expect(new Set(Object.values(islandScores).map(s => s.title)).size).toBe(6)
+  it('has seven distinct themes and correctly tuned reference pitches', () => {
+    expect(Object.keys(islandScores).sort()).toEqual(['autumn', 'east', 'harbor', 'minigame', 'spring', 'summit', 'terrace'])
+    expect(new Set(Object.values(islandScores).map(s => s.title)).size).toBe(7)
     expect(midiToHz(69)).toBe(440)
     expect(midiToHz(60)).toBeCloseTo(261.626, 3)
     expect(islandScores.harbor.bars[0].voicing).toEqual([48, 55, 59, 62, 64])
@@ -199,7 +219,7 @@ describe('regional scores', () => {
 
 const destinations: Record<MusicTheme, MusicContextState> = {
   harbor: { area: '汐见渔港' }, terrace: { area: '风铃山道' },
-  spring: { island: 'spring' }, autumn: { island: 'autumn' },
+  spring: { island: 'spring' }, autumn: { island: 'autumn' }, east: { island: 'east' },
   summit: { area: '杉并木雾林' }, minigame: { minigame: 'rings' },
 }
 

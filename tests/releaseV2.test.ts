@@ -9,9 +9,9 @@ import { describe, expect, it } from 'vitest'
 import { libraries } from '../src/render/models'
 
 const read = (file: string) => readFileSync(file, 'utf8')
-const archives = ['shiokaze-2.3.0-web.zip', 'shiokaze-2.3.0-source.zip']
+const archives = ['shiokaze-2.4.0-web.zip', 'shiokaze-2.4.0-source.zip']
 const checkGuide = (guide: string) => {
-  for (const term of ['v2.3.0', '蜜袋鼯·禾风', '1100m × 1100m', '180m', '云顶天风台', '松伯', '主风铃',
+  for (const term of ['v2.4.0', '蜜袋鼯·禾风', '1100m × 1100m', '180m', '云顶天风台', '松伯', '主风铃',
     'W+空格', 'Shift', '巡航滑翔', '主动俯冲', '船铃匙', '竹钓竿', '羽子板', '青芦苇笛', '6 条邻里委托',
     '3 页和纸手账', 'shiokaze.journey.2', 'shiokaze.journey.1', '只读继承', '鱼拓',
     '前倾小跑', '四足弹跳奔跑', '攀岩', '对角', '浮水', '浪花', '风绒体力读数', '环形体力轮', '2048 × 1024', 'gouache_atlas.png',
@@ -20,12 +20,12 @@ const checkGuide = (guide: string) => {
   expect(guide).not.toMatch(/摄影|御朱印|博物|藏宝图|松果|海硝子|松鼠邮差|112\s*(?:米|m)|1\.0\.0|\bP\b|\bW[`\s键]*俯冲/i)
 }
 
-describe('v2.3.0 正式发行', () => {
+describe('v2.4.0 正式发行', () => {
   it('两份归档与独立计算的 SHA256SUMS 完全一致，清单没有历史版本', () => {
     const lock = JSON.parse(read('package-lock.json'))
-    expect(JSON.parse(read('package.json')).version).toBe('2.3.0')
-    expect(lock.version).toBe('2.3.0')
-    expect(lock.packages[''].version).toBe('2.3.0')
+    expect(JSON.parse(read('package.json')).version).toBe('2.4.0')
+    expect(lock.version).toBe('2.4.0')
+    expect(lock.packages[''].version).toBe('2.4.0')
     expect(readdirSync('release').filter(f => /^shiokaze-.*\.zip$/.test(f)).sort()).toEqual([...archives].sort())
     const sums = archives.map(name => {
       const hash = createHash('sha256').update(readFileSync('release/' + name)).digest('hex')
@@ -51,10 +51,13 @@ with zipfile.ZipFile(web) as w, zipfile.ZipFile(source) as s:
     assert w.read('index.html') == Path('dist/index.html').read_bytes()
     assert w.read('serve_release.mjs') == Path('scripts/serve_release.mjs').read_bytes()
     assert b'node serve_release.mjs --open' in w.read('启动游戏.cmd')
+    for folder in ('src', 'tests'):
+        files = {path.as_posix(): path for path in Path(folder).rglob('*') if path.is_file()}
+        assert set(files) == {name for name in s.namelist() if name.startswith(folder + '/')}
+        for name, path in files.items():
+            assert s.read(name) == path.read_bytes(), name
     for name in ('README.md', 'release/RELEASE_NOTES.md', 'package.json', 'package-lock.json', 'scripts/package_release.py',
-                 'tests/releaseV2.test.ts', 'src/main.ts', 'src/ui/staminaWheel.ts', 'scripts/gouache_atlas.py',
-                 'scripts/model_fittings.mjs', 'tests/staminaAndShaderV21.test.ts',
-                 'src/world/ecologyField.ts', 'scripts/kit_flora.py'):
+                 'scripts/gouache_atlas.py', 'scripts/model_fittings.mjs', 'scripts/kit_flora.py'):
         assert s.read(name) == Path(name).read_bytes(), name
     print(json.dumps({'models':[p.stem for p in models], 'guide':w.read('启动说明.txt').decode('utf-8-sig')}))
 `
@@ -104,6 +107,6 @@ with zipfile.ZipFile(web) as w, zipfile.ZipFile(source) as s:
       for (const name of archives) expect(guide).toContain(name)
     }
     const instructions = read('scripts/package_release.py').split('INSTRUCTIONS = "' + '""')[1].split('"' + '""')[0]
-    checkGuide(instructions.replace('%s', '2.3.0'))
+    checkGuide(instructions.replace('%s', '2.4.0'))
   })
 })

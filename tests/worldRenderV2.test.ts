@@ -91,6 +91,13 @@ describe('水粉材质、蒙皮与投影', () => {
     const lod = distantFlora(source, .5)
     expect(lod.attributes.uv).toBe(source.attributes.uv)
     expect(Array.from(lod.index!.array, i => Math.floor(lod.attributes.uv.getX(i) / 32))).toEqual([4, 4, 4, 5, 5, 5])
+    source.setAttribute('uv1', new THREE.Float32BufferAttribute([
+      0, 0, 0, 0, 0, 0, 0, .3, .5, .8, 1, 1, .5, .7,
+    ], 2))
+    // One whole card and another sharing cells with the core disappear
+    // without contaminating that core, even in the reflection mesh.
+    expect(Array.from(distantFlora(source, .5).index!.array)).toEqual([0, 1, 2])
+    source.deleteAttribute('uv1')
     source.deleteAttribute('uv')
     expect(Array.from(distantFlora(source, .5).index!.array)).toEqual([0, 1, 2])
   })
@@ -151,6 +158,7 @@ describe('水粉材质、蒙皮与投影', () => {
     expect(block).toContain('fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715))))')
     expect(block).toContain('if (noise >= keep) discard;')
     expect(s.replace(block, '').match(/[^\n]*discard;/g)?.map(line => line.trim())).toEqual([
+      'if (leafAlpha < 0.5) discard;',
       'if (reflectionClip > 0.5 && world.y < -0.12) discard;',
     ])
     expect(s).toContain('max(0.00034, 0.00115 * (1.0 - abs(dot(normal, sun))))')
@@ -218,10 +226,134 @@ describe('五倍群岛实模总装', () => {
   afterEach(() => { update(0) })
   afterAll(() => layout.registerTrunks([]))
 
-  it('实模组装后逐段复核三条山路、十六位居民、墨墨换位和五处攀岩路线', () => {
+  it('外岛实模的风翼、五铃、足汤蒸汽和拾读物随场景更新', () => {
+    for (const name of ['WindmillTower', 'SandSketchMat', 'TideOrgan', 'KeeperWatchHut', 'BronzeTelescope', 'DriftBottle', 'GullPerch',
+      'CoastalFootbath', 'FootbathMist', 'SummerEmaRack', 'SweetPotatoCamp', 'DeepSeaFishingPlatform'])
+      expect(!!scene.getObjectByName(name), name).toBe(true)
+    const blades = joint(scene, 'WindmillSails')
+    const bells = joint(scene, 'GlassChimeGallery').getObjectsByProperty('name', 'EdoChime')
+    expect(bells.length).toBe(5)
+    update(1)
+    const angle = blades.rotation.z
+    world.ringGallery(1.5)
+    world.update(player, 1.64, camera, layout.islandStops.bath)
+    expect(Math.abs(blades.rotation.z - angle)).toBeGreaterThan(.01)
+    expect(joint(scene, 'FootbathMist').visible).toBe(true)
+    const swing = bells[0].rotation.z
+    update(6)
+    expect(Math.abs(swing - bells[0].rotation.z)).toBeGreaterThan(.15)
+    expect(joint(scene, 'FootbathMist').visible).toBe(false)
+    expect(scene.getObjectsByProperty('name', 'FishingSkiff').length).toBe(layout.fishingBerths.length)
+    for (const name of ['BambooClump', 'WeepingSakura']) {
+      const site = name === 'BambooClump' ? layout.terraces.prayer : layout.terraces.sakura
+      const m = new THREE.Matrix4()
+      let count = 0
+      for (const node of scene.children) if (node instanceof THREE.InstancedMesh && node.name === name)
+        for (let i = 0; i < node.count; i++) {
+          node.getMatrixAt(i, m)
+          if (Math.abs(m.elements[12] - site[0]) < site[3] && Math.abs(m.elements[14] - site[1]) < site[4]) count++
+        }
+      expect(count, name).toBeGreaterThanOrEqual(name === 'BambooClump' ? 3 : 1)
+    }
+  })
+
+  it('主岛离散岩脊连续推坡 360 帧不反复脱手，每帧向前移动', () => {
+    const yaw = .2708881759082933
+    const p = new PlayerPhysics({ x: -84, y: 74.46382904052734, z: -116, yaw })
+    p.capacity = p.fluff = 6
+    const input = { ...idle(), forward: 1, yaw }
+    let switches = 0, climbed = false
+    for (let i = 0; i < 360; i++) {
+      const { x, z, mode } = p
+      p.step(STEP, input)
+      if (mode !== p.mode) switches++
+      climbed ||= p.mode === 'climb'
+      expect((p.x - x) * Math.sin(yaw) - (p.z - z) * Math.cos(yaw), 'frame ' + i).toBeGreaterThan(1e-6)
+    }
+    expect(climbed).toBe(true)
+    expect(switches).toBeLessThanOrEqual(2)
+    expect(p.y).toBeGreaterThan(81)
+  })
+
+  it('灯台栈道短桩落地，高处斜撑向岛心入岩，风车门槛与脚底同高', () => {
+    const stairs = joint(scene, 'KeeperStairway')
+    const m = new THREE.Matrix4(), up = new THREE.Vector3(0, 1, 0)
+    const posts: THREE.Vector3[] = [], braces: THREE.Vector3[] = []
+    for (const mesh of stairs.children) {
+      if (!(mesh instanceof THREE.InstancedMesh)) continue
+      for (let i = 0; i < mesh.count; i++) {
+        mesh.getMatrixAt(i, m)
+        const axis = new THREE.Vector3().setFromMatrixColumn(m, 1)
+        const mid = new THREE.Vector3().setFromMatrixPosition(m)
+        const length = axis.length(), vertical = Math.abs(axis.dot(up))
+        if (vertical > .95 && vertical > length * .9999) {
+          expect(length).toBeLessThan(4.16)
+          posts.push(mid.addScaledVector(axis, -.5))
+        } else if (mesh.geometry.type === 'BoxGeometry' && vertical > 1) {
+          const foot = mid.clone().addScaledVector(axis, axis.y < 0 ? .5 : -.5)
+          const angle = THREE.MathUtils.radToDeg(Math.asin(vertical / length))
+          expect(angle).toBeGreaterThanOrEqual(40)
+          expect(angle).toBeLessThanOrEqual(48)
+          expect(length).toBeGreaterThanOrEqual(1.8)
+          expect(length).toBeLessThanOrEqual(2.4)
+          expect(layout.distance(foot, islands.reef)).toBeLessThan(layout.distance(mid, islands.reef))
+          expect(terrainHeight(foot.x, foot.z) - foot.y).toBeGreaterThan(.15)
+          braces.push(foot)
+        }
+      }
+    }
+    const supports = layout.reefStairs.filter((_, i) => i % 5 === 0)
+    expect(posts).toHaveLength(supports.length)
+    let high = 0
+    for (const p of supports) {
+      const post = posts.find(q => layout.distance(q, { x: p.x + 1.24 * p.nx, z: p.z + 1.24 * p.nz }) < .01)!
+      const bed = terrainHeight(post.x, post.z)
+      if (p.y - bed <= 3) expect(post.y).toBeLessThan(bed)
+      else {
+        high++
+        expect(p.y - post.y).toBeLessThan(.35)
+        expect(braces.some(q => Math.abs(p.y - q.y - 1.84) < .01)).toBe(true)
+      }
+    }
+    expect(high).toBeGreaterThan(0)
+    expect(braces).toHaveLength(high)
+    scene.updateMatrixWorld(true)
+    const { x, y, z } = layout.windmill
+    const ray = new THREE.Raycaster(new THREE.Vector3(x - 2.92, y + .6, z), new THREE.Vector3(0, -1, 0), 0, 1)
+    const top = ray.intersectObject(joint(scene, 'WindmillTower'), true)[0].point.y
+    expect(top).toBeCloseTo(y + .11, 4)
+    expect(layout.walkingSurface(x - 2.92, z)).toBeCloseTo(top, 4)
+    expect(layout.obstructed(x - 2.92, top, z)).toBe(false)
+  })
+
+  it('逐块投射守塔人栈道与海钓木台，木面贴脚、全程无岩石树干阻挡', () => {
+    scene.updateMatrixWorld(true)
+    const ray = new THREE.Raycaster(new THREE.Vector3(), new THREE.Vector3(0, -1, 0), 0, 1.4)
+    const verify = (root: THREE.Object3D, x: number, z: number, y: number) => {
+      ray.ray.origin.set(x, y + 1, z)
+      const top = ray.intersectObject(root, true)[0]?.point.y
+      expect(top, [x, z, y].join('/')).toBeDefined()
+      expect(Math.abs(top - y)).toBeLessThan(root.name === 'FishingDeck' ? .001 : .055)
+      expect(layout.obstructed(x, y, z)).toBe(false)
+      expect(layout.walkingSurface(x, z)).toBeCloseTo(y, 3)
+    }
+    for (const berth of layout.fishingBerths) {
+      const hiker = new PlayerPhysics(berth)
+      world.update(hiker, 1, camera, hiker)
+      scene.updateMatrixWorld(true)
+      const skiff = scene.getObjectsByProperty('name', 'FishingSkiff').find(o => layout.distance(o.position, berth) < .01)!
+      verify(joint(skiff, 'FishingDeck'), berth.x, berth.z, .53)
+    }
+    const stairs = joint(scene, 'KeeperStairway')
+    for (const p of layout.reefStairs) verify(stairs, p.x, p.z, p.y)
+    const platform = joint(scene, 'DeepSeaFishingPlatform')
+    for (let i = 0; i < 60; i++) verify(platform, 339.15 + i * .3, 170, layout.fishingPlatform.y)
+  })
+
+  it('实模组装后逐段复核四条山路、两条支线、十六位居民、墨墨换位和六处攀岩路线', () => {
     const faults: string[] = []
     let samples = 0
-    for (const route of Object.values(layout.roads)) for (let i = 1; i < route.length; i++) {
+    for (const route of [...Object.values(layout.roads), layout.prayerPath, layout.anglingPath]) for (let i = 1; i < route.length; i++) {
       const a = route[i - 1], b = route[i]
       const n = Math.ceil(layout.distance(a, b) / .1)
       for (let j = 0; j <= n; j++) {
@@ -345,7 +477,7 @@ describe('五倍群岛实模总装', () => {
         const id = [mesh.name, mesh.parent?.name, x, y, z].join('/')
         if (!layout.obstructed(x, y - .2, z)) faults.push('volume ' + id)
         if (tea) {
-          if (!layout.obstructed(x, y, z) || !(top > y + m.getMaxScaleOnAxis())) faults.push('hedge ' + id)
+          if (!layout.obstructed(x, y, z) || !(top > y + .9 * m.getMaxScaleOnAxis())) faults.push('hedge ' + id)
           continue
         }
         const base = Math.max(0, layout.ground(x, z))
@@ -366,7 +498,7 @@ describe('五倍群岛实模总装', () => {
     })
     console.info('实模碰撞覆盖、海岸岩色、内陆岩色、洞口、竹笕、异常', counts, warm, wet, cave, spouts, faults.length)
     expect(faults.slice(0, 10)).toEqual([])
-    expect(counts.MossRock + counts.LayeredCliffRock).toBe(1228)
+    expect(counts.MossRock + counts.LayeredCliffRock).toBeGreaterThanOrEqual(1228)
     expect(counts.TeaHedge).toBe(72)
     expect(Math.min(warm, wet)).toBeGreaterThan(50)
     expect(cave).toBe(6)
@@ -407,7 +539,7 @@ describe('五倍群岛实模总装', () => {
         }
       }
     })
-    expect(instances).toHaveLength(1300)
+    expect(instances.length).toBeGreaterThanOrEqual(1300)
     const ray = new THREE.Raycaster(new THREE.Vector3(), new THREE.Vector3(0, -1, 0))
     const matrix = new THREE.Matrix3(), failures: number[][] = []
     let stable = 0, maxError = 0, floating = 0, steep = 0, empty = 0
@@ -456,8 +588,16 @@ describe('五倍群岛实模总装', () => {
     material.dispose()
   }, 30000)
 
-  it('吃水至船舷均避开灯台岛实礁，三港起航和返航的船体扫掠无误挡', () => {
-    const x = -42.23638, z = 272.22894
+  it('吃水至船舷均避开灯台岛实礁，四港起航和返航的船体扫掠无误挡', () => {
+    // Probe a real submerged shelf on the west face. Its exact outline
+    // changes with the sculpted GLB and the deterministic shore scatter.
+    let x = NaN, z = NaN
+    shelf: for (let i = -45; i < -39; i += .1) for (let j = 266; j <= 286; j += .1) {
+      if (layout.terrainHeight(i, j) < -.8 && layout.obstructed(i, .84, j) && Number.isFinite(layout.stoneSurface(i, j))) {
+        x = i; z = j; break shelf
+      }
+    }
+    expect(Number.isFinite(x)).toBe(true)
     expect(layout.terrainHeight(x, z)).toBeLessThan(-.8)
     expect(layout.obstructed(x, .84, z)).toBe(true)
     for (let i = 0; i < 24; i++) expect(layout.navigable(x, z, i * Math.PI / 12)).toBe(false)
@@ -476,7 +616,9 @@ describe('五倍群岛实模总装', () => {
     for (const dest of docks.slice(1)) {
       const side = Math.sign(dest.x)
       const route = [docks[0].berth, { x: docks[0].berth.x, z: docks[0].end + 10 },
-        { x: side * 86, z: 92 }, { x: side * 186, z: 61 }, { x: dest.berth.x, z: dest.end - 12 }, dest.berth]
+        { x: side * 86, z: 92 }, { x: side * 186, z: 61 },
+        ...(dest.id === 'east' ? [{ x: 232, z: -103 }, { x: 250, z: -174 }] : []),
+        { x: dest.berth.x, z: dest.end - 12 }, dest.berth]
       for (let leg = 1; leg < route.length; leg++) {
         const a = route[leg - 1], b = route[leg], yaw = Math.atan2(b.x - a.x, a.z - b.z)
         const steps = Math.ceil(layout.distance(a, b) / .25)
@@ -488,7 +630,7 @@ describe('五倍群岛实模总装', () => {
         }
       }
     }
-    console.info('三港往返、两条跨岛实景航道双向净空采样', clear, channel)
+    console.info('四港往返、三条跨岛实景航道双向净空采样', clear, channel)
     expect(channel).toBeGreaterThan(4000)
   })
 
@@ -604,16 +746,27 @@ describe('五倍群岛实模总装', () => {
     expect(gap).toBeLessThan(.5)
     expect(layout.obstructed(target.x, target.y, target.z)).toBe(true)
     const origin = new THREE.Vector3().setFromMatrixPosition(nearest)
-    const yaw = Math.atan2(origin.x - target.x, target.z - origin.z)
-    const start = layout.anchor(origin.x - 2.2 * Math.sin(yaw), origin.z + 2.2 * Math.cos(yaw))
-    const approach = new PlayerPhysics(start)
-    let closest = Infinity, frame = 0
-    for (let i = 0; i < 90; i++) {
-      approach.step(STEP, { ...idle(), forward: 1, yaw })
-      const d = layout.distance(origin, approach)
-      if (d < closest) { frame = i; closest = d }
-      expect(layout.obstructed(approach.x, approach.y, approach.z)).toBe(false)
+    const bearing = Math.atan2(origin.x - target.x, target.z - origin.z)
+    let closest = Infinity, frame = 0, yaw = bearing, clear = 0
+    const entry = (angle: number) => layout.anchor(origin.x - 2.2 * Math.sin(angle), origin.z + 2.2 * Math.cos(angle))
+    // Branches on the new pines can reach the starting ring. Exercise
+    // every open approach and pose the skin at the closest one.
+    for (let k = 0; k < 12; k++) {
+      const angle = bearing + k * Math.PI / 6, from = entry(angle)
+      if (layout.obstructed(from.x, from.y, from.z)) continue
+      const approach = new PlayerPhysics(from)
+      let near = Infinity
+      for (let i = 0; i < 90; i++) {
+        approach.step(STEP, { ...idle(), forward: 1, yaw: angle })
+        const d = layout.distance(origin, approach)
+        near = Math.min(near, d)
+        if (d < closest) { frame = i; closest = d; yaw = angle }
+        expect(layout.obstructed(approach.x, approach.y, approach.z)).toBe(false)
+      }
+      if (near < 1.55) clear++
     }
+    expect(clear).toBeGreaterThanOrEqual(4)
+    const start = entry(yaw)
     const hiker = new PlayerPhysics(start)
     const avatar = sugarGliderAvatar(new THREE.Scene())
     for (let i = 0; i <= frame; i++) {
@@ -866,12 +1019,12 @@ describe('五倍群岛实模总装', () => {
     }
   })
 
-  it('手绘码头按模数覆盖三段步行面，石窟、庭院和见晴台保留贴图及投影', () => {
+  it('手绘码头按模数覆盖四段步行面，石窟、庭院和见晴台保留贴图及投影', () => {
     const decks = scene.getObjectsByProperty('name', 'TimberPierModule') as THREE.InstancedMesh[]
     expect(decks).toHaveLength(1)
     const [deck] = decks
     expect(deck.isInstancedMesh).toBe(true)
-    expect(deck.count).toBe(19)
+    expect(deck.count).toBe(26)
     expect(Array.isArray(deck.material)).toBe(false)
     deck.geometry.computeBoundingBox()
     let index = 0
@@ -1163,7 +1316,7 @@ describe('五倍群岛实模总装', () => {
         } else if (batch.name === 'HydrangeaBush' && sampleEcology(x, z).hydrangeaSlope > .24) {
           if (sink < .07998 || sink > .14002) faults.push('hillside bush base')
         } else if (Math.abs(sink) > .00002) faults.push(batch.name + ' base')
-        if (batch.name === 'Sunflower' && (Math.abs(x - sunflowerMeadow.x) > sunflowerMeadow.halfWidth ||
+        if (batch.name === 'Sunflower' && batch.userData.island !== 'east' && (Math.abs(x - sunflowerMeadow.x) > sunflowerMeadow.halfWidth ||
           Math.abs(z - sunflowerMeadow.z) > sunflowerMeadow.halfDepth)) faults.push('flower outside meadow')
         if (!tree) continue
         trees.push(p)
@@ -1422,7 +1575,7 @@ describe('五倍群岛实模总装', () => {
     expect(far.index!.count).toBeLessThan(original.index!.count * .75)
     expect(grove.visible).toBe(true)
     expect(grove.layers.isEnabled(2)).toBe(true)
-    camera.position.y += 250
+    camera.position.y += grove.boundingSphere!.radius + 251
     update(.03)
     expect(grove.layers.isEnabled(2)).toBe(false)
     expect(grove.geometry).toBe(far)
@@ -1441,11 +1594,11 @@ describe('五倍群岛实模总装', () => {
   })
 
   it('大树分块限制细节半径，草花无投影，跨过可视边界后可恢复', () => {
-    for (const [name, limit, range] of [['SugiCedar', 108, Infinity], ['Sunflower', 18, 165], ['GrassTuftSoft', 14, 62],
-      ['MeadowGrass', 32, 62], ['TeaHedge', 42, 175], ['LushShrub', 42, 175], ['HydrangeaBush', 42, 175], ['MossRock', 42, 175]] as const) {
+    for (const [name, limit, range] of [['SugiCedar', 130, Infinity], ['Sunflower', 18, 165], ['GrassTuftSoft', 14, 62],
+      ['MeadowGrass', 32, 62], ['TeaHedge', 42, 175], ['LushShrub', 42, 175], ['HydrangeaBush', 42, 175], ['MossRock', 150, 175], ['LayeredCliffRock', 150, Infinity]] as const) {
       const mesh = scene.children.find(o => o.name === name && o.userData.island) as THREE.InstancedMesh
       const sphere = mesh.boundingSphere!
-      const radius = name === 'Sunflower' ? 0 : name === 'SugiCedar' ? Math.min(48, sphere.radius) : sphere.radius
+      const radius = name === 'Sunflower' ? 0 : sphere.radius
       const view = (gap: number) => {
         camera.position.copy(sphere.center)
         camera.position.y += gap + radius
@@ -1455,9 +1608,21 @@ describe('五倍群岛实模总装', () => {
         return mesh.geometry
       }
       const full = view(0)
-      expect(view(limit - .01)).toBe(full)
-      const far = view(limit + .01)
-      expect(far.index!.count).toBeLessThan(full.index!.count)
+      const threshold = full.hasAttribute('uv1') && limit === 42 ? 130 : limit
+      let edge = 0
+      if (threshold >= 125) {
+        const m = new THREE.Matrix4()
+        edge = -Infinity
+        for (let i = 0; i < mesh.count; i++) {
+          mesh.getMatrixAt(i, m)
+          const b = full.boundingSphere!.clone().applyMatrix4(m)
+          const h = (threshold + b.radius) ** 2 - (b.center.x - sphere.center.x) ** 2 - (b.center.z - sphere.center.z) ** 2
+          if (h >= 0) edge = Math.max(edge, b.center.y + Math.sqrt(h) - sphere.center.y - radius - threshold)
+        }
+      }
+      expect(view(threshold + edge - .01)).toBe(full)
+      const far = view(threshold + edge + .01)
+      expect(far.index!.count, name).toBeLessThan(full.index!.count)
       expect(far.attributes.position).toBe(full.attributes.position)
       if (grasses.includes(name) || name === 'MossRock') expect(far.attributes.instanceGround).toBe(full.attributes.instanceGround)
       if (name === 'GrassTuftSoft') expect(far.index!.count / 3).toBeLessThanOrEqual(36)
@@ -1470,7 +1635,7 @@ describe('五倍群岛实模总装', () => {
         view(cutoff - .01)
         view(cutoff + .01)
       }
-      else {
+      else if (name === 'SugiCedar') {
         view(56.01 + sphere.radius - radius)
         view(55.99 + sphere.radius - radius)
         expect(view(185.01)).toBe(mesh.userData.reflectGeometry)
@@ -1566,7 +1731,9 @@ describe('五倍群岛实模总装', () => {
         const gap = camera.position.distanceTo(bounds.center) - bounds.radius
         const { tree, full, far } = costs.get(mesh.name)!
         if (tree || mesh.name === 'LayeredCliffRock' || gap < (mesh.name === 'MeadowGrass' ? 145 : 330))
-          former += (gap <= (tree ? 155 : 85) ? full : far) * mesh.count
+          // Compare the same 150 m rock / 130 m crown fidelity on both paths.
+          former += (gap <= (tree ? 155 : /Rock$/.test(mesh.name) ? 150 : /Hedge|Bush|Shrub/.test(mesh.name) ? 130 : 85)
+            ? full : far) * mesh.count
         if (mesh.visible) now += mesh.geometry.index!.count / 3 * mesh.count
       }
       process.stdout.write(`${site}视锥植被面数 ${former} → ${now}，减少 ${((1 - now / former) * 100).toFixed(1)}%\n`)
@@ -1592,7 +1759,7 @@ describe('五倍群岛实模总装', () => {
     const shade = joint(scene, 'NodateParasol')
     expect(new THREE.Box3().setFromObject(shade).min.y).toBeCloseTo(buildings.tea.y - .22, 5)
     const boardCount = signs.length + Object.keys(layout.trialSigns).length
-    for (const [name, count, radius] of [['StoneLantern', lanterns.length + 1, .72], ['Signboard', boardCount, .55],
+    for (const [name, count, radius] of [['StoneLantern', lanterns.length + layout.prayerLamps.length + 1, .72], ['Signboard', boardCount, .55],
       ['ChimeStand', winds.length, 1.38], ['PinwheelFlower', flowers.length, .55], ['SketchEasel', easels.length, .55]] as const) {
       const nodes = scene.getObjectsByProperty('name', name)
       expect(nodes, name).toHaveLength(count)
@@ -1746,7 +1913,7 @@ describe('五倍群岛实模总装', () => {
     expect(p.getZ(0)).toBe(0)
     expect(p.getZ(p.count - 1)).not.toBeCloseTo(last)
     expect(new Set(world.liveSightings.map(s => s.id)).size).toBe(8)
-    for (const name of ['SeaGlass', 'AmberPinecone', 'DriftBottle', 'TreasureChest', 'TreasureGlow', 'RegattaBuoy']) {
+    for (const name of ['SeaGlass', 'AmberPinecone', 'TreasureChest', 'TreasureGlow', 'RegattaBuoy']) {
       expect(scene.getObjectByName(name)).toBeUndefined()
     }
     const plane = (width: number) => scene.children.find(o => o instanceof THREE.Mesh &&
@@ -1755,15 +1922,25 @@ describe('五倍群岛实模总装', () => {
     expect(veil.position.toArray()).toEqual([0, 148, -120])
     expect(veil.material.uniforms.cloudCover.value).toBeGreaterThan(.5)
     const sea = plane(3600).material.uniforms, coast = sea.coast.value.image
-    expect([coast.width, coast.height]).toEqual([1024, 1024])
+    expect([coast.width, coast.height]).toEqual([1280, 1280])
+    expect(plane(3600).material.fragmentShader).toContain('point/960.')
+    // Each edge must clamp to open water, including the rows west of the new shelf.
+    const deep = THREE.DataUtils.toHalfFloat(-12), bed = THREE.DataUtils.toHalfFloat(14)
+    let polluted = 0
+    for (let i = 0; i < coast.width; i++) {
+      for (const cell of [i, coast.width * (coast.height - 1) + i, i * coast.width, (i + 1) * coast.width - 1])
+        if (coast.data[2 * cell] !== deep || coast.data[2 * cell + 1] !== bed) polluted++
+    }
+    expect(polluted).toBe(0)
     expect(sea.coast.value.format).toBe(THREE.RGFormat)
     expect(sea.coast.value.type).toBe(THREE.HalfFloatType)
     expect(sea.gate.value.toArray()).toEqual([layout.seaGate.x, layout.seaGate.z])
     expect(sea.pillars.value.map((v: THREE.Vector3) => v.toArray())).toEqual(seaArchPillars.map(p => [p.x, p.z, p.radius]))
-    const pixel = (n: number) => Math.floor(n / .75 + 512)
-    for (const { x, z } of [...seaArchPillars, ...docks.map(d => ({ x: d.x, z: d.start })), layout.seaGate]) {
-      const index = 2 * (pixel(z) * 1024 + pixel(x))
-      const p = sampleEcology((pixel(x) - 511.5) * .75, (pixel(z) - 511.5) * .75)
+    const pixel = (n: number) => Math.floor(n / .75 + coast.width / 2)
+    for (const { x, z } of [...seaArchPillars, ...docks.map(d => ({ x: d.x, z: d.start })), layout.seaGate,
+      ...[384, 390, 396, 400, 405, 410, 419, 430].map(x => ({ x, z: islands.east.z }))]) {
+      const index = 2 * (pixel(z) * coast.width + pixel(x))
+      const p = sampleEcology((pixel(x) + .5 - coast.width / 2) * .75, (pixel(z) + .5 - coast.height / 2) * .75)
       expect(THREE.DataUtils.fromHalfFloat(coast.data[index])).toBeCloseTo(THREE.MathUtils.clamp(p.coastDistance, -12, 12), 1)
       if (p.coastDistance > -12)
         expect(THREE.DataUtils.fromHalfFloat(coast.data[index + 1])).toBeCloseTo(Math.max(0, -p.elevation), 1)

@@ -1,14 +1,16 @@
 """Build and check flora.glb in Blender 4.5. Game metres, Y up, Z towards us.
 
 Run with --background --factory-startup --python scripts/kit_flora.py.
-Append -- --render to proof the exported meshes in .blender-tmp/v22_flora.
+Append -- --review --proofs for cutout proofs in .blender-tmp/v24_proofs.
+The original individual --render studies remain available in v22_flora.
 Use -- --sync-hash for a standalone flora rebuild with manifest update.
 """
 from functools import lru_cache
 import runpy
 import sys
 import tempfile
-from math import cos, sin, pi, tau, atan2, sqrt, exp, cosh, sinh
+from math import cos, sin, pi, tau, atan2, sqrt, exp, cosh, sinh, tanh, radians
+from random import Random
 from pathlib import Path
 
 import hashlib
@@ -33,6 +35,11 @@ DEPTH.update(BambooClump=.55, TeaHedge=.38, Sunflower=.38, LushShrub=.38,
              SusukiPlume=.16, FallenLeaves=.04)
 GROUNDCOVER = dict(GrassTuftSoft=(72,105), CloverPatch=(115,165), DuneGrass=(90,135),
                    WatersideReeds=(130,185), SusukiPlume=(130,185), FallenLeaves=(75,115))
+SHAPES = dict(SummerCamphorA=1, SummerCamphorB=1, LushShrub=1, TeaHedge=1,
+              WeepingSakura=2, AutumnMaple=3, GoldenGinkgo=4, CoastalPine=5, SugiCedar=5)
+FINE_LEAVES = {'SummerCamphorA','SummerCamphorB','LushShrub'}
+SOFT_CARDS = FINE_LEAVES | {'WeepingSakura'}
+GOLDEN_ANGLE = pi*(3-sqrt(5))
 V = Vector
 UP = V((0, 1, 0))
 X = V((1, 0, 0))
@@ -83,6 +90,8 @@ class Plant:
         self.studies = []
         self.dome_normals = {}
         self.leaf_normals = {}
+        self.card_uv = {}
+        self.needle_wash = {}
 
     def add(self, pts, faces, colors, tile=5, *, dome=None, leaf=None):
         assert len(pts) == len(colors)
@@ -160,13 +169,17 @@ class Plant:
         mesh.materials.append(pigment)
         for face in mesh.polygons:
             face.use_smooth = True
-        mesh.set_sharp_from_angle(angle=.47 if "Rock" in self.name else 1.22)
-        if "Rock" in self.name:
-            # Let the wash cross an arris, but stop the moss grain at the cut.
-            for f in mesh.polygons:
-                if self.studies[f.index]==5 and any(mesh.edges[mesh.loops[j].edge_index].use_edge_sharp
-                                                    for j in f.loop_indices):
-                    self.studies[f.index] = 2
+        mesh.set_sharp_from_angle(angle=1.20 if "Rock" in self.name else 1.22)
+        if 'Rock' in self.name:
+            assert not any(edge.use_edge_sharp for edge in mesh.edges), self.name
+        mesh.uv_layers.new(name='Gouache', do_init=False)
+        leaf_uv = mesh.uv_layers.new(name='LeafCard', do_init=False)
+        mesh.uv_layers.active_index = 0
+        # glTF's exporter flips V. Encode the inverse here, including the
+        # non-card sentinel, so the GPU sees the original Y-up card parameter.
+        for loop in mesh.loops:
+            u,v = self.card_uv.get(loop.vertex_index,(0.,0.))
+            leaf_uv.data[loop.index].uv = (u,1.-v)
         study = mesh.attributes.new('Study', 'INT', 'FACE')
         study.data.foreach_set('value', self.studies)
         if self.dome_normals or self.leaf_normals:
@@ -182,140 +195,179 @@ class Plant:
         bpy.context.scene.collection.objects.link(obj)
 
 
-def crown(plant, p, radii, colors, seed, n=20, rows=5, yaw=0, lift=0, tilt=0,
-          *, fan=0, bow=0, fringe=0, kind='spreading', reach=.34):
-    """Broad skirt, scalloped shoulder and offset summit. Return the rim anchors."""
+def leaf_card(plant, p, normal, length, width, ramp, light, phase, rng, *, droop=False):
+    """A vaulted 3x3 patch. Tilt the geometry, leave the light on the cloud."""
+    shape = SHAPES[plant.name]
+    n = normal.normalized()
+    right = (UP if abs(n.y)<.94 else X).cross(n).normalized()
+    sky = n.cross(right)
+    roll = rng.random()**1.42
+    lean = radians(42-24*roll)
+    if plant.name in SOFT_CARDS:
+        # Leave room for the inverse-transpose height fit in finish().
+        lean = radians(15-10*roll)
+    elif shape==5:
+        lean = radians(9-7*roll)
+    if droop:
+        phase = pi+rng.uniform(-.59,.59)
+    elif plant.name in SOFT_CARDS and abs(n.y)<.55:
+        # Shingle the steep part of the rim sideways. A purely vertical
+        # sweep here presents a long straight edge along the silhouette.
+        phase = (pi/2 if sin(phase)>0 else -pi/2)+.54*cos(phase)
+        lean = radians(20-6*roll)
+    sweep = right*sin(phase)+sky*cos(phase)
+    side = sweep.cross(n)
+    run = sweep*cos(lean)+n*sin(lean)
+    facing = side.cross(run)
+    # A single temperature and value shift per spray, with a lighter leading edge.
+    value = rng.uniform(.965,1.035)
+    warm = rng.uniform(-.014,.014)
+    gains = (value+warm,value,value-warm)
+    pts,cols,normals = [],[],[]
+    for v in (-1,0,1):
+        for u in (-1,0,1):
+            camber = length*(.153*v*v+.131*u*u+.054*u*v*sin(phase))
+            if plant.name in SOFT_CARDS:
+                camber *= 1.25
+            elif shape==5:
+                camber *= 1.60
+            q = p+side*(width*u*(1+.092*v))+run*(length*(v+.082*u*cos(phase)))-facing*camber
+            index = len(plant.pts)+len(pts)
+            plant.card_uv[index] = (shape+.45*u,1.+.45*v)
+            if shape==5:
+                # Project the whole curved tuft onto one tangent plane.
+                # Switching atlas axes at each quad would split the grain
+                # and duplicate vertices along the tight roll of the rim.
+                plant.needle_wash[index] = (q.dot(side),q.dot(run))
+            pts.append(q)
+            # Limit the angular gradient even on the broadest fan. The
+            # direction is continuous at all four interior grid edges.
+            normals.append(n+.087*(side*u+sweep*v))
+            tint = shade(ramp,light+.115*v+.10*(q.y-p.y)/length+.032*u*cos(phase))
+            cols.append(tuple(min(1,a*b) for a,b in zip(tint,gains))+(1.,))
+    if plant.name in ('LushShrub','TeaHedge'):
+        # Lift the whole spray above soil/masonry. Do not flatten its curl
+        # or let a stray corner displace the buried root tip during fitting.
+        floor = -.075 if plant.name=='LushShrub' else .366
+        delta = max(0,floor-min(q.y for q in pts))
+        for q in pts:
+            q.y += delta
+    faces = [(i,i+1,i+4,i+3) for i in (0,1,3,4)]
+    plant.add(pts,faces,cols,tile=3 if shape==2 else 5,leaf=normals)
+
+
+def conifer_cloud(plant, center, radii, colors, seed, count, sample, rng):
+    """Closed, scalloped bough with short tufts following the rolled shoulder."""
+    rx,_,rz = radii
+    pine = plant.name=='CoastalPine'
+    sides = 12 if pine and count>=20 else 10
+    pts,cols,normals = [],[],[]
+    for h in (-1.,-.62,0.,.62,1.):
+        for i in range(1 if abs(h)==1 else sides):
+            a = seed+tau*i/sides+.16*h
+            r = sqrt(1-h*h)
+            core = .795+r*(.018*cos(3*a+seed)+.007*sin(4*a-seed))
+            q,n = sample(a,h,r)
+            pts.append(center+q*core)
+            normals.append(n)
+            cols.append(shade(colors,.495+.218*h-.044*n.x+.048*sin(3*a+seed)))
+    plant.add(pts,rings(sides,3,True),cols,dome=normals)
+
+    # Cedar's wider boughs need a shorter tuft to keep the same trim.
+    size = .61*1.115*sqrt(rx*rz)*min(.97,3.04/sqrt(count))*(.90 if pine else .78)
+    for j in range(count):
+        a = seed*1.37+GOLDEN_ANGLE*j+rng.uniform(-.11,.11)
+        h = .98-(1.80 if pine else 1.10)*(j+rng.uniform(.3,.7))/count
+        # Keep the narrow tips of the cedar skirt against the solid
+        # shoulder. Its long sloping bough magnifies a radial offset.
+        spread = 1 if pine else .30+.48*max(0,h)
+        reach = .79+rng.uniform(.035,.196)*(1-h*h)*spread
+        q,n = sample(a,h,sqrt(1-h*h))
+        # Pine rolls under the lip. Cedar drapes from the upper shoulder
+        # even at the skirt, so its lower tips never turn up like hooks.
+        if pine:
+            n = (n+UP*(.82*(1-abs(h))*(1 if h>=0 else -1))).normalized()
+        elif h<.04:
+            _,n = sample(a,.04,sqrt(1-.04**2))
+        length = size*rng.uniform(.87,1.09)
+        phase = rng.uniform(-.64,.64)+(pi if h<0 else 0)
+        exposure = .54+.18*h+.05*sin(a*3+seed)-.045*n.x
+        leaf_card(plant,center+q*reach,n,length,length*rng.uniform(.82,1.06),
+                  colors,exposure,phase,rng)
+
+
+def crown(plant, p, radii, colors, seed, count, yaw=0, lift=0, *, guard=0):
+    """Recessed shade, Fibonacci-distributed outer sprays and a lower collar."""
+    center = V(p)
     rx,ry,rz = radii
     along,back = radial(yaw),radial(yaw+pi/2)
-    center = V(p)
+    rng = Random(round(seed*10007))
+    shape = SHAPES[plant.name]
+    cedar = plant.name=='SugiCedar'
+    pine = plant.name=='CoastalPine'
+    bow = .31 if cedar else .18 if pine else .085
+    def sample(a,h,r):
+        u,w = cos(a)*r,sin(a)*r
+        # The sunward shoulder rolls up, the tips of conifer boughs curve down.
+        y = h+lift*u-bow*u*u+.084*w*cos(seed)
+        q = along*(rx*u)+back*(rz*w)+UP*(ry*y)
+        grad = along*((u-h*(lift-2*bow*u))/rx)+back*((w-.084*h*cos(seed))/rz)+UP*(h/ry)
+        return q,grad.normalized()
+    if shape==5:
+        conifer_cloud(plant,center,radii,colors,seed,count,sample,rng)
+        return []
+    core = rng.uniform(.535,.585)
     pts,cols,normals = [],[],[]
-    belts = {4: [(-.54,.69,.13),(-.15,1,.37),(.43,.89,.66),(.81,.52,.87)],
-             5: [(-.57,.62,.11),(-.29,.96,.29),(.13,1,.49),(.57,.82,.72),(.86,.48,.89)]}
-    needle = kind in ('wind','cedar')
-    for h,r,light in [(-.69,0,.025),*belts[rows],(1.04,0,.98)]:
-        for i in range(n if r else 1):
-            a = tau*i/n+seed+.12*h+(.59*pi/n if abs(h)<.3 else 0)
-            swell = sin(3*a+.77*seed+.46*h)
-            scallop = cos(5*a-seed+.35*h)
-            tip = sin(8*a+1.7*seed-.57*h)
-            wave = .094*swell+.106*scallop+.048*tip-.041*scallop**2
-            radius = r*(1+wave+.046*cos(2*a+seed))
-            u,v = radius*cos(a),radius*sin(a)
-            width = 1+fan*u
-            z = v*width
-            # High points along a billow are offset from its widest section.
-            y = h+r*(.135*swell+.163*cos(5*a-seed+.92)+.058*tip)+lift*u+tilt*z-bow*u*u
-            x = u+.136*h*cos(seed)
-            if kind=='fan':
-                x += .23*h
-                z *= 1+.31*h
-            pts.append(center+along*(rx*x)+back*(rz*z)+UP*(ry*y))
-            slope = h+.08 if r else h
-            du = u-fan*v*v/width-slope*(lift-2*bow*u)
-            normal = along*(du/rx)+back*((v/width-slope*tilt)/rz)+UP*(slope/ry)
-            normals.append(normal.normalized())
-            cols.append(shade(colors,light+.96*r*wave+.084*sin(seed+3*u+2*v)-.042*u))
-    faces = rings(n,rows,True)
-    plant.add(pts,faces,cols,dome=normals)
-    shell = None
-    if fringe and plant.name in ('GoldenGinkgo','AutumnMaple','SummerCamphorA','SummerCamphorB'):
-        from mathutils.bvhtree import BVHTree
-        shell = BVHTree.FromPolygons(pts,faces)
-    # Sample actual shoulder vertices. Every spray shares its host's lighting
-    # field, with a small curl towards the sky at the end of each leaf.
+    sides = 7 if count>=12 else 6
+    for h in (-1.,-.49,.4,1.):
+        for i in range(1 if abs(h)==1 else sides):
+            a = seed+tau*i/sides+.29*h
+            q,n = sample(a,h,sqrt(1-h*h)*(1+.065*cos(3*a+seed)))
+            pts.append(center+q*core)
+            normals.append(n)
+            cols.append(shade(colors,.305+.216*h-.034*n.x+.046*sin(3*a)))
+    plant.add(pts,rings(sides,2,True),cols,3 if shape==2 else 5,dome=normals)
+
     anchors = []
-    for k in range(fringe):
-        a = tau*k/fringe+seed*.57+.21*sin(seed+3*k)
-        if fringe==2 and center.x**2+center.z**2>.8:
-            a = atan2(center.z,center.x)+(k-.5)*1.97+.47*sin(seed+3*k)
-        d = radial(a)
-        ring = (2 if rows==5 else 1)+(k%3==0 and not needle)
-        belt = range(1+n*ring,1+n*(ring+1))
-        j = max(belt,key=lambda idx: (pts[idx]-center).dot(d))
-        outward = pts[j]-center
-        outward.y = 0
-        axis = (outward.normalized()*.68+d*.32).normalized()
-        anchors.append((pts[j],axis,normals[j]))
-        size = reach*(1.32+.27*sin(seed+3.7*k))
-        phase = seed+2.4*k
-        if shell is not None:
-            # Follow the actual rolled shoulder, including its wind and scallops.
-            i = j-belt.start
-            arc = pts[belt[(i+1)%n]]-pts[belt[i-1]]
-            surface = (pts[j+n]-pts[j-n]).cross(arc).normalized()
-            soft_sprig(plant,pts[j],surface,normals[j],cols[j],colors,size,phase,shell)
+    # Fill the upper shoulder of each large camphor lobe. Pull remote
+    # outliers back into overlap with their neighbours on the smaller lobes.
+    fine = plant.name in FINE_LEAVES
+    sprays = count+int(fine and count in (14,20))
+    # Offset the spiral across cultivars so the same tangencies do not
+    # recur at the same latitude on neighbouring crowns.
+    spin = {'SummerCamphorA':.55,'SummerCamphorB':-.32,'LushShrub':1.15*sin(1.6*seed)}.get(plant.name,0.)
+    for j in range(sprays):
+        # Interleave radial strata independently of the spiral latitude.
+        a = seed*1.37+GOLDEN_ANGLE*j+rng.uniform(-.15,.15)
+        collar = j>=sprays-guard
+        if collar:
+            a = yaw+pi+tau*(j-sprays+guard)/guard
+            h = rng.uniform(-.92,-.73)
+            reach = rng.uniform(.63,.81)
         else:
-            sprig(plant,pts[j],axis,normals[j],colors,size,kind,phase)
+            a += spin
+            h = 1-2*(j+rng.uniform(.29,.71))/(sprays-guard)
+            reach = (.58,.77,.91,.695,.845)[j%5]+rng.uniform(0,.06)
+            if j==sprays-guard-2 or (j==4 and count>=14):
+                reach = 1.02+rng.uniform(0,.06)
+        q,n = sample(a,h,sqrt(1-h*h))
+        pos = center+q*(.72+.78*(reach-.75) if fine else reach)
+        # Broader inner fans hide the core. Fine tips leave slivers of daylight.
+        size = sqrt(rx*rz)*min(.97,3.04/sqrt(count))*rng.uniform(.87,1.09)
+        size *= 1.06-.75*(reach-.58)
+        if plant.name in ('LushShrub','TeaHedge'):
+            size *= 1.07
+        if collar:
+            size *= .76
+        if fine:
+            size *= .86
+        phase = j*GOLDEN_ANGLE+seed+rng.uniform(-.47,.47)
+        exposure = .595+.245*h+.147*(reach-.83)+.06*sin(a*3+seed)-.05*n.x
+        leaf_card(plant,pos,n,size,size*rng.uniform(.82,1.06),colors,exposure,phase,rng,
+                  droop=collar or (shape==2 and h<-.28))
+        if not collar and h>-.26:
+            anchors.append((pos,radial(a),n))
     return anchors
-
-
-def soft_sprig(plant,p,surface,normal,tint,ramp,size,phase,shell):
-    """Set a shallow, round-edged fan into the tangent plane of its host."""
-    golden = plant.name=='GoldenGinkgo'
-    size *= .60 if golden else .66
-    along = UP.cross(surface).normalized()
-    climb = surface.cross(along)
-    sweep = (.58 if golden else -1.21)+.29*sin(phase)
-    run = along*((1 if cos(phase)>0 else -1)*cos(sweep))+climb*sin(sweep)
-    side = surface.cross(run)
-    # A shallow central cleft separates the two ginkgo lobes. On maple and
-    # camphor, three overlapping arcs share a broad, gently vaulted belly.
-    outline = (
-        ((.04,-.18),(.32,-.39),(.58,-.61),(.78,-.66),(.95,-.58),
-         (1.04,-.39),(1.03,-.19),(.93,0),(1.02,.16),(1.04,.34),
-         (.96,.54),(.80,.64),(.59,.61),(.32,.40),(.04,.18),(0,0))
-        if golden else
-        ((.08,-.38),(.18,-.60),(.38,-.74),(.58,-.72),(.73,-.57),
-         (.74,-.34),(.90,-.21),(.96,.01),(.89,.22),(.74,.31),
-         (.75,.50),(.63,.69),(.41,.75),(.20,.65),(.07,.43),(0,.05)))
-    pts,cols,normals = [],[],[]
-    for u,v in ((.48,0),*outline):
-        # Lift about 19 degrees off the tangent, rolling the sides back in.
-        h = .35*(u-.42)+.05*u*(1-u)-(.045 if golden else .15)*v*v
-        pts.append(p+size*(run*(u-.42)+side*v+surface*h))
-        light = .58+.19*u+.04*sin(phase+v*3)
-        if golden:
-            cols.append(shade(GOLDEN,light))
-        else:
-            cols.append(tuple(.68*a+.32*b for a,b in zip(tint,shade(ramp,light))))
-        normals.append(normal+UP*(.14*u)+side*(.32*v))
-    # A plane tangent to a convex scallop can leave the entire fan in air.
-    # Embed the belly, compensating for how sharply the host rolls away
-    # under the rim without distorting the lobes or tilting the blade.
-    gaps = []
-    for q in pts:
-        hit = shell.ray_cast(q+surface*size,-surface,3*size)[0]
-        assert hit is not None or gaps, plant.name
-        if hit is not None:
-            gaps.append((q-hit).dot(surface))
-    inset = max(gaps[0]+.055*size,.63*sorted(gaps)[len(gaps)//2])
-    pts = [q-surface*inset for q in pts]
-    faces = [(0,i,i%len(outline)+1) for i in range(1,len(outline)+1)]
-    plant.add(pts,faces,cols,dome=normals)
-
-
-def sprig(plant,p,d,normal,ramp,size,kind,phase):
-    """Eight triangles per curved spray. The contour is measured along diverging rays."""
-    profile,pitch,width = {
-        'wind': ((.47,.93,.32,1.15,.51,.97,.39,.8,.3),-.07,.89),
-        'cedar': ((.51,.86,.35,1.09,.44,1,.33,.84,.37),-.36,.72),
-        'blossom': ((.52,.89,.86,.5,1.03,.92,.48,.86,.68),-.26,.76),
-    }.get(kind,((.54,.87,.85,.48,1.04,.96,.47,.88,.65),-.12,1.06))
-    pitch += .32*sin(phase)
-    w = d.cross(UP)
-    base = p-size*(d*.32+normal*.075)
-    pts,cols,normals = [base],[shade(ramp,.32)],[normal]
-    for j,length in enumerate(profile):
-        a = (j-4)*.29
-        u,v = length*cos(a),length*sin(a)*width
-        h = pitch*u+.12*sin(pi*length)-.13*v*v+.48*v*cos(phase)
-        pts.append(base+size*(d*u+w*v+UP*h))
-        cols.append(shade(ramp,.45+.44*length+.076*sin(phase+j)))
-        normals.append(normal+UP*(.32*length)+w*(.24*v))
-    faces = [(0,i+1,i) for i in range(1,9)]
-    if (UP-d*pitch).dot(normal)<0:
-        faces = [f[::-1] for f in faces]
-    plant.add(pts,faces,cols,dome=normals)
 
 
 def hydrangea_head(plant, p, radii, colors, seed, n=12, rows=3, yaw=0, lift=0, tilt=0,
@@ -417,8 +469,16 @@ def trunk(plant, path, ramp):
     # Stitch the flutes directly into the coarser upper trunk, without a cap
     # or a second overlapping cylinder at the shoulder.
     faces = rings(n,5)[:-2]
-    nd = 10
-    for j,(x,y,z,width) in enumerate(path[1:]):
+    # Ease the two lowest bends where the stem is most exposed. Keep each
+    # branch origin inside the trunk and the original tip at full height.
+    nd = 12
+    stations = []
+    for j,p in enumerate(path[1:],1):
+        if j<=2:
+            stations.extend((V(p).lerp(V(path[j-1]),.19),V(p).lerp(V(path[j+1]),.23)))
+        else:
+            stations.append(V(p))
+    for j,(x,y,z,width) in enumerate(stations):
         for k in range(nd):
             a = tau*k/nd+.095+.08*sin(j)
             d = radial(a)
@@ -438,7 +498,7 @@ def trunk(plant, path, ramp):
         else:
             faces.append((lo,hi,5*n+(b+1)%nd))
             b += 1
-    faces.extend(tuple(5*n+i for i in face) for face in rings(nd,len(path)-1)[:-2])
+    faces.extend(tuple(5*n+i for i in face) for face in rings(nd,len(stations))[:-2])
     faces.append(tuple(reversed(range(start-nd,start))))
     plant.add(pts,faces,cols,4)
 
@@ -448,59 +508,71 @@ def limb(plant, route, width, ramp, n=5):
                   for i,p in enumerate(route)],ramp,n)
 
 
+def bough(plant, route, width, ramp, sides):
+    """Round the two shoulders of a fork without rounding off its whole gesture."""
+    path = [route[0]]
+    for a,b,c in zip(route,route[1:],route[2:]):
+        path.extend((b.lerp(a,.23),b.lerp(c,.22)))
+    path.append(route[-1])
+    limb(plant,path,width,ramp,sides)
+
+
 def broadleaf(name, line, forks, bark, palette, shape):
     plant = Plant(name)
     trunk(plant,line,bark)
     pink,wind,fan = shape=='blossom',shape=='wind',shape=='fan'
-    # A continuous central mass behind the five main forks closes the hollow
-    # heart of a broad crown. The pine leaves open sky between its shelves.
     if not wind:
         middle = V(line[-2][:3]).lerp(V(forks[-1][3]),.32)
         size = (1.32,1.11,1.23) if fan else (2.16,1.23,1.85)
-        crown(plant,middle,size,palette[0],.71,20,5,.29,.09,-.16,kind=shape)
+        crown(plant,middle,size,palette[0],.71,12 if pink else 14,.29,.09,guard=3)
     for i,(j,elbow,knee,tip,span) in enumerate(forks):
         start = V(line[j][:3])
         elbow,knee,tip = map(V,(elbow,knee,tip))
         angle = atan2(tip.z-start.z,tip.x-start.x)
         ray,side = radial(angle),radial(angle+pi/2)
         sign = (-1)**i
-        height = span*{'palm':.63,'wind':.41,'blossom':.77,'fan':.94,'fork':.81,'spreading':.74}[shape]
+        height = span*{'palm':.63,'wind':.46,'blossom':.77,'fan':.94,'fork':.81,'spreading':.74}[shape]
         width = span*{'palm':1.23,'wind':1.44,'blossom':1.21,'fan':1.03,'fork':1.19,'spreading':1.24}[shape]
         ramp = palette[i%len(palette)]
-        limb(plant,[start,elbow,knee,tip],min(line[j][3]*.92,.204),bark,6)
+        bough(plant,[start,elbow,knee,tip],min(line[j][3]*.95,.218),bark,12)
         yaw = .14*sin(i) if wind else angle
         mass = tip+X*(.19*span) if wind else tip-ray*(.1*span)
         depth = span*(.93 if wind else 1.09)
-        crown(plant,mass,(width,height,depth),ramp,1.73*i+.61,20 if pink else 22,
-              4 if pink else 5,yaw,.32 if fan else .12*sign,.09,
-              fan=.18 if fan else .07,bow=.17 if wind else .06,fringe=2,kind=shape,reach=span*.31)
-        # Two flanking sprays recede into the main skirt. Carry the arc of
-        # each branch inside its spray instead of perching it on a stick.
+        crown(plant,mass,(width,height,depth),ramp,1.73*i+.61,18 if pink else 22 if wind else 20,
+              yaw,.32 if fan else .12*sign,guard=4)
         for k in (-1,1):
+            tint = palette[(i+(k>0))%len(palette)]
+            lobe = (width*.78,height*.77,depth*.73)
+            if wind:
+                # These side lobes overlap the primary cushion. A separate
+                # twig below each lobe would pierce the thin lower rim.
+                branch = mass+span*V((.71*k+.28,.14*k*sign-.1,.58*k*sign))
+                crown(plant,branch,lobe,tint,2.64*i+k,10,yaw,.15*k)
+                continue
             a = angle+k*(.95+.21*sin(3*i))
             offset = side*k*(.76+.11*sin(i*4+k))+ray*(.31+.24*k*sign)
             branch = mass+span*offset+UP*height*(.35*k*sign-.26)
-            if wind:
-                branch = mass+span*V((.71*k+.28,.14*k*sign-.1,.58*k*sign))
             origin = elbow.lerp(knee,.26 if k<0 else .7)
             joint = origin.lerp(branch,.61)-UP*(.18+.087*cos(i))
-            limb(plant,[origin,joint,branch],.076 if pink else .094,bark,4)
-            tint = palette[(i+(k>0))%len(palette)]
-            anchors = crown(plant,branch,(width*.78,height*.77,depth*.73),tint,
-                            2.64*i+k,18,4,yaw if wind else a,.36 if fan else .15*k,-.12,
-                            fan=.23 if fan else .1,bow=.19 if wind else .03,
-                            fringe=2,kind=shape,reach=span*(.38 if wind else .31))
+            bough(plant,[origin,joint,branch],.076 if pink else .094,bark,5)
+            crown(plant,branch,lobe,tint,2.64*i+k,8 if pink else 9,a,.36 if fan else .15*k)
+            # A third fork continues behind the fringe, with the flowering
+            # leaders falling in loose, irregular chains below the skirt.
+            d = radial(a)
+            end = branch+d*(.54*span)-UP*(.19*height)
+            bud = joint.lerp(branch,.37)
+            limb(plant,[bud,bud.lerp(end,.57)+side*(k*.065)-UP*.072,end],.042,bark,3)
             if pink and (i+k)%3:
-                # Curl out from the actual rim, then droop under the weight of
-                # the blossom. Different lengths leave windows between sprays.
-                p,d,_ = max(anchors,key=lambda t: t[1].dot(radial(a)))
-                curl = .86+.37*sin(i*5+k*2)
-                strand = [p-d*.115]+[p+d*(.31*t*(2-t))+side*(.09*k*sin(pi*t))-
-                                     UP*(curl*t**1.53) for t in (.2,.49,.77,1)]
-                limb(plant,strand,.031,bark,3)
+                rng = Random(i*17+k)
+                curl = 1.21+.37*sin(i*5+k*2)
+                strand = [end]+[end+d*(.28*t*(2-t))+side*(.09*k*sin(pi*t))-
+                                UP*(curl*t**1.53) for t in (.2,.49,.77,1)]
+                limb(plant,strand,.028,bark,3)
                 for m,c in enumerate(strand[1:]):
-                    face = (d+side*(.61*sin(m*4+i))+UP*(.37*cos(m*4+i))).normalized()
-                    flower(plant,c,face,.254-.037*m,3,SAKURA,'eb8190',i+m*2.3)
+                    # Adjacent blossoms alternate around the pendant twig.
+                    face = (radial(a+.94*sin(m*GOLDEN_ANGLE+i))+UP*(.25*cos(m*4+i))).normalized()
+                    leaf_card(plant,c,face,.411-.048*m,.295-.043*m,SAKURA,
+                              .54+.04*m,i+m*2.3,rng,droop=True)
     return plant
 
 
@@ -565,7 +637,7 @@ def ginkgo():
 def pine():
     return broadleaf('CoastalPine',
         [(0,0,0,.43),(-.12,.62,.02,.33),(.35,1.28,.05,.294),(.53,2.02,-.14,.25),
-         (1.32,2.38,-.13,.202),(1.74,3.22,.04,.15),(2.63,3.61,-.25,.083)],
+         (1.32,2.38,-.13,.202),(1.74,3.22,.04,.15),(2.77,4.08,-.22,.083)],
         [(2,(-.31,1.72,.13),(-1.17,1.75,.21),(-1.42,2.07,.5),.81),
          (3,(.91,2.13,.57),(1.87,1.89,1),(2.56,2.28,1.08),1.08),
          (4,(1.93,2.49,-.52),(2.92,2.6,-1.13),(3.4,2.94,-1.26),.93),
@@ -584,16 +656,14 @@ def cedar():
         start = V((0,3.03+.32*j+.11*cos(4*j),0))
         d = radial(a)
         joint = start+length*d*.45-UP*.19
-        end = joint+length*d*.47+UP*(.09+.063*cos(j))
-        limb(plant,[start,joint,end],.086,REDWOOD,4)
-        # Long backs sweep down to the eaves, the leading sprays turn up.
-        h = .37+.126*length
-        crown(plant,joint+UP*.21,(length*.86,h,length*.71),NEEDLE if j%3 else SHADE,
-              j+.6,18,4,a,-.54,.08*sin(j),fan=.22,bow=.29,
-              fringe=2 if j%2==0 else 1,kind='cedar',reach=.22*length)
+        # Seat the tip inside the pad, leaving the sloping lip entirely green.
+        end = joint+length*d*.31+UP*(.09+.063*cos(j))
+        limb(plant,[start,joint,end],.097,REDWOOD,5)
+        h = .39+.145*length
+        crown(plant,joint+UP*.21,(length*.91,h,length*.78),NEEDLE if j%3 else SHADE,
+              j+.6,10 if j<12 else 9,a,-.54)
     for j,(y,span,h) in enumerate(((8.64,.83,.6),(9.12,.62,.51),(9.53,.36,.49))):
-        crown(plant,(.03,y,0),(span,h,.86*span),SHADE,1.27+j,18,4,2.39*j,-.21,
-              fan=.19,bow=.45,fringe=1,kind='cedar',reach=.18)
+        crown(plant,(.03,y,0),(span,h,.86*span),SHADE,1.27+j,12,2.39*j,-.21)
     return plant
 
 
@@ -679,12 +749,20 @@ def shrub():
             (.56,.32,.31,.56,.37,.56,GREEN), (-.16,.34,.43,.77,.44,.58,GREEN),
             (-.11,.61,-.08,.81,.53,.74,LIME)]):
         p = V((x,y,z))
-        anchors = crown(plant,p,(rx,ry,rz),ramp,i*1.31,20,5,lift=.17*cos(i),
-                        fringe=6,reach=.165)
-        for j,(pos,d,normal) in enumerate(anchors[::2]):
+        bush_fork(plant,V((0,-.14,0)),p,i*1.31)
+        anchors = crown(plant,p,(rx,ry,rz),ramp,i*1.31,17,lift=.17*cos(i),guard=3)
+        for j,(pos,d,normal) in enumerate(anchors[1::3]):
             flower(plant,pos,(normal+d*.24+UP*.43).normalized(),.059+.014*sin(i*3+j),
                    5,CREAM,'f7ab27',i+j)
     return plant
+
+
+def bush_fork(plant,base,p,angle):
+    bough(plant,[base,base.lerp(p,.65)+Z*.049,p],.062,BARK,6)
+    d = radial(angle)
+    tip = p+d*.227+UP*.076
+    limb(plant,[base.lerp(p,.76),p+d*.125,tip],.024,BARK,4)
+    limb(plant,[p+d*.125,tip+UP*.079-d.cross(UP)*.124],.013,BARK,3)
 
 
 def hedge():
@@ -708,68 +786,25 @@ def hedge():
                     pts.append(V((x,y,z)))
                     cols.append(shade(stone[s%4], .15+.63*t+.15*cos(5*j+3*s)))
             plant.add(pts,rings(8,4),cols,tile=2)
-    # Rounded tea plucking table. Short, nearly planar end sections allow tiling.
-    section = [(0,.409),(-.42,.42),(-.594,.54),(-.655,.74),(-.585,.947),
-               (-.39,1.095),(-.175,1.146),(0,1.156),(.215,1.127),(.43,1.071),
-               (.604,.937),(.655,.72),(.601,.549),(.4,.423)]
-    # Raise the shoots in the plucking surface itself. Each broad flush of
-    # new growth shares both vertices and gradients with the older leaves.
-    shoots = [(-.59+.233*i+.032*sin(i*4), side*(.23+.095*cos(4*i+side)),
-               .046+.016*sin(4*i+side)) for i in range(6) for side in (-1,1)]
-    def flush(x,z):
-        return sum(h*exp(-((x-cx)/.175)**2-((z-cz)/.233)**2) for cx,cz,h in shoots)
-
-    xs = (-.774,-.726,-.49,-.19,.15,.45,.727,.774)
-    pts, cols, normals, faces, bands = [], [], [], [], []
-    ramp = ('0e5543','38913d','82c12e','b9de48')
-    # Retain the original underside, collar and fitting extents so the
-    # masonry has exactly the same world positions and baked occlusion.
-    for k,(z,y) in enumerate(section):
-        top = 4 <= k <= 10
-        steps = 4 if top else 1
-        band = []
-        for i in range(7*steps+1):
-            j = min(i//steps,6)
-            t = i/steps-j
-            x = xs[j]+t*(xs[j+1]-xs[j])
-            scale = .84+.16*min(1,i/steps,7-i/steps)
-            noise = sin(3.6*(j+t)+2.35*k)
-            q = V((x,.79+(y-.79)*scale+.023*noise,z*scale))
-            light = (y-.43)*1.21+.116*noise-.09*abs(x)
-            normal = V(((x/.77)**11,(y-.79)/.37,z/.65))
-            if top:
-                bud = flush(x,z)
-                q.y = .79+(y-.79)*scale + bud + .009*sin(7*x+5*z)
-                q.x -= .014926*(1-min(1,i/steps))*max(0,1-abs(z)*2)
-                dx = (flush(x+.001,z)-flush(x-.001,z))*500
-                dz = (flush(x,z+.001)-flush(x,z-.001))*500
-                normal += V((-.72*dx,0,-.72*dz))
-                light = .998*(y-.43)+2.53*bud+.033*noise-.046*abs(x)
-            band.append(len(pts))
-            pts.append(q)
-            normals.append(normal)
-            cols.append(shade(ramp,light))
-        bands.append(band)
-    offset = 1.207-max(p.y for p in pts)
-    for band in bands[4:11]:
-        for idx in band:
-            pts[idx].y += offset
-    for a,b in zip(bands,bands[1:]+bands[:1]):
-        if len(a)==len(b):
-            faces.extend((b[j],b[j+1],a[j+1],a[j]) for j in range(len(a)-1))
-        else:
-            # Fan out only at the two shoulders of the dense upper strip.
-            lo,hi = (a,b) if len(a)<len(b) else (b,a)
-            for j in range(7):
-                u,v = lo[j:j+2]
-                l,m,c,n,r = hi[4*j:4*j+5]
-                seam = [(l,m,u),(m,c,u),(c,v,u),(c,n,v),(n,r,v)]
-                faces.extend(seam if lo is a else [f[::-1] for f in seam])
-    # Keep the lower end planar where the outside shoots overhang the wall.
-    left = [b[0] for b in bands]
-    faces.extend((tuple(reversed(left[:5]+left[10:])),tuple(reversed(left[4:11])),
-                  tuple(b[-1] for b in bands)))
-    plant.add(pts,faces,cols,dome=normals)
+    # Low, interlocking flushes on the same stone terrace.
+    shoots = len(plant.pts)
+    for i in range(3):
+        x = (i-1)*.46
+        p = V((x,.82+.025*cos(i*4),.032*sin(i*4)))
+        bush_fork(plant,V((x*.96,.37,0)),p,i*1.86)
+        crown(plant,p,(.405,.35,.539),('0e5543','38913d','82c12e','b9de48'),
+              i*1.86+.21,28,lift=.08*cos(i),guard=4)
+    # Fit the new growth to the continuous row of stones. Fitting the
+    # combined silhouette alone would leave gaps between adjacent walls.
+    growth = plant.pts[shoots:]
+    for axis,low,high in ((0,-.775,.775),(1,.37,1.20),(2,-.65,.65)):
+        a,b = (op(p[axis] for p in growth) for op in (min,max))
+        scale = (high-low)/(b-a)
+        for p in growth:
+            p[axis] = low+(p[axis]-a)*scale
+        for field in (plant.dome_normals,plant.leaf_normals):
+            for normal in field.values():
+                normal[axis] /= scale
     return plant
 
 
@@ -920,57 +955,88 @@ def hydrangea():
     return plant
 
 
-def fracture(plant, center, axes, yaw, slope, lean, seed, bed=False):
-    """Intersect an icosphere with nine oblique half-spaces in its local frame.
+def weathered(plant, center, axes, yaw, slope, seed, *, detail=4, bed=False):
+    """Round a swollen stone by adding a sphere to its support surface.
 
-    Along each ray d, 1/r = max(1, dot(d,n)/offset). A short quadratic
-    transition rounds only the arrises. The broad cut faces stay planar.
+    Sample a superellipsoid along icosphere rays, then offset along the
+    analytic unit gradient. This gives a metric fillet even on long ledges.
+    Warp the whole domain together so that seams never cut that fillet.
     """
     import bmesh
     from mathutils.bvhtree import BVHTree
     bm = bmesh.new()
-    bmesh.ops.create_icosphere(bm, subdivisions=4, radius=1)
-    planes = [(UP,.668+.063*cos(seed)),(-UP,.71),
-              ((radial(seed)+UP*.91).normalized(),.647)]
-    for j,a in enumerate((.07,.92,1.97,3.24,4.03,5.25)):
-        normal = radial(a+.23*sin(seed+j*4))+UP*(.18+.37*cos(seed*3+j*1.37))
-        planes.append((normal.normalized(),.73+.116*sin(seed+2.4*j)))
+    bmesh.ops.create_icosphere(bm,subdivisions=detail,radius=1)
+    cliff = plant.name=='LayeredCliffRock'
     rx,ry,rz = axes
+    along,back = radial(yaw),radial(yaw+pi/2)
+    bevel = min(.48*min(axes),.14+.038*sin(seed))
+    inner = [a-bevel for a in axes]
+    power = (3.82 if cliff else 2.97)+.32*sin(seed*3)
+    if min(axes)<.25:
+        power = 2.36
     for vert in bm.verts:
         d = vert.co.normalized()
-        inv = 1.
-        for direction,limit in planes:
-            plane = direction.dot(d)/limit
-            inv = max(inv,plane)+max(0,.073-abs(inv-plane))**2/(4*.073)
-        u,h,v = d/inv
-        local = radial(yaw)*(rx*u)+radial(yaw+pi/2)*(rz*v)
-        # A shallow oblique fault pinches one side more than the other.
-        joint = h+.25*u+.16*v-.12*sin(seed)
-        local *= 1-(.049+.033*cos(seed+2*v))*exp(-65*joint*joint)
-        rise = h*ry+slope[0]*local.x+slope[1]*local.z
-        local += radial(lean[0])*(lean[1]*h)
-        if bed and rise<0:
-            # Carry the buried foot into the hillside, even on a 32° slope.
-            local *= 1-.54*min(1,-rise/.62)**2
-            rise = h*ry+min(1,max(0,1+2*h))*(rise-h*ry)
-        vert.co = V(center)+local+UP*rise
-    bm.normal_update()
-    # Collapse redundant samples on the cut planes before triangulation.
-    bmesh.ops.dissolve_limit(bm,angle_limit=.092,verts=list(bm.verts),edges=list(bm.edges))
-    bmesh.ops.triangulate(bm,faces=list(bm.faces))
+        q = d/sum(abs(t)**power for t in d)**(1/power)
+        grad = V([t*abs(t)**(power-2)/a for t,a in zip(q,inner)]).normalized()
+        x,y,z = V([a*t for a,t in zip(inner,q)])+bevel*grad
+        u,h,v = x/rx,y/ry,z/rz
+        # Low frequency torsion, asymmetric bulges, then two shallow scour pools.
+        s = u+.22*sin(2.31*v+seed+.76*h)
+        t = v+.18*cos(2.17*h-.86*u+seed)
+        w = h+.145*sin(2.7*s-1.4*t+seed)
+        wave = .056*sin(3*s+1.83*t+seed)*cos(2*w-seed)+.043*cos(3.46*t-2.22*w)
+        hollow = .126*exp(-5*((s+.37)**2+(w-.21)**2+(t-.84)**2))
+        hollow += .078*exp(-6*((s-.46)**2+(w-.83)**2+(t+.39)**2))
+        swell = 1+wave-hollow-.105*h+.054*sin(3*w+seed)
+        if cliff:
+            # Two smooth retreats at different heights on each side.
+            layer = w+.122*s-.085*v+.045*sin(3*t+seed)
+            terrace = (.055 if bed else .79 if ry<.6 else 1.28)
+            swell -= terrace*(.067*tanh(7*(layer+.32))+.081*tanh(8*(layer-.36)))
+            swell -= terrace*.065*exp(-37*(layer+.13)**2)
+            y += ry*(.041*sin(4*layer+.44)+.064*wave)
+        local = (along*(x*swell+rx*(.072*t*w-.105*h))+
+                 back*(z*swell+rz*.069*s*w))
+        rise = y*(1+wave*.64-hollow)+ry*(.056*sin(3.4*s+seed+1.8*t)+.043*s*t)
+        tilt = slope[0]*local.x+slope[1]*local.z
+        if bed:
+            # Concentrate the deepest point under the pivot on steep slopes.
+            burial = max(0,-h)
+            local *= 1-.67*burial**3
+            rise += ry*.29*burial*(u*u+v*v)
+            tilt *= 1-burial
+        vert.co = V(center)+local+UP*(rise+tilt)
+    # Relax closely spaced samples where thin ledges fold back under a lip.
+    for _ in range(5 if bed else 2 if cliff else 1):
+        bmesh.ops.smooth_vert(bm,verts=list(bm.verts),factor=.46,
+                              use_axis_x=True,use_axis_y=True,use_axis_z=True)
+    if cliff:
+        # Wind-polish residual tight bends along the underside of an overhang.
+        for _ in range(4):
+            bm.normal_update()
+            tight = {v for e in bm.edges if e.calc_face_angle()>.89 for v in e.verts}
+            if not tight:
+                break
+            bmesh.ops.smooth_vert(bm,verts=sorted(tight,key=lambda v:v.index),factor=.38,
+                                  use_axis_x=True,use_axis_y=True,use_axis_z=True)
     bm.verts.index_update()
     bm.normal_update()
-    ramp = ('555856','8f8879','cfc4ad') if plant.name=='MossRock' else ('414c4e','807e72','c4b597')
+    ramp = (('243746','405663','767e7e','afa48c','e1cda7') if cliff else
+            ('293e4a','49656b','798281','b3ac99','e1d2b9'))
     pts,cols = [],[]
     for vert in bm.verts:
-        p = vert.co.copy()
-        normal = vert.normal
-        strata = sin(4*p.x+3*p.z+seed)+.65*cos(8*p.y-3*p.z)
-        value = .43+.31*normal.y-.063*normal.x+.066*strata+.055*cos(seed)
-        value += .24*max(-1,min(1,(p.y-center[1])/ry))
-        value -= .124*exp(-35*((p.y-center[1])/ry+.19*p.x-.12*p.z)**2)
-        if plant.name=='LayeredCliffRock':
-            value += .062*(p.y-1)+.059*sin(18*(p.y+.17*p.x-.09*p.z))
+        p,n = vert.co.copy(),vert.normal
+        strata = p.y+.162*p.x-.107*p.z+.053*sin(p.x*3.6+p.z*2.4+seed)
+        fleck = .039*sin(6*p.x+4*p.z+seed)+.028*cos(11*p.y-4*p.z)
+        value = .393+.265*n.y-.095*n.x+.063*cos(seed)+fleck
+        value += .165*min(1,max(-1,(p.y-center[1])/ry))
+        # A warm, narrow dry-brush stroke follows the upward roll of the bevel.
+        value += .114*exp(-12*(n.y-.64)**2)
+        if cliff:
+            value += .059*sin(15*strata)+.041*sin(29*strata)+.027*(p.y-1)
+            value -= .09*exp(-12*(sin(7.1*strata)+.19)**2)
+        else:
+            value += .036*sin(19*strata+sin(5*p.x-3*p.z))+.024*cos(23*p.z+12*p.x)
         pts.append(p)
         cols.append(shade(ramp,value))
     faces = [tuple(v.index for v in f.verts) for f in bm.faces]
@@ -983,12 +1049,12 @@ def fracture(plant, center, axes, yaw, slope, lean, seed, bed=False):
 
 def moss_seams(plant, blocks):
     """Wash the stone itself where two walls face each other or meet the soil."""
-    radius = .145 if plant.name=='MossRock' else .23
+    radius = .158 if plant.name=='MossRock' else .26
     damp = []
     for start,normals,own in blocks:
         for i,n in enumerate(normals,start):
             p = plant.pts[i]
-            foot = .56*exp(-(p.y/radius)**2)
+            foot = .74*exp(-((p.y-.028)/radius)**2)
             seam = 0.
             for _,_,other in blocks:
                 if other is own:
@@ -999,13 +1065,12 @@ def moss_seams(plant, blocks):
                 if wall is not None:
                     facing = min(1,max(0,.74-n.dot(wall)))
                     seam = max(seam,facing*exp(-(gap/radius)**2))
-            wet = max(foot,.88*seam)*(.91+.09*sin(6*p.x-4*p.z+2*p.y))
+            wet = max(foot,.96*seam)*(.85+.15*sin(9*p.x-6*p.z+4*p.y))
             damp.append(wet)
-            moss = shade(('5a6b4c','687854'),.5+.5*n.y)
+            moss = shade(('34463b','617043','8d984f'),.48+.43*n.y+.105*sin(9*p.z+5*p.x))
             plant.colors[i] = tuple(a+(b-a)*wet for a,b in zip(plant.colors[i],moss))
 
-    # The densest moss takes the leaf grain on the original facets. No
-    # overlay, added thickness or change to the fracture silhouette.
+    # Carry the damp leaf grain directly on the smooth, shared stone surface.
     for i,face in enumerate(plant.faces):
         if min(damp[j] for j in face)>.47 and max(plant.pts[j].y for j in face)>0:
             plant.studies[i] = 5
@@ -1014,9 +1079,12 @@ def moss_seams(plant, blocks):
 def rock():
     plant = Plant('MossRock')
     moss_seams(plant,[
-        fracture(plant,(-.21,.16,-.115),(1.01,1.04,.88),-.29,(-.29,.081),(.36,-.16),.45),
-        fracture(plant,(.532,.117,.122),(.552,.791,.687),.36,(-.44,.12),(.27,-.158),2.31),
-        fracture(plant,(-.05,.03,.63),(.604,.397,.36),.18,(.24,-.31),(1.6,-.07),4.84),
+        weathered(plant,(-.205,.253,-.147),(.819,.862,.704),-.34,(-.192,.072),.61),
+        weathered(plant,(.554,.18,.084),(.438,.541,.553),.47,(-.31,.102),2.43),
+        weathered(plant,(-.104,.071,.601),(.469,.308,.308),.25,(.18,-.23),4.84,detail=3),
+        weathered(plant,(-.714,.021,.558),(.228,.166,.187),-.17,(.12,-.06),1.92,detail=3),
+        weathered(plant,(.467,.033,.714),(.236,.17,.155),-.45,(-.11,.09),.24,detail=3),
+        weathered(plant,(.802,.012,.54),(.112,.093,.121),.15,(-.13,.11),3.18,detail=2),
     ])
     return plant
 
@@ -1036,10 +1104,12 @@ def cliff():
     """A broad submerged plinth, a dipping ledge and a split double summit."""
     plant = Plant('LayeredCliffRock')
     moss_seams(plant,[
-        fracture(plant,(0,.014,0),(2.32,.91,1.78),.19,(-.099,.071),(.27,.026),.83,bed=True),
-        fracture(plant,(.103,.722,-.021),(2.16,.781,1.63),-.11,(-.224,.093),(.35,-.17),2.96),
-        fracture(plant,(-.633,1.46,-.207),(1.307,1.212,1.364),.29,(-.36,.149),(.21,-.3),4.32),
-        fracture(plant,(.87,1.069,.127),(1.03,.93,1.079),-.24,(-.287,.26),(2.95,.21),1.77),
+        weathered(plant,(0,-.135,0),(1.96,.615,1.415),.14,(-.08,.061),.83,detail=3,bed=True),
+        weathered(plant,(-.02,.515,.14),(1.713,.464,1.234),-.17,(-.162,.083),2.96),
+        weathered(plant,(-.581,1.31,-.34),(.923,1.04,.871),.29,(-.342,.104),4.32),
+        weathered(plant,(.803,1.015,-.19),(.694,.831,.917),-.29,(-.235,.169),1.77),
+        weathered(plant,(1.503,.246,.803),(.542,.436,.496),-.44,(-.265,.074),5.54,detail=3),
+        weathered(plant,(-1.583,.208,.64),(.479,.484,.414),.16,(-.17,-.145),2.1,detail=3),
     ])
     return plant
 
@@ -1464,12 +1534,91 @@ def canopy_gaps(p,t,base):
     return gaps
 
 
+def check_cards(path, doc, meshes):
+    """Check the *exported* streams, welding vertices across atlas cuts."""
+    import numpy as np
+    raw = path.read_bytes()
+    start = 28+int.from_bytes(raw[12:16],'little')
+    total = 0
+    for node in doc['nodes']:
+        name = node['name']
+        p,tri,c = meshes[name]
+        prim, = doc['meshes'][node['mesh']]['primitives']
+        def stream(key,width):
+            a = doc['accessors'][prim['attributes'][key]]
+            assert a['componentType']==5126 and a['type']=='VEC'+str(width) and a['count']==len(p)
+            view = doc['bufferViews'][a['bufferView']]
+            off = start+view.get('byteOffset',0)+a.get('byteOffset',0)
+            data = np.ndarray((len(p),width),'<f4',raw,off,(view.get('byteStride',4*width),4))
+            assert np.isfinite(data).all()
+            return data
+        uv,card = stream('TEXCOORD_0',2),stream('TEXCOORD_1',2)
+        tile = np.floor(uv[:,0]/32)
+        assert np.all((uv[:,0]%32>=2)&(uv[:,0]%32<=30)&(uv[:,1]>=2)&(uv[:,1]<=30))
+        mask = card[:,1]>.25
+        assert not np.any(card[~mask]) and mask.any()==(name in SHAPES), name
+        if not mask.any():
+            continue
+        shape = SHAPES[name]
+        assert np.all(tile[mask]==(3 if shape==2 else 5))
+        if shape==2:
+            r,g,b = c[tile==3,:3].T
+            assert np.all((r>=.52)&(r>=1.10*g)&(r>=b))
+        assert (mask[tri]==mask[tri[:,0],None]).all(), name
+        ids = tri[mask[tri[:,0]]]
+        grid = (card-[shape,1])/.45
+        assert np.allclose(grid[mask],np.rint(grid[mask]),atol=1e-5) and abs(grid[mask]).max()<1.00001
+        # Each connected patch must contain all nine grid points and four
+        # quadrants of two triangles each, even with split TEXCOORD_0 islands.
+        _,verts = np.unique(p[ids].reshape(-1,3),axis=0,return_inverse=True)
+        faces = verts.reshape(-1,3)
+        labels = np.arange(1+faces.max())
+        while True:
+            old = labels.copy()
+            np.minimum.at(labels,faces,np.min(old[faces],axis=1)[:,None])
+            labels = labels[labels]
+            if np.array_equal(labels,old):
+                break
+        _,patch = np.unique(labels[faces[:,0]],return_inverse=True)
+        count = len(np.unique(patch))
+        assert (55<=count<=85 if name in ('TeaHedge','LushShrub') else 130<=count<=210)
+        assert len(labels)==9*count
+        xy = np.rint(grid[ids]).astype(int)
+        assert np.all(np.ptp(xy,axis=1)==1)
+        codes = xy[:,:,0]+3*xy[:,:,1]+4
+        assert len(np.unique(9*patch[:,None]+codes))==9*count
+        quadrant = (xy.min(axis=1)+1)@[1,2]
+        assert np.all(np.bincount(patch*4+quadrant,minlength=count*4)==2)
+        field = stream('NORMAL',3)
+        if name in SOFT_CARDS:
+            # Opposite midpoints cancel the quadratic camber. Compare
+            # the fitted patch plane to its unperturbed centre normal.
+            grid_ids = np.empty((count,9),dtype=int)
+            grid_ids[patch[:,None],codes] = ids
+            left,right,base,tip = p[grid_ids[:,[3,5,1,7]]].transpose(1,0,2)
+            facing = np.cross(right-left,tip-base)
+            facing /= np.linalg.norm(facing,axis=1,keepdims=True)
+            alignment = (facing*field[grid_ids[:,4]]).sum(axis=1)
+            tilt = np.degrees(np.arccos(np.clip(alignment.min(),-1,1)))
+            assert tilt<=26,(name,tilt)
+            print(f'{name}: max fitted card tilt {tilt:.2f} deg')
+        normals = field[ids]
+        dot = (normals*np.roll(normals,1,axis=1)).sum(axis=2)
+        angle = np.degrees(np.arccos(np.clip(dot.min(),-1,1)))
+        assert angle<12,(name,angle)
+        total += count
+        print(f'{name}: shape {shape}, {count} cards, max edge angle {angle:.2f} deg')
+    print(f'Both UV sets verified on {len(doc["nodes"])} primitives, {total} cards')
+
+
 def check_glb(path):
     import numpy as np
     stats, meshes, doc = TOOLS['read_model'](path,HEIGHTS,2_800_000)
     assert len(doc['nodes'])==len(HEIGHTS) and doc['materials'][0]['doubleSided']
     assert all('translation' not in node and 'mesh' in node for node in doc['nodes'])
-    budgets = {**GROUNDCOVER,'Sunflower':(750,1024),'MeadowGrass':(90,150)}
+    check_cards(path,doc,meshes)
+    budgets = {**GROUNDCOVER,'Sunflower':(750,1024),'MeadowGrass':(90,150),
+               'MossRock':(2600,3600),'LayeredCliffRock':(3600,4800)}
     for name,entry in stats['roots'].items():
         assert abs(entry['min'][1]+DEPTH[name])<.0001 and abs(entry['max'][1]-HEIGHTS[name])<.0001
         p,tri,c = meshes[name]
@@ -1479,6 +1628,7 @@ def check_glb(path):
             assert low<=len(tri)<=high,(name,len(tri))
         if name=='TeaHedge':
             assert abs(np.ptp(p[:,0])-1.55)<.0001 and abs(np.ptp(p[:,2])-1.3)<.0001
+            assert np.ptp(p[p[:,1]<.1,0])>1.52
         if name=='MossRock':
             assert abs(max(sqrt(x*x+z*z) for x,_,z in p)-1)<.0001
         buried = p[p[:,1]<=-DEPTH[name]+.0001]
@@ -1494,12 +1644,59 @@ def check_glb(path):
     return stats
 
 
+def join_repeats(mesh):
+    """Keep the original atlas projection, welding whole-period UV seams.
+
+    The atlas repeats with fract(). Neighbouring polygons can be translated
+    by integer periods without changing any brushstroke. This offsets the
+    extra vertex bytes of LeafCard without reducing tessellation.
+    """
+    from collections import defaultdict
+    uv = mesh.uv_layers.active
+    assert uv.name=='Gouache'
+    # Walk each connected projection chart. Quantized fractions are only
+    # lookup keys. The actual UV values retain their full precision.
+    links = defaultdict(list)
+    faces = []
+    for poly in mesh.polygons:
+        corners = []
+        for j in poly.loop_indices:
+            u,v = uv.data[j].uv
+            key = (mesh.loops[j].vertex_index,int(u//32),round(u*1024)%1024,round(v*1024)%1024)
+            links[key].append((poly.index,u,v))
+            corners.append((j,key,u,v))
+        faces.append(corners)
+    done = set()
+    canonical = {}
+    for first in range(len(faces)):
+        if first in done:
+            continue
+        queue = [(first,12,-12)]
+        while queue:
+            i,du,dv = queue.pop()
+            if i in done:
+                continue
+            done.add(i)
+            for j,key,u,v in faces[i]:
+                x,y = u+du,v+dv
+                for k,a,b in links.pop(key,()):
+                    if k not in done:
+                        queue.append((k,round(x-a),round(y-b)))
+                assert int(x//32)==key[1] and 2<=x%32<=30 and 2<=1-y<=30
+                # Remove only float32 roundoff induced by translating UVs.
+                a,b = canonical.setdefault(key,(x,y))
+                if abs(x-a)<2.e-5 and abs(y-b)<2.e-5:
+                    x,y = a,b
+                uv.data[j].uv = (x,y)
+
+
 def build(output):
     bpy.ops.wm.read_factory_settings(use_empty=True)
     mat = bpy.data.materials.new('Pigment')
     mat.use_backface_culling = False
     mat.diffuse_color = (1,1,1,1)
     mat.roughness = .92
+    washes = {}
     for plant in (camphor(),camphor(True),sakura(),maple(),ginkgo(),cedar(),bamboo(),
                   shrub(),hedge(),sunflower(),hydrangea(),rock(),pine(),cliff(),meadow(),
                   grasses('GrassTuftSoft'),clover(),grasses('DuneGrass'),grasses('WatersideReeds'),
@@ -1507,12 +1704,240 @@ def build(output):
         if plant.name in ('LushShrub','HydrangeaBush'):
             rootball(plant,.72,.6)
         plant.finish(mat)
-    runpy.run_path(str(Path(__file__).with_name('gouache_atlas.py')))['bake_scene']('flora')
+        if plant.needle_wash:
+            washes[plant.name] = plant.needle_wash
+    atlas = runpy.run_path(str(Path(__file__).with_name('gouache_atlas.py')))
+    atlas['bake_scene']('flora')
+    for obj in bpy.context.scene.objects:
+        join_repeats(obj.data)
+        if obj.name in washes:
+            wash = washes[obj.name]
+            uv = obj.data.uv_layers.active.data
+            scale = atlas['SCALE'][5]
+            for loop in obj.data.loops:
+                if loop.vertex_index in wash:
+                    u,v = wash[loop.vertex_index]
+                    uv[loop.index].uv = (5*32+16+scale*u,1-16+scale*v)
     status = bpy.ops.export_scene.gltf(filepath=str(output), export_format='GLB',
         export_yup=True, export_vertex_color='ACTIVE', export_normals=True,
         export_animations=False, export_cameras=False, export_lights=False,
         export_texcoords=True, export_extras=False)
     assert 'FINISHED' in status
+
+
+def proof_masks():
+    """Sample four shader contours and the proposed conifer rim into one strip.
+
+    Read only the numeric stroke arguments, so layout changes in the fragment
+    shader also reach the proofs. The world-space dry-brush jitter is omitted.
+    """
+    import re
+    import numpy as np
+    shader = (OUT.parents[2]/'src/render/pixelRenderer.ts').read_text(encoding='utf8')
+    maple_base,maple_lobe = map(float,re.search(
+        r'radius \* \(([.\d]+) \+ ([.\d]+) \* lobe \* lobe',shader).groups())
+    shader = shader.split('float leafClusterMask(')[1].split('float leafClusterAlpha(')[0]
+    res = 512
+    pos = ((np.arange(res,dtype=np.float32)+.5)/res-.5)/.45
+    x,y = pos[None,:],pos[:,None]
+    def smooth(t):
+        t = np.clip(t,0,1)
+        return t*t*(3-2*t)
+    def stroke_field(kind,px,py,ax,ay,r):
+        qx,qy = x-px,y-py
+        if kind=='ovalLeaf':
+            ax,ay = ax-px,ay-py
+            length = sqrt(ax*ax+ay*ay)
+            dx,dy = (qx*ay-qy*ax)/length,(qx*ax+qy*ay)/length
+            t = dy/length
+            t = 2*t-1
+            return r*(1-np.hypot(dx/np.maximum(.01,r*(1-.18*t-.28*t*t)),t))
+        radius = np.hypot(qx,qy)
+        along = qx*ax+qy*ay
+        if kind=='ginkgo':
+            u = abs(qx*ay-qy*ax)/r
+            rim = 1-.21*(1-smooth(u/.15))+.018*np.cos(28*u)-radius*np.hypot(ax,ay)/r
+            return r*np.minimum(rim,.89*along/r-u+.025)
+        c = np.clip(along/np.maximum(radius,1.e-5),-1,1)
+        petal = c*(5+c*c*(16*c*c-20))
+        if kind=='maple':
+            return r*(maple_base+maple_lobe*(.5+.5*petal)**2)+.12*along-radius
+        return r*(.84+.18*petal-.13*smooth((petal-.9)*10))-radius
+    blocks = re.findall(r'if\s*\(shapeId == ([1-4])\.0\)\s*\{([^}]+)',shader)
+    assert [int(i) for i,_ in blocks]==[1,2,3,4]
+    pixels = np.ones((res,6*res,4),dtype=np.float32)
+    for code,block in blocks:
+        strokes = []
+        for line in block.splitlines():
+            match = re.search(r'(ovalLeaf|blossom|ginkgo|maple)\(p(.+)',line)
+            if match:
+                args = re.findall(r'-?\d*\.\d+',match[2])
+                strokes.append(stroke_field(match[1],*map(float,args)))
+        i = int(code)
+        mask = np.maximum.reduce(strokes)>=0
+        assert .08<mask.mean()<.8
+        pixels[:,i*res:(i+1)*res,:3] = mask[:,:,None]
+    # Shape 5: a solid disc with twenty short, swept, uneven needle tips.
+    # Only the fringe twists, so the small tufts never open up at the base.
+    r = np.hypot(x,y)
+    a = np.arctan2(y,x+1.e-6)
+    t = smooth((r-.72)/.28)
+    tuft = .5+.5*np.cos(20*a+1.35*np.sin(3*a)+.62*np.cos(7*a)-1.6*t)
+    d = .72+(.16+.063*np.sin(7*a)+.041*np.cos(4*a))*tuft*tuft-r
+    assert (d[r<=.72]>=0).all() and (d[r>=1]<0).all()
+    pixels[:,5*res:,:3] = (d>=0)[:,:,None]
+    image = bpy.data.images.new('Five botanical silhouettes',6*res,res,alpha=False,float_buffer=True)
+    image.colorspace_settings.name = 'Non-Color'
+    image.pixels.foreach_set(pixels.ravel())
+    image.update()
+    return image
+
+
+def proof_paint(objects):
+    """Preview only. Use the two UV sets of the freshly imported GLB."""
+    import numpy as np
+    paint = bpy.data.materials.new('Gouache with cut leaves')
+    paint.use_nodes = True
+    nodes,links = paint.node_tree.nodes,paint.node_tree.links
+    shader = nodes.get('Principled BSDF')
+    shader.inputs['Roughness'].default_value = .84
+    shader.inputs['Specular IOR Level'].default_value = .14
+    for obj in objects:
+        mesh = obj.data
+        assert len(mesh.uv_layers)==2
+        mesh.materials[0] = paint
+        # Tile origin is constant per polygon. The shader still takes the
+        # fractional part of the interpolated, continuous primary UV.
+        data = np.empty(len(mesh.loops)*2,np.float32)
+        mesh.uv_layers[0].data.foreach_get('uv',data)
+        tiles = np.floor(data[::2]/32)
+        offsets = np.column_stack(((tiles%4+.25)*.25,(1-tiles//4+.25)*.5))
+        mesh.uv_layers.new(name='Slot',do_init=False).data.foreach_set('uv',offsets.ravel())
+    def uv(i):
+        node = nodes.new('ShaderNodeUVMap')
+        node.uv_map = objects[0].data.uv_layers[i].name
+        return node.outputs[0]
+    def sample(image,coord,mul,offset):
+        calc = nodes.new('ShaderNodeVectorMath')
+        calc.operation = 'MULTIPLY_ADD'
+        links.new(coord,calc.inputs[0])
+        calc.inputs[1].default_value = mul
+        if isinstance(offset,tuple):
+            calc.inputs[2].default_value = offset
+        else:
+            links.new(offset,calc.inputs[2])
+        tex = nodes.new('ShaderNodeTexImage')
+        tex.image = image
+        tex.extension = 'EXTEND'
+        links.new(calc.outputs[0],tex.inputs[0])
+        return tex.outputs[0]
+
+    # Undo the importer's V flip, then select the shape by the integer
+    # part of U. The first white cell is reserved for the (0,0) sentinel.
+    silhouettes = sample(proof_masks(),uv(1),(1/6,-1,0),(.5/6,.5,0))
+    cut = nodes.new('ShaderNodeMath')
+    cut.operation = 'GREATER_THAN'
+    cut.inputs[1].default_value = .5
+    links.new(silhouettes,cut.inputs[0])
+    links.new(cut.outputs[0],shader.inputs['Alpha'])
+
+    atlas = bpy.data.images.load(str(OUT.with_name('gouache_atlas.png')))
+    atlas.colorspace_settings.name = 'Non-Color'
+    frac = nodes.new('ShaderNodeVectorMath')
+    frac.operation = 'FRACTION'
+    links.new(uv(0),frac.inputs[0])
+    pigment = nodes.new('ShaderNodeVertexColor')
+    pigment.layer_name = objects[0].data.color_attributes.active_color.name
+    wash = sample(atlas,frac.outputs[0],(.125,.25,0),uv(2))
+    dab = nodes.new('ShaderNodeVectorMath')
+    dab.operation = 'MULTIPLY'
+    links.new(wash,dab.inputs[0])
+    links.new(pigment.outputs[0],dab.inputs[1])
+    links.new(dab.outputs[0],shader.inputs['Base Color'])
+    # Diffuse skylight through the leaves, including backlit undersides.
+    links.new(dab.outputs[0],shader.inputs['Emission Color'])
+    shader.inputs['Emission Strength'].default_value = .21
+
+
+def proof_sheets(args):
+    """Orthographic contact sheets, four individually fitted views per frame."""
+    import numpy as np
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    assert bpy.ops.import_scene.gltf(filepath=str(OUT))=={'FINISHED'}
+    scene = bpy.context.scene
+    roots = {obj.name:obj for obj in scene.objects}
+    proof_paint(list(roots.values()))
+    for obj in roots.values():
+        obj.hide_render = True
+    scene.render.engine = 'CYCLES'
+    scene.render.threads_mode = 'FIXED'
+    scene.render.threads = 12
+    scene.cycles.samples = 4 if '--quick' in args else 16
+    scene.cycles.use_denoising = True
+    scene.cycles.max_bounces = 2
+    scene.cycles.diffuse_bounces = 1
+    scene.cycles.transparent_max_bounces = 64
+    scene.render.resolution_x,scene.render.resolution_y = 1600,1000
+    scene.render.resolution_percentage = 100
+    scene.render.image_settings.file_format = 'PNG'
+    scene.view_settings.view_transform = 'Khronos PBR Neutral'
+    scene.view_settings.exposure = -.27
+    scene.world = bpy.data.worlds.new('Skylight')
+    scene.world.use_nodes = True
+    bg = scene.world.node_tree.nodes.get('Background')
+    bg.inputs[0].default_value = (.72,.875,1.,1.)
+    bg.inputs[1].default_value = .86
+    bpy.ops.object.light_add(type='SUN')
+    sun = bpy.context.object
+    sun.rotation_euler = V((.59,.39,-1)).to_track_quat('-Z','Y').to_euler()
+    sun.data.energy,sun.data.angle,sun.data.color = 3.76,.22,(1,.878,.7)
+    bpy.ops.mesh.primitive_plane_add(size=400)
+    floor = bpy.context.object
+    ground = bpy.data.materials.new('Paper')
+    floor.data.materials.append(ground)
+    bpy.ops.object.camera_add()
+    camera = scene.camera = bpy.context.object
+    camera.data.type = 'ORTHO'
+    camera.data.ortho_scale = 16
+    camera.data.clip_end = 500
+    sheets = [
+        ('rocks_beveled_closeup',23,'c3b9a2',
+         [('MossRock',-.16),('LayeredCliffRock',.19),('MossRock',-1.24),('LayeredCliffRock',-2.24)]),
+        ('trees_leafcards_summer',10,'b6c9be',
+         [('SummerCamphorA',.09),('SummerCamphorB',-.35),('CoastalPine',.12),('LushShrub',-.36)]),
+        ('trees_leafcards_seasons',9,'bfcfc8',
+         [('WeepingSakura',.16),('AutumnMaple',-.21),('GoldenGinkgo',.31),('SugiCedar',-.48)])]
+    proofs = OUT.parents[2]/'.blender-tmp'/'v24_proofs'
+    proofs.mkdir(parents=True,exist_ok=True)
+    for label,elevation,tint,layout in sheets:
+        if any(a.startswith('view=') for a in args) and 'view='+label not in args:
+            continue
+        ground.diffuse_color = linear(tint)
+        scene.view_settings.exposure = -.56 if label.startswith('rocks') else -.25
+        a = radians(elevation)
+        camera.location = V((0,-cos(a),sin(a)))*80
+        camera.rotation_euler = (-camera.location).to_track_quat('-Z','Y').to_euler()
+        copies = []
+        for i,(name,yaw) in enumerate(layout):
+            obj = roots[name].copy()
+            scene.collection.objects.link(obj)
+            copies.append(obj)
+            obj.hide_render = False
+            obj.rotation_mode = 'XYZ'
+            obj.rotation_euler.z = yaw
+            p = np.array([tuple(v.co) for v in obj.data.vertices])
+            x,y,z = p[p[:,2]>=-.01].T
+            u = x*cos(yaw)-y*sin(yaw)
+            v = z*cos(a)+(x*sin(yaw)+y*cos(yaw))*sin(a)
+            scale = min(7.23/np.ptp(u),4.35/np.ptp(v))
+            obj.scale = (scale,)*3
+            dx = (-4 if i%2==0 else 4)-scale*(u.max()+u.min())*.5
+            dy = (2.5 if i<2 else -2.5)-scale*(v.max()+v.min())*.5
+            obj.location = (dx,dy/sin(a),0)
+        scene.render.filepath = str(proofs/(label+'.png'))
+        bpy.ops.render.render(write_still=True)
+        for obj in copies:
+            bpy.data.objects.remove(obj,do_unlink=True)
 
 
 if __name__=='__main__':
@@ -1567,6 +1992,8 @@ if __name__=='__main__':
                 manifest.write_bytes(updated)
             assert hashlib.sha256(OUT.read_bytes()).hexdigest()==stats['sha256']
     print('PASS',OUT.name,stats['sha256'])
+    if '--proofs' in args:
+        proof_sheets(args)
     if '--render' in args:
         proofs = OUT.parents[2]/'.blender-tmp'/'v22_flora'
         proofs.mkdir(parents=True,exist_ok=True)

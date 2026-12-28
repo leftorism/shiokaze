@@ -7,7 +7,7 @@ import { atmosphere } from './atmosphere'
 import { buildLand, portDetails, skyline, vegetation, windPennant } from './landscape'
 import { buildProps, buildSkiff, estuaryTiers, onsenSource, springSource } from './propBuilders'
 import { batch, beam, box, group, oval, pole, seeded, sheet } from './model'
-import { anchor, buildings, docks, easels, homewardRings, lookout, sunbeams, teaSeat, winds } from './islandLayout'
+import { anchor, aqueductPath, buildings, docks, easels, homewardRings, lookout, neighbors, sunbeams, syncMooredSkiff, syncStoryFixtures, teaSeat, winds } from './islandLayout'
 import { ginkgoGrove, placeGLBSceneUpgrade } from './glbSceneUpgrade'
 import { daylight } from './daylightMoods'
 import { nightLights } from './nightLights'
@@ -388,8 +388,11 @@ export interface WorldStoryState {
   fisheryCurtain?: boolean
   yunParasol?: boolean
   momoBrave?: boolean
+  firstBuds?: boolean
   acheVane?: boolean
   liyinChimes?: boolean
+  leafBoatLaunched?: boolean
+  leafBoatFound?: boolean
 }
 
 export interface WorldOptions extends WorldStoryState {
@@ -470,7 +473,33 @@ function animateSkiff(root: THREE.Object3D, state: { paddlePhase: number; grips:
   }
 }
 
+function bambooLeafBoat(scene: THREE.Scene) {
+  const bank = neighbors.阿澈
+  const site = aqueductPath.reduce((best, point) => distance(point, bank) < distance(best, bank) ? point : best)
+  const boat = group(scene, site.x, site.y, site.z)
+  boat.name = 'BambooLeafBoat'
+  boat.userData.noReflect = true
+  for (const side of [-1, 1]) {
+    sheet(boat, side > 0 ? 0x88ba4e : 0x579558, [
+      [-.53, .21, 0], [-.28, -.038, 0], [.29, -.038, 0], [.55, .24, 0],
+      [-.24, .135, .19 * side], [.23, .135, .19 * side],
+    ], [0, 1, 4, 1, 2, 4, 4, 2, 5, 2, 3, 5])
+    beam(boat, 0xd3dc74, [-.24, .135, .19 * side], [.23, .135, .19 * side], .014)
+    beam(boat, 0xbfd568, [-.05, .014, 0], [.23, .135, .19 * side], .012)
+  }
+  beam(boat, 0xecc66c, [-.13, 0, 0], [-.16, .57, 0], .018)
+  sheet(boat, 0xe95535, [[-.16, .55, 0], [.14, .46, .045], [-.15, .36, 0]], [0, 1, 2])
+  batch(boat)
+  return (seconds: number, story: WorldStoryState) => {
+    boat.visible = !!story.leafBoatLaunched && !story.leafBoatFound
+    if (!boat.visible) return
+    boat.position.set(site.x + .12 * Math.sin(seconds * .83), site.y + .012 + .021 * Math.sin(seconds * 2.1), site.z)
+    boat.rotation.set(.086 * Math.sin(seconds * 2.3), .14 * Math.cos(seconds), .052 * Math.sin(seconds * 1.63))
+  }
+}
+
 function storyScenery(scene: THREE.Scene, sketches: THREE.Object3D[]) {
+  const drift = bambooLeafBoat(scene)
   const beacons = homewardRings.map((p, i) => {
     const from = homewardRings[i - 1] ?? buildings.tower
     const ring = halo(0xffda67)
@@ -572,6 +601,7 @@ function storyScenery(scene: THREE.Scene, sketches: THREE.Object3D[]) {
   })
   for (const prop of [tea, vane, blue, banner, curtain]) prop.userData.noReflect = true
   return (seconds: number, story: WorldStoryState, player?: PlayerPhysics) => {
+    drift(seconds, story)
     const wind = seaBreeze(seconds)
     beacons.forEach(({ ring, glow, bell }, i) => {
       ring.visible = !!story.summitChimeHung && !story.homecoming
@@ -590,9 +620,10 @@ function storyScenery(scene: THREE.Scene, sketches: THREE.Object3D[]) {
     festival.rotation.z = .13 * wind.x * Math.sin(seconds * 2.6)
     strip.rotation.set(-.41 * wind.z, Math.sin(seconds * 2.2) * .28, wind.x * (.4 + .23 * Math.sin(seconds * 3)))
     tea.visible = !!story.yunParasol
-    const brave = story.momoBrave && railSafe
+    const brave = !!story.momoBrave && railSafe
+    syncStoryFixtures(brave, tea.visible, !!story.firstBuds)
     if (easel) {
-      easel.position.copy(brave ? rail : easels[1])
+      easel.position.copy(easels[1])
       easel.rotation.y = brave ? -Math.PI / 2 : 0
     }
     vane.visible = !!story.acheVane
@@ -654,12 +685,14 @@ export function buildWorld(options: WorldOptions = {}) {
     })
     expansion.update(seconds, focus)
     const boat = player.boat
-    skiff.position.set(boat.x, player.riding ? 0 : .048 * Math.sin(seconds * 2), boat.z)
-    skiff.rotation.set(0, -boat.yaw, Math.sin(seconds * 1.6) * .029, 'YXZ')
+    syncMooredSkiff(boat.x, boat.z, boat.yaw, !player.riding)
+    const swell = player.riding ? 1 : smooth(3, 6, distance(player, boat))
+    skiff.position.set(boat.x, player.riding ? 0 : swell * .048 * Math.sin(seconds * 2), boat.z)
+    skiff.rotation.set(0, -boat.yaw, swell * Math.sin(seconds * 1.6) * .029, 'YXZ')
     row(seconds, boat.speed, boat.sailing, boat.rowing)
     wind.update(player, seconds)
     ocean(boat, camera)
     for (const update of drifting) update(seconds, player.songAt, player.song)
   }
-  return { scene, skiff, skiffState, props: upgrade.props, factory: upgrade.factory, liveSightings: expansion.liveSightings, windRings: wind.ribbons, update }
+  return { scene, skiff, skiffState, props: upgrade.props, factory: upgrade.factory, liveSightings: expansion.liveSightings, ringGallery: expansion.ringGallery, windRings: wind.ribbons, update }
 }

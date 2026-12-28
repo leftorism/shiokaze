@@ -15,7 +15,7 @@ import { gouache, setGouacheAtlas, ShadowCamera, swayDepthMaterial } from '../sr
 import { travelMap, updateTravelHud } from '../src/ui/journal'
 import { StaminaWheel } from '../src/ui/staminaWheel'
 import { placeGLBInstancedFlora } from '../src/world/glbSceneUpgrade'
-import { islandIds, islands, registerTrunks } from '../src/world/archipelagoV2'
+import { FOG_LINE, islandIds, islands, registerTrunks } from '../src/world/archipelagoV2'
 import { daylightSkyGLSL } from '../src/world/daylightMoods'
 import { sampleEcology } from '../src/world/ecologyField'
 import { skyline } from '../src/world/landscape'
@@ -310,7 +310,197 @@ describe('风绒体力双显示', () => {
   })
 })
 
+describe('山坡连续行走、抓握与暖身', () => {
+  const start = { x: 220, y: 8, z: 7 }
+  const grade = (degrees: number) => Math.tan(degrees * Math.PI / 180)
+  const uphill = { ...idle(), forward: 1 }
+
+  it.each([
+    { degrees: 36, right: 0 }, { degrees: 43, right: 0 }, { degrees: 46, right: 0 },
+    { degrees: 43, right: .75, seam: .03 },
+  ])('$degrees° 草坡从静止起步连续三秒，横向输入 $right，无误抓或停帧', ({ degrees, right, seam = 0 }) => {
+    const floor = (_: number, z: number) => start.y + (start.z - z) * grade(degrees) + (z < 4 ? seam : 0)
+    const p = new PlayerPhysics(start, floor)
+    const input = { ...uphill, right }
+    let slowest = Infinity
+    for (let frame = 0; frame < 3 / STEP; frame++) {
+      const { x, z } = p
+      p.step(STEP, input)
+      const along = ((p.x - x) * right + z - p.z) / Math.hypot(1, right)
+      slowest = Math.min(slowest, along / STEP)
+      expect(p.mode, `frame ${frame}`).toBe('walk')
+      expect(p.y).toBeCloseTo(floor(p.x, p.z), 8)
+    }
+    expect(slowest).toBeGreaterThan(3.5)
+    expect(Math.hypot(p.vx, p.vz)).toBeLessThan(5.8)
+    expect(p.climbPhase).toBe(0)
+    expect(p.fluff).toBe(p.capacity)
+  })
+
+  it.each([0, .75, 1])('44.75° 锯齿折棱坡，横向输入 %s，360 帧持续向前且模式切换不超过两次', right => {
+    const floor = (_: number, z: number) => {
+      const run = start.z - z
+      return 8 + run * grade(44.75) + .08 * Math.abs(run - 2 * Math.round(run / 2))
+    }
+    const p = new PlayerPhysics(start, floor)
+    p.capacity = p.fluff = 6
+    const input = { ...uphill, right }
+    let switches = 0, climbed = false
+    for (let i = 0; i < 360; i++) {
+      const { mode, z } = p
+      p.step(STEP, input)
+      if (mode !== p.mode) switches++
+      climbed ||= p.mode === 'climb'
+      expect(z - p.z, 'frame ' + i).toBeGreaterThan(1e-6)
+      expect(p.mantleRemaining).toBe(0)
+    }
+    expect(climbed).toBe(true)
+    expect(switches).toBeLessThanOrEqual(2)
+    expect(p.y).toBeGreaterThan(19)
+  })
+
+  it('陡壁中间短暂转缓，越过折棱前不松爪，松开推杆后立即脱手', () => {
+    const floor = (_: number, z: number) => {
+      const run = start.z - z
+      return start.y + run * grade(52) - .6 * Math.min(.62, Math.max(0, run - 2))
+    }
+    const p = new PlayerPhysics(start, floor)
+    for (let frame = 0; frame < 1 / STEP; frame++) {
+      const previous = p.climbPhase
+      p.step(STEP, uphill)
+      expect(p.mode, `frame ${frame}`).toBe('climb')
+      expect(p.climbPhase).toBeGreaterThan(previous)
+    }
+    expect(start.z - p.z).toBeGreaterThan(2.62)
+    const remaining = p.fluff
+    p.step(STEP, idle())
+    expect(p.mode).not.toBe('climb')
+    expect(p.fluff).toBe(remaining)
+  })
+
+  it.each([[1, 0], [1, 1], [.5, 1]])('52° 岩面推杆 (%s, %s)，三秒内只抓一次，拉拽相位和实际位移逐帧前进', (forward, right) => {
+    const summit = start.y + 14.4
+    const floor = (_: number, z: number) => Math.min(summit, start.y + (start.z - z) * grade(52))
+    const p = new PlayerPhysics(start, floor)
+    p.capacity = p.fluff = 4
+    const input = { ...idle(), forward, right }
+    let switches = 0
+    for (let frame = 0; frame < 3 / STEP; frame++) {
+      const { mode, climbPhase, z } = p
+      p.step(STEP, input)
+      if (p.mode !== mode) switches++
+      expect(p.mode, `frame ${frame}`).toBe('climb')
+      expect(p.climbPhase).toBeGreaterThan(climbPhase)
+      expect(p.z).toBeLessThan(z)
+    }
+    expect(switches).toBe(1)
+    expect(p.fluff).toBeLessThan(4)
+    let released = false
+    for (let i = 0; i < 2 / STEP && !p.settled; i++) {
+      const z = p.z
+      p.step(STEP, input)
+      expect(p.z).toBeLessThan(z)
+      expect(p.y).toBeGreaterThanOrEqual(floor(p.x, p.z) - 1e-6)
+      if (p.mode !== 'climb') released = true
+      if (released) expect(p.mode).not.toBe('climb')
+    }
+    expect(p.settled).toBe(true)
+    expect(p.y).toBeCloseTo(summit)
+  })
+
+  it('耗尽风绒时沿等高线绕行，持续轻滑且不会靠斜推蹭高', () => {
+    const p = new PlayerPhysics(start, (_, z) => start.y + (start.z - z) * grade(52))
+    p.fluff = 0
+    for (let frame = 0; frame < 3 / STEP; frame++) {
+      const { x, z } = p
+      p.step(STEP, { ...uphill, right: 1 })
+      expect(p.mode).toBe('walk')
+      expect(p.x).toBeGreaterThan(x)
+      expect(p.z).toBeGreaterThan(z)
+      expect((p.z - z) / STEP).toBeLessThan(1)
+    }
+    expect(p.x - start.x).toBeGreaterThan(10)
+    expect(p.fluff).toBe(0)
+  })
+
+  it('雾中风绒全冻结，斜推到坡脚后只沿壁移动，不反复上蹭回滑', () => {
+    const y = FOG_LINE + 5
+    const p = new PlayerPhysics({ ...start, y, z: start.z + .7 },
+      (_, z) => y + Math.max(0, start.z - z) * grade(52))
+    p.dew = p.capacity
+    const input = { ...uphill, right: .6 }
+    for (let frame = 0; frame < 1 / STEP; frame++) p.step(STEP, input)
+    const { x, z } = p
+    for (let frame = 0; frame < 2 / STEP; frame++) {
+      p.step(STEP, input)
+      expect(p.z).toBeCloseTo(z, 6)
+    }
+    expect(p.x - x).toBeGreaterThan(5)
+    expect(p.fluff).toBe(0)
+  })
+
+  it('暖身在雾线以上清露并保持满风绒，到期恢复凝露与攀爬消耗', () => {
+    const y = FOG_LINE + 5
+    const p = new PlayerPhysics({ ...start, y }, (_, z) => y + (start.z - z) * grade(52))
+    p.capacity = 3
+    p.fluff = 0
+    p.dew = 2
+    p.warmShield = 3 + STEP / 2
+    for (let frame = 0; frame < 3 / STEP; frame++) {
+      p.step(STEP, uphill)
+      expect(p.dew).toBe(0)
+      expect(p.fluff).toBe(p.capacity)
+    }
+    expect(p.mode).toBe('climb')
+    expect(p.warmShield).toBeCloseTo(STEP / 2, 8)
+    p.step(STEP, uphill)
+    expect(p.warmShield).toBe(0)
+    expect(p.dew).toBeGreaterThan(0)
+    expect(p.fluff).toBeLessThan(p.capacity)
+  })
+})
+
 describe('水粉图集、接地与材质兼容性', () => {
+  it('五类叶簇共用风摆后的镂空和木漏日投影，旧网格实心，透光边不写入墨线通道', () => {
+    const leaves = gouache(0xffffff, 'leaves'), depth = swayDepthMaterial()
+    const mask = (shader: string) => shader.match(/vec2 leafFrame[\s\S]*?float leafClusterAlpha[\s\S]*?\n  }/)![0]
+    try {
+      for (const material of [leaves, depth]) {
+        expect(material.defaultAttributeValues.uv1).toEqual([0, 0])
+        expect(material.vertexShader).toContain('attribute vec2 uv1;')
+        expect(material.vertexShader).toContain('vLeafCard = uv1;')
+        expect(material.fragmentShader).toContain('varying vec2 vLeafCard;')
+        expect(material.depthWrite).toBe(true)
+        expect(material.transparent).toBe(false)
+      }
+      const shared = mask(leaves.fragmentShader)
+      expect(mask(depth.fragmentShader)).toBe(shared)
+      expect(shared).toContain('if (vLeafCard.y <= 0.25) return 1.0;')
+      expect(shared).toContain('floor(vLeafCard.x + 0.5)')
+      expect(shared).toContain('vec2(vLeafCard.x - shapeId, vLeafCard.y - 1.0) / 0.45')
+      expect(shared).toContain('wash(worldPos.xz')
+      expect(shared).toContain('float t = smoothstep(.72, 1.0, r);')
+      expect(shared).toContain('cos(20.0 * a + 1.35 * sin(3.0 * a) + .62 * cos(7.0 * a) - 1.6 * t)')
+      expect(shared).toContain('float pineRadius = .72 + (.16 + .063 * sin(7.0 * a) + .041 * cos(4.0 * a)) * tuft * tuft;')
+      expect(shared).toContain('return pineRadius - r;')
+      expect(shared).not.toMatch(/\b(for|while|texture|dFdx|dFdy|fwidth)\s*\(/)
+      for (const [i, stroke] of ['ovalLeaf', 'blossom', 'maple', 'ginkgo', 'pineNeedle'].entries()) {
+        expect(shared).toContain(`shapeId == ${i + 1}.0`)
+        expect(shared).toContain(`d = ${stroke}(`)
+      }
+      expect(depth.vertexShader.indexOf('vWorld = world')).toBeGreaterThan(depth.vertexShader.indexOf('applyWind(world, rawLocalY)'))
+      expect(depth.fragmentShader).toContain('if (leafClusterAlpha(vLeafCard, vWorld) < 0.5) discard;')
+      expect(leaves.fragmentShader).toContain('float leafAlpha = leafClusterAlpha(vLeafCard, world);')
+      expect(leaves.fragmentShader).toContain('if (leafAlpha < 0.5) discard;')
+      expect(leaves.fragmentShader).toContain('smoothstep(0.48, 0.68, leafAlpha)')
+      expect(leaves.fragmentShader).toContain('outlineWeight = 0.03')
+      expect(leaves.fragmentShader).toContain('gl_FragColor=vec4(color,outlineWeight)')
+      expect(leaves.alphaToCoverage).toBe(false)
+    } finally {
+      depth.dispose()
+    }
+  })
+
   it('便携入口在回环地址提供原始高清 PNG 与 SVG，查询串和 HEAD 不影响类型', async () => {
     const png = readFileSync(new URL('../public/models/gouache_atlas.png', import.meta.url))
     // Mount the portable layout in memory. Exercise the actual HTTP handler

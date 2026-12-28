@@ -3,7 +3,7 @@ import { translucentPaint, washRing } from '../entities/festival'
 import { gouache } from '../render/pixelRenderer'
 import { heading } from '../player/boatController'
 import type { Mode } from '../player/playerPhysics'
-import { arch, docks, onPier, seaGate, seaArchPillars, clamp, distance, islandIds, LIMIT,
+import { arch, docks, onPier, fishingPlatform, onFishingPlatform, seaGate, seaArchPillars, clamp, distance, islandIds, LIMIT,
   buildings, inlandPools, islandAt, mix, shore, smooth, terrainHeight, waterSurfaceAt, type Island, type Point, type Position } from '../world/archipelagoV2'
 
 export type AnglingMood = 'day' | 'sunset' | 'night'
@@ -31,14 +31,14 @@ export const GYOTAKU_SPECIES = [
     note: '鳃边一笔藤黄，趁着秋天还没来就画好了。', ink: '#755027', wash: '#d5a64f', accent: '#b54f27' },
   { id: 'moss', name: '幽泉青苔嘉鱼', minCm: 18, maxCm: 46, hint: '本岛北面 · 幽泉秘湾',
     note: '若不是石头眨了眼，差点就从它身旁走过。', ink: '#274c46', wash: '#789961', accent: '#c1bd68' },
-  { id: 'ribbon', name: '白鸥深海银带', minCm: 66, maxCm: 168, hint: '白鸥礁与海峡深水 · 停船垂钓',
+  { id: 'ribbon', name: '白鸥深海银带', minCm: 66, maxCm: 168, hint: '白鸥礁与鸣砂外海 · 停船或上红叶海钓台',
     note: '长长的银带，在船底替浪花缝了一针。', ink: '#3a536e', wash: '#97b9cf', accent: '#567ca7' },
   { id: 'seahorse', name: '逢魔琥珀海马', minCm: 5, maxCm: 16, hint: '琥珀晚霞 · 外海或朱鸟居',
     note: '尾巴一卷，勾住了今天最后一点夕阳。', ink: '#8e482c', wash: '#e8a347', accent: '#c95b35' },
   { id: 'jelly', name: '星宵月光水母', minCm: 9, maxCm: 38, hint: '夏祭星宵 · 海面',
     note: '提灯的人走远了，海里还亮着一盏。', ink: '#36497b', wash: '#8fcfe0', accent: '#687bc7' },
-  { id: 'dragon', name: '晴岚风铃龙鱼', minCm: 88, maxCm: 188, hint: '集齐六景 · 晴昼朱鸟居或白鸥礁深水',
-    note: '放开它时，四座岛的风铃轻轻响了一声。', ink: '#1e5c60', wash: '#4eb5a8', accent: '#c78a27' },
+  { id: 'dragon', name: '晴岚风铃龙鱼', minCm: 88, maxCm: 188, hint: '集齐六景 · 晴昼朱鸟居、白鸥礁深水或红叶海钓台',
+    note: '放开它时，五座岛的风铃轻轻响了一声。', ink: '#1e5c60', wash: '#4eb5a8', accent: '#c78a27' },
 ] as const
 export type GyotakuSpecies = typeof GYOTAKU_SPECIES[number]
 export type GyotakuId = GyotakuSpecies['id']
@@ -96,11 +96,12 @@ export function recordGyotaku(records: GyotakuRecords, species: GyotakuSpecies, 
   return { species, cm, maxCm, first: !previous, newBest: !previous || cm > previous.maxCm }
 }
 
-export type AnglingArea = 'pool' | 'harbor' | 'torii' | 'arch' | 'north' | 'spring' | 'autumn' | 'reef' | 'strait' | 'coast'
+export type AnglingArea = 'pool' | 'harbor' | 'torii' | 'arch' | 'north' | 'spring' | 'autumn' | 'reef' | 'east' | 'strait' | 'coast'
 export interface AnglingSpot extends Point {
   island: Island | null
   area: AnglingArea
   onBoat: boolean
+  fromPlatform?: boolean
   mood: AnglingMood
 }
 export type AnglingTarget = AnglingSpot & Position
@@ -124,7 +125,7 @@ export function anglingWaterAt(point: Point, onBoat = false, mood: AnglingMood =
     return { x, z, y, island: islandAt(x, z), area: 'pool', onBoat, mood }
   }
   if (seaArchPillars.some(p => distance(point, p) <= p.radius)) return null
-  if (terrainHeight(x, z) >= -.35 || docks.some(dock => onPier(dock, x, z, .12))) return null
+  if (terrainHeight(x, z) >= -.35 || onFishingPlatform(x, z, .12) || docks.some(dock => onPier(dock, x, z, .12))) return null
   const { island, metres } = offshore(point)
   let area: AnglingArea
   if (distance(point, seaGate) <= 18) area = 'torii'
@@ -132,7 +133,7 @@ export function anglingWaterAt(point: Point, onBoat = false, mood: AnglingMood =
   else if (island === 'reef' && metres <= 23) area = 'reef'
   else if (island === 'main' && z < buildings.cave.z + 22 && metres <= 24) area = 'north'
   else if (island === 'main' && Math.abs(x - docks[0].x) <= 40 && z >= docks[0].start + 2 && z <= docks[0].end + 8) area = 'harbor'
-  else if ((island === 'spring' || island === 'autumn') && metres <= 30) area = island
+  else if ((island === 'spring' || island === 'autumn' || island === 'east') && metres <= 30) area = island
   else if (metres > 21 || (onBoat && metres >= 8)) area = 'strait'
   else area = 'coast'
   return { x, z, y: 0, island: area === 'strait' ? null : island, area, onBoat, mood }
@@ -145,13 +146,17 @@ const canStand = (player: Angler) => aboard(player) ? stopped(player) : !player.
 
 export function findCastTarget(player: Angler, mood: AnglingMood = 'day'): AnglingTarget | null {
   if (player.tools?.fishingRod === false || !canStand(player)) return null
-  const forward = heading(player.yaw)
+  const castingFromPier = onFishingPlatform(player.x, player.z) && !aboard(player)
+  const forward = castingFromPier ? { x: 1, z: 0 } : heading(player.yaw)
   let pool: AnglingTarget | null = null, nearest = Infinity
-  for (let range = 7.5; range >= 2.5; range -= .25) {
+  // A long cast from the dedicated stand clears the end of the deck
+  // even at its landward entrance. Ordinary shore and boat casts stay short.
+  const reach = castingFromPier ? Math.max(7.5, fishingPlatform.x + fishingPlatform.halfLength + 3 - player.x) : 7.5
+  for (let range = reach; range >= 2.5; range -= .25) {
     const point = { x: player.x + forward.x * range, z: player.z + forward.z * range }
     const target = anglingWaterAt(point, aboard(player), mood)
     if (!target || Math.abs(target.y - player.y) > 5) continue
-    if (target.area !== 'pool') return target
+    if (target.area !== 'pool') return castingFromPier ? { ...target, fromPlatform: true } : target
     // Aim inside the little pool rather than placing the float on the far lip.
     const d = Math.min(...inlandPools.map(p => distance(target, p)))
     if (d < nearest) { nearest = d; pool = target }
@@ -161,21 +166,22 @@ export function findCastTarget(player: Angler, mood: AnglingMood = 'day'): Angli
 
 export function eligibleGyotakuSpecies(spot: AnglingSpot, records: GyotakuRecords = {}): GyotakuSpecies[] {
   const { area, island, onBoat, mood } = spot
-  const deep = (area === 'reef' || area === 'strait') && offshore(spot).metres >= 8
+  const pierFishing = area === 'autumn' && spot.fromPlatform && !onBoat
+  const deep = (area === 'reef' || area === 'strait' || area === 'east' || pierFishing) && offshore(spot).metres >= 8
   const outer = area === 'strait' || area === 'reef' || area === 'torii' || area === 'arch' ||
-    island === 'spring' || island === 'autumn'
+    island === 'spring' || island === 'autumn' || island === 'east'
   const ids: GyotakuId[] = []
   if (area === 'pool') ids.push('yamame')
   else {
     if (area === 'torii' || area === 'arch') ids.push('tai')
     else if (area === 'north') ids.push('moss')
-    else if (deep && onBoat) ids.push('ribbon')
+    else if (deep && (onBoat || pierFishing)) ids.push('ribbon')
     else if (island === 'spring') ids.push('koi')
     else if (island === 'autumn') ids.push('ayu')
     else ids.push('aji')
     if (mood === 'sunset' && outer) ids.push('seahorse')
     if (mood === 'night') ids.push('jelly')
-    if (mood === 'day' && (area === 'torii' || (area === 'reef' && deep)) && gyotakuCount(records) >= 6) ids.push('dragon')
+    if (mood === 'day' && (area === 'torii' || ((area === 'reef' || pierFishing) && deep)) && gyotakuCount(records) >= 6) ids.push('dragon')
   }
   return GYOTAKU_SPECIES.filter(species => ids.includes(species.id))
 }

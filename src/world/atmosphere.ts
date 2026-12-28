@@ -9,11 +9,10 @@ import { seaArchPillars, seaGate } from './islandLayout'
 const vertexShader = `varying vec3 world;
   void main(){world=(modelMatrix*vec4(position,1.)).xyz;gl_Position=projectionMatrix*viewMatrix*vec4(world,1.);}`
 
-// All four islands and their submerged shelves fit within ±384 m. Keeping
-// this footprint tight gives 75 cm texels even around the smaller headlands.
-const coastSpan = 768
+// Leave deep water beyond all five shelves, preserving 75 cm texels.
+const coastSpan = 960
 function bathymetry() {
-  const size = 1024, step = coastSpan / size
+  const size = 1280, step = coastSpan / size
   const data = new Uint16Array(size * size * 2), half = THREE.DataUtils.toHalfFloat
   // RG16F stores metres directly. Positive R is inland, G is vertical
   // depth. Piers and gate posts disturb waves, never the beach contour.
@@ -23,8 +22,9 @@ function bathymetry() {
     const { x, z, radius } = islands[id]
     const extent = radius * 1.08 + 14
     const pixel = (m: number) => Math.floor(m / step + size / 2)
-    for (let row = pixel(z - extent); row <= pixel(z + extent); row++) {
-      for (let col = pixel(x - extent); col <= pixel(x + extent); col++) {
+    const lastRow = Math.min(size - 1, pixel(z + extent)), lastCol = Math.min(size - 1, pixel(x + extent))
+    for (let row = Math.max(0, pixel(z - extent)); row <= lastRow; row++) {
+      for (let col = Math.max(0, pixel(x - extent)); col <= lastCol; col++) {
         const u = (col + .5 - size / 2) * step, v = (row + .5 - size / 2) * step
         const radial = shore(id, u, v)
         if (radial < -14) continue

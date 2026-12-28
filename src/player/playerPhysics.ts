@@ -7,6 +7,8 @@ export const COYOTE = .13, BUFFER = .12, HOLD = .245, STEP = 1 / 120
 /** Travel along the face between successive holds of the same forepaw. */
 export const CLIMB_STRIDE = 1.15
 const climbSpeed = 4.6
+const walkGrade = 1.06, gentleGrade = .95
+const gripReach = .32, lipHeight = .14
 const swimDepth = .48
 export interface Controls {
   forward: number; right: number; yaw: number; run: boolean; dive?: boolean
@@ -30,6 +32,7 @@ export class PlayerPhysics {
   fluff = 1
   tools = { sailboat: false, fishingRod: false, hagoita: false, reedFlute: false }
   dew = 0
+  warmShield = 0
   spin = 0
   speed = 0
   glideDistance = 0
@@ -50,6 +53,7 @@ export class PlayerPhysics {
   wallRun = 0
   climbPhase = 0
   private pullClock = 0
+  private climbStick = 0
   readonly mantleContact = { x: 0, y: Infinity, z: 0 }
   get mantleRemaining() { return this.mantle }
   private steepEscapeAvailable = true
@@ -118,17 +122,22 @@ export class PlayerPhysics {
     return this.millBoost && site === flowers[2] ? 92 : site.lift
   }
 
-  private gentle(x: number, z: number) {
-    const r = .09
+  private gentle(x: number, z: number, limit = gentleGrade, r = .09) {
     // A neighbouring boulder's vertical side must not turn a jump from
     // level ground into a downhill escape. Rock faces are slope-tested at the hit.
     const east = this.support(x + r, z), west = this.support(x - r, z)
     const south = this.support(x, z + r), north = this.support(x, z - r)
-    if (Math.hypot(east - west, south - north) <= 2 * r * .95) return true
+    if (Math.hypot(east - west, south - north) <= 2 * r * limit + 1e-6) return true
     const center = this.floor(x, z)
     if (this.floor === walkingSurface && center === stoneSurface(x, z)) return true
     return Math.min(east, west, south, north) < center - 1 &&
       Number(east === center) + Number(west === center) + Number(south === center) + Number(north === center) === 3
+  }
+
+  private walkable(x: number, z: number) {
+    // A 3 cm seam adds .17 to the grade across the short probe. Confirm a
+    // steep reading over a full footfall before treating it as a cliff.
+    return this.gentle(x, z, walkGrade) || this.gentle(x, z, walkGrade, .28)
   }
 
   private escapeSlope() {
@@ -143,6 +152,20 @@ export class PlayerPhysics {
     this.steepEscapeAvailable = false
   }
 
+  private slideDownhill(x: number, z: number, under: number, stable: boolean, dt: number) {
+    const r = .09
+    const dx = this.support(x - r, z) - this.support(x + r, z)
+    const dz = this.support(x, z - r) - this.support(x, z + r)
+    const length = Math.hypot(dx, dz)
+    if (length < 1e-6) return
+    const nx = dx / length, nz = dz / length
+    // Gravity acts only on the incline itself, never on a flat apron at its foot.
+    const drop = stable ? 0 : under - this.support(this.x + nx * r, this.z + nz * r)
+    const drift = .48 * smooth(.01, r, drop)
+    const outward = Math.max(0, drift - this.vx * nx - this.vz * nz)
+    return { x: x + outward * nx * dt, z: z + outward * nz * dt, nx, nz, drift }
+  }
+
   private measureWall(move: Point, height: number, stairs: boolean) {
     // Locate the contour ahead, even when both samples at the player are on
     // the flat apron. Two flanking intersections also resolve diagonal steps.
@@ -152,7 +175,7 @@ export class PlayerPhysics {
       // probe must never become a fictitious wall at the far end of the ray.
       let lo = -.22, hi = .08
       while (this.floor(x + hi * move.x, z + hi * move.z) < height) {
-        if (hi >= .32) return undefined
+        if (hi >= gripReach) return undefined
         lo = hi
         hi += .08
       }
@@ -269,7 +292,8 @@ export class PlayerPhysics {
   }
 
   private weather(dt: number) {
-    if (inWarmth(this)) { this.dew = 0; this.fluff = this.capacity }
+    this.warmShield = Math.max(0, this.warmShield - dt)
+    if (this.warmShield > 0 || inWarmth(this)) { this.dew = 0; this.fluff = this.capacity }
     else {
       this.dew = clamp(this.dew + (this.y >= FOG_LINE ? .17 : -.35) * dt, 0, this.capacity)
       this.fluff = Math.min(this.fluff, this.available)
@@ -391,6 +415,7 @@ export class PlayerPhysics {
     this.song = Math.max(0, this.song - dt)
     this.coast = Math.max(0, this.coast - dt)
     this.mantle = Math.max(0, this.mantle - dt)
+    this.climbStick = Math.max(0, this.climbStick - dt)
     const move = cameraAxes(input.yaw, input.forward, input.right)
     const moving = !!(move.x || move.z)
     this.weather(dt)
@@ -411,7 +436,7 @@ export class PlayerPhysics {
     const under = floorAt(this.x, this.z)
     const walking = this.mode === 'walk' && this.y <= under + .08
     const swimming = this.mode === 'swim'
-    const stable = walking && this.gentle(this.x, this.z)
+    const stable = walking && this.walkable(this.x, this.z)
     const wasLifting = !!this.draft
     this.updraft()
     const lifting = wasLifting || !!this.draft
@@ -439,7 +464,7 @@ export class PlayerPhysics {
     } else if ((instant || (!input.jump && this.pendingSpin && this.held < HOLD)) && this.fluff >= 1) {
       this.pendingSpin = this.autoGlide = false
       this.wingGrace = this.coyote = 0
-      this.fluff--
+      if (this.warmShield <= 0) this.fluff--
       this.vy = 10.6
       this.spin = .42
       this.mode = 'air'
@@ -450,10 +475,20 @@ export class PlayerPhysics {
       this.fly(dt, input, ring)
     } else {
       if (this.mode === 'glide') this.mode = 'air'
-      const pace = swimming ? 3.5 : input.run ? 8.6 : 5.8
+      let pace = swimming ? 3.5 : input.run ? 8.6 : 5.8
       const reverse = move.x * this.vx + move.z * this.vz < -.01
       const drag = walking || this.mode === 'climb' ? 20 : swimming || reverse ? 7 : 1.35
-      const ease = this.coast > 0 ? 0 : 1 - Math.exp(-dt * drag)
+      let ease = this.coast > 0 ? 0 : 1 - Math.exp(-dt * drag)
+      if (stable && this.mode === 'walk' && moving && ease > 0) {
+        // Sample the intended stride, independent of the previous frame's speed.
+        // Put weight on the first uphill step, then ease towards the hiking pace.
+        const dx = move.x * pace * dt, dz = move.z * pace * dt
+        const grade = (floorAt(this.x + dx, this.z + dz) - under) / Math.max(Math.hypot(dx, dz), 1e-3)
+        if (grade > 0 && grade <= walkGrade + 1e-5) {
+          pace *= 1 - .22 * smooth(0, 1.1, grade)
+          if (Math.hypot(this.vx, this.vz) < .01) ease = Math.max(ease, .8 * smooth(.2, .65, grade))
+        }
+      }
       this.vx += (move.x * pace - this.vx) * ease
       this.vz += (move.z * pace - this.vz) * ease
       if (moving && !this.coast) this.yaw = Math.atan2(move.x, -move.z)
@@ -464,17 +499,23 @@ export class PlayerPhysics {
     const nextZ = clamp(this.z + this.vz * dt, -LIMIT, LIMIT)
     const blocked = (x: number, z: number) => obstructed(x, this.y, z, this)
     const target = floorAt(nextX, nextZ)
-    const travel = Math.hypot(this.vx, this.vz) * dt
-    const stepUp = travel * .92 + 1e-6
-    // A cross-slope shuffle must not bypass the cost of climbing.
+    const travel = Math.hypot(nextX - startX, nextZ - startZ)
     const uphill = target > under + 1e-5
-    const steep = uphill && !this.gentle(nextX, nextZ)
     const bathStep = walking && this.floor === walkingSurface && distance(this, buildings.bath) < 2.65
-    const onCap = (x: number, z: number, floor: number) => this.floor === walkingSurface &&
-      floor <= this.y + .18 && floor === stoneSurface(x, z)
-    const stride = bathStep ? .14 : onCap(nextX, nextZ, target) ? .18 : steep ? 0 : stepUp
+    // Use the same budget for a direct step and a deflected step. A seam
+    // between walkable triangles can look steep to the central differences.
+    const strideAt = (x: number, z: number, floor: number, run: number) => {
+      if (bathStep) return .14
+      if (this.floor === walkingSurface && floor <= this.y + .18 && floor === stoneSurface(x, z)) return .18
+      if (floor <= under + 1e-5) return 1e-5
+      return this.walkable(x, z) ? Math.max(.12, run * 1.16) : 0
+    }
+    const stride = strideAt(nextX, nextZ, target, travel)
     const wall = target > this.y + stride
-    const ahead = floorAt(this.x + move.x * .55, this.z + move.z * .55)
+    const effort = Math.hypot(move.x, move.z)
+    const dir = moving ? { x: move.x / effort, z: move.z / effort } : move
+    const aheadX = this.x + dir.x * .55, aheadZ = this.z + dir.z * .55
+    const ahead = floorAt(aheadX, aheadZ)
     // The glazed lantern has no handholds. Jump to its rim instead.
     const lamp = this.floor === walkingSurface && distance({ x: nextX, z: nextZ }, breakwater) < .91
     // The training wall has a continuous collision ramp under its stone
@@ -483,50 +524,104 @@ export class PlayerPhysics {
       this.z <= steps[0].z + .04 && this.z > steps[steps.length - 1].z && move.z < -.2 &&
       (walking || this.mode === 'climb') && uphill && Math.abs(this.y - under) < .1
     const collision = blocked(nextX, nextZ)
-    const grabbing = !lamp && moving && !collision && !this.draft && this.fluff > 0 && this.vy <= 0 &&
-      (stairGrip || wall || (this.mode === 'climb' && ahead > this.y + .1) || (input.run && ahead > this.y + .65)) &&
-      (this.floor !== walkingSurface || ahead !== stoneSurface(this.x + move.x * .55, this.z + move.z * .55)) &&
-      this.measureWall(move, this.y + Math.min(.035, Math.max(.001, Math.max(ahead, target) - this.y)), stairGrip)
+    const climbing = this.mode === 'climb'
+    // A single easy triangle is often the back of a fold. Only reach over
+    // a lip if both the landing and the next footfall can support a walk.
+    const pushing = dir.x * this.wallNormal.nx + dir.z * this.wallNormal.nz < -.01
+    const nearX = this.x + dir.x * .45, nearZ = this.z + dir.z * .45
+    const farX = this.x + dir.x * 1.2, farZ = this.z + dir.z * 1.2
+    const landingY = climbing ? floorAt(nearX, nearZ) : ahead
+    const beyond = climbing ? floorAt(farX, farZ) : ahead
+    const platform = climbing && pushing && this.gentle(nearX, nearZ) && this.gentle(farX, farZ) &&
+      Math.abs(beyond - landingY) <= .42 && landingY >= this.y - .08
+    // A rounded summit lets the feet walk off the incline. Reserve the
+    // upward impulse for a step or a wall with a distinct top edge.
+    const rounded = this.wallRun > 0 && !stairGrip && Math.abs(this.y - under) < .08 && Math.abs(beyond - landingY) > .025
+    const crest = platform && Math.max(landingY, ahead) <= this.y + lipHeight && (!rounded || !wall)
+    const entering = !crest && wall && ahead > this.y + lipHeight
+    const holding = climbing && pushing && !crest &&
+      (this.climbStick > 0 || ahead > this.y + lipHeight || beyond > this.y + .42)
+    let grabbing = false, followingFold = false
+    if (!lamp && moving && !collision && !this.draft && this.fluff > 0 && this.vy <= 0 &&
+      (stairGrip || entering || holding) && (this.floor !== walkingSurface || ahead !== stoneSurface(aheadX, aheadZ))) {
+      const height = this.y + clamp(Math.max(ahead, target) - this.y, .001, .035)
+      const dipping = holding && target < under - 1e-5 && Math.abs(under - this.y) < .1
+      if (!dipping && this.measureWall(dir, height, stairGrip)) {
+        grabbing = stairGrip || holding || this.wallRun < 1 / walkGrade
+        if (stairGrip || this.wallRun < 1 / walkGrade) this.climbStick = .24
+      } else if (holding) {
+        // Stay in contact across a shallow dip. Never pull against empty
+        // space or carry the old upward velocity over a receding surface.
+        followingFold = Math.abs(under - this.y) < .1 && Math.abs(target - this.y) < .14 &&
+          floorAt(this.x + dir.x * gripReach, this.z + dir.z * gripReach) >= this.y - gripReach
+        grabbing = followingFold
+      }
+    }
     if (grabbing) {
-      if (this.mode !== 'climb') this.pullClock = this.climbPhase = 0
+      if (!climbing) this.pullClock = this.climbPhase = 0
       // Get the hands onto a flat lip before the collision point crests it.
       // A continuous ramp (including the training steps) is not a ledge.
-      if (this.wallRun < 1 && ahead - this.y < 1.35 && ahead >= this.y &&
-        this.gentle(this.x + move.x * .55, this.z + move.z * .55)) this.markLip(ahead)
+      if (platform && this.wallRun < 1 && ahead - this.y < 1.35 && ahead >= this.y) this.markLip(ahead)
       else this.mantleContact.y = Infinity
       this.mode = 'climb'
-      const rise = stairGrip ? Math.max(0, target - this.y) : this.pull(dt * climbSpeed)
-      this.climbPhase += rise * Math.hypot(1, this.wallRun) / CLIMB_STRIDE
+      // A glancing approach has less rise available than a head-on pull.
+      // Match its mean advance so the paws never outrun the next contact.
+      const advance = this.wallRun > 0 && uphill ? target - under : Infinity
+      const rise = followingFold ? Math.max(0, Math.min(target - this.y, dt * climbSpeed * effort)) :
+        stairGrip ? Math.max(0, target - this.y) : this.pull(Math.min(dt * climbSpeed * effort, advance))
+      this.climbPhase += (followingFold ? Math.hypot(travel, target - under) : rise * Math.hypot(1, this.wallRun)) / CLIMB_STRIDE
       this.wallContactOffset += rise * this.wallRun
-      this.fluff = Math.max(0, this.fluff - rise / climbSpeed * (this.y < 35 ? .87 : this.y < FOG_LINE ? 1.06 : 1.32))
+      if (this.warmShield <= 0)
+        this.fluff = Math.max(0, this.fluff - rise / climbSpeed * (this.y < 35 ? .87 : this.y < FOG_LINE ? 1.06 : 1.32))
       this.vy = 0
-      this.y += rise
+      this.y = followingFold ? Math.min(target, this.y + rise) : this.y + rise
       this.mantle = 0
-    } else if (this.mode === 'climb') {
+    } else if (climbing) {
       this.mode = 'air'
-      if (moving && ahead <= this.y + .15 && ahead >= this.y - .4 &&
-        this.gentle(this.x + move.x * .55, this.z + move.z * .55)) {
+      if (crest && !rounded) {
         this.vy = 3.6
         this.mantle = .22
         if (!Number.isFinite(this.mantleContact.y)) this.markLip(ahead)
       }
     }
-    if (target <= this.y + stride && !collision) {
+    if (grabbing || (!collision && this.mantle > 0 && this.vy > 0 && uphill && this.wallRun > 0)) {
+      // Spend the fractional stride earned by this pull. Waiting for a whole
+      // horizontal step produces repeated zero-motion frames on sloping rock.
+      const reach = this.y + this.vy * dt
+      let fraction = target <= reach ? 1 : this.wallRun > 0 && uphill
+        ? clamp((reach - under) / (target - under), 0, 1) : 0
+      const dx = nextX - startX, dz = nextZ - startZ
+      // At a convex lip the end of this stride lies on a different triangle.
+      // Only refine if the linear interpolation would bury the feet.
+      if (fraction > 0 && fraction < 1 && floorAt(startX + dx * fraction, startZ + dz * fraction) > reach + 1e-6) {
+        let hi = fraction
+        fraction = 0
+        for (let i = 0; i < 8; i++) {
+          const t = (fraction + hi) * .5
+          if (floorAt(startX + dx * t, startZ + dz * t) <= reach) fraction = t
+          else hi = t
+        }
+      }
+      this.x += dx * fraction
+      this.z += dz * fraction
+      if (grabbing) this.wallContactOffset += (this.x - startX) * this.wallNormal.nx + (this.z - startZ) * this.wallNormal.nz
+    } else if (!wall && !collision) {
       this.x = nextX
       this.z = nextZ
-      if (grabbing) this.wallContactOffset += (this.x - startX) * this.wallNormal.nx + (this.z - startZ) * this.wallNormal.nz
-    } else if (!grabbing) {
-      const slide = collision && slideAlongObstacle(this.x, this.z, nextX, nextZ, this.y)
+    } else {
+      const slope = !collision && walking && this.mode === 'walk' && uphill
+        ? this.slideDownhill(nextX, nextZ, under, stable, dt) : undefined
+      const slide = collision ? slideAlongObstacle(this.x, this.z, nextX, nextZ, this.y) : slope
       const canMove = (x: number, z: number) => {
         if (blocked(x, z)) return false
         const floor = floorAt(x, z)
-        if (floor <= this.y + 1e-6 || onCap(x, z, floor)) return true
-        return floor <= this.y + .92 * Math.hypot(x - startX, z - startZ) && this.gentle(x, z)
+        return floor <= this.y + strideAt(x, z, floor, Math.hypot(x - startX, z - startZ))
       }
       if (slide && canMove(slide.x, slide.z)) {
         this.x = slide.x
         this.z = slide.z
-        const inward = Math.min(0, this.vx * slide.nx + this.vz * slide.nz)
+        const drift = slope?.drift ?? 0
+        const inward = Math.min(0, this.vx * slide.nx + this.vz * slide.nz - drift)
         this.vx -= inward * slide.nx
         this.vz -= inward * slide.nz
       } else {
@@ -539,7 +634,7 @@ export class PlayerPhysics {
     const beforeFall = this.y
     if (arch && this.y < 7.55 && this.y + this.vy * dt >= 7.55) this.vy = 0
     this.y += this.vy * dt
-    const snap = (walking || this.mantle > 0) ? Math.max(.14, travel * 1.15) : 0
+    const snap = (walking || crest || this.mantle > 0) ? Math.max(.14, travel * 1.15) : 0
     const fallingY = this.y
     let floor = 0, deep = false, landing = false
     // Resolve at the new foot height, including in mid-air. A push off a
@@ -566,7 +661,7 @@ export class PlayerPhysics {
         this.approach = undefined
         this.vx = this.vz = 0
       }
-      this.grounded = !deep && floor >= 0 && this.gentle(this.x, this.z) ? this.grounded + dt : 0
+      this.grounded = !deep && floor >= 0 && this.walkable(this.x, this.z) ? this.grounded + dt : 0
       if (this.settled) {
         this.fluff = Math.min(this.available, this.fluff + dt * 5)
         if (this.canCheckpoint(floor)) {

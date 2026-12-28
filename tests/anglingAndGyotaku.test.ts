@@ -9,6 +9,7 @@ import {
 import type {
   Angler, AnglingEvent, AnglingMood, GyotakuId, GyotakuRecords,
 } from '../src/game/anglingAndGyotaku'
+import { fishingPlatform, onFishingPlatform } from '../src/world/archipelagoV2'
 import { boatDeck } from '../src/player/boatController'
 import { idle, PlayerPhysics } from '../src/player/playerPhysics'
 import { anchor, arch, bridges, DECK, docks, onPier, seaGate, spawn, waterfallTiers } from '../src/world/islandLayout'
@@ -74,8 +75,8 @@ describe('向面前 2.5 至 7.5 米的水面抛竿', () => {
     expect(game.phase).toBe('idle')
   })
 
-  it('汐见海岸及三座栈桥都落在真正的海面，绝不把桥面下的海底当成落点', () => {
-    for (const player of [walker(10, 58, south), port, pier(0), pier(1), pier(2)]) {
+  it('汐见海岸及四座栈桥都落在真正的海面，绝不把桥面下的海底当成落点', () => {
+    for (const player of [walker(10, 58, south), port, pier(0), pier(1), pier(2), pier(3)]) {
       const target = findCastTarget(player)!
       expect(distance(player, target)).toBeGreaterThanOrEqual(2.5)
       expect(distance(player, target)).toBeLessThanOrEqual(7.5)
@@ -83,9 +84,27 @@ describe('向面前 2.5 至 7.5 米的水面抛竿', () => {
       expect(terrainHeight(target.x, target.z)).toBeLessThan(-.35)
       expect(docks.some(dock => onPier(dock, target.x, target.z))).toBe(false)
     }
-    expect([0, 1, 2].map(i => findCastTarget(pier(i))!.island)).toEqual(['main', 'spring', 'autumn'])
-    expect([1, 2].map(i => findCastTarget(pier(i))!.area)).toEqual(['spring', 'autumn'])
+    expect([0, 1, 2, 3].map(i => findCastTarget(pier(i))!.island)).toEqual(['main', 'spring', 'autumn', 'east'])
+    expect([1, 2, 3].map(i => findCastTarget(pier(i))!.area)).toEqual(['spring', 'autumn', 'east'])
     expect(findCastTarget({ ...port, yaw: Math.PI / 2 })!.x).toBeCloseTo(7.5)
+  })
+
+  it('东岛近海可钓，岚岛钓台从入口到台端都能抛入深水，六拓后解锁龙鱼', () => {
+    const target = findCastTarget(pier(3), 'sunset')!
+    expect(eligibleGyotakuSpecies(target).map(s => s.id)).toEqual(['aji', 'seahorse'])
+    const east = findCastTarget(boat(336, -154))!
+    expect(east.area).toBe('east')
+    expect(eligibleGyotakuSpecies(east)[0].id).toBe('ribbon')
+    const { x, z, halfLength } = fishingPlatform
+    expect(anglingWaterAt({ x, z })).toBeNull()
+    for (let dx = -halfLength; dx <= halfLength; dx += .5) {
+      const cast = findCastTarget(walker(x + dx, z))!
+      expect(cast).toMatchObject({ area: 'autumn', onBoat: false, fromPlatform: true })
+      expect(onFishingPlatform(cast.x, cast.z)).toBe(false)
+      expect(eligibleGyotakuSpecies(cast, album(5)).map(s => s.id)).toEqual(['ribbon'])
+      expect(eligibleGyotakuSpecies(cast, album(6)).map(s => s.id)).toEqual(['ribbon', 'dragon'])
+      expect(eligibleGyotakuSpecies({ ...cast, fromPlatform: false })[0].id).toBe('ayu')
+    }
   })
 
   it('竹溪桥、潭岸和瀑布下方都能钓到高于海平面的淡水，水车台地不算清潭', () => {

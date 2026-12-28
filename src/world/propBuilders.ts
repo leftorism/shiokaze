@@ -57,6 +57,7 @@ function piers(parent: Parent, scene: Parent) {
       for (let i = 0; i <= Math.ceil(length / 4); i++) {
         const run = Math.min(i * 4, length)
         const z = dock.start + dock.direction * run
+        if (side > 0 && Math.abs(z - dock.berth.z) < .01) { previous = undefined; continue }
         const high = DECK + .74 + .13 * random()
         pole(parent, timber, x, (DECK + high - .24) / 2, z, .133, high - DECK + .24, .93, 12)
         pole(parent, 0xf3c17f, x, high, z, .119, .017)
@@ -65,7 +66,7 @@ function piers(parent: Parent, scene: Parent) {
         if (previous) {
           const from = previous
           const gap = Math.abs((z + from[2]) / 2 - dock.berth.z)
-          if (side < 0 || gap >= 3.5) {
+          if (side < 0 || (gap >= 3.5 && Math.abs((z + from[2]) / 2 - dock.end) > 2)) {
             const point = (t: number): XYZ => [x, mix(from[1], end[1], t) - .22 * Math.sin(Math.PI * t), mix(from[2], z, t)]
             for (let j = 0; j < 8; j++) beam(parent, 0xf2d295, point(j / 8), point((j + 1) / 8), .032)
           }
@@ -901,7 +902,10 @@ function trailFurniture(parent: Parent, scene: Parent) {
   const segments: Position[][] = arch.stairsSegments ?? [steps]
   const slab = new RoundedBoxGeometry(2.26, .36, .4, 1, .037)
   const colors = [0x829794, 0x99a89b, 0x778d89, 0x9ca89c, 0x8e9f98]
+  const dune = seeded(5240)
   for (const path of segments) {
+    const onDune = archipelago.islandAt(path[0].x, path[0].z) === 'east'
+    let postGap = 3.2
     const run = group(scene), masonry = group(run)
     run.name = 'StoneStairs'
     run.userData.noReflect = true
@@ -946,9 +950,12 @@ function trailFurniture(parent: Parent, scene: Parent) {
       pave(x, z, 2.26 * (1 + random() * .04), span + .036)
       sincePost += span
       for (const side of [-1, 1]) {
-        const r = side * (1.27 + random() * .1)
-        const east = x + r * Math.cos(yaw), south = z - r * Math.sin(yaw), base = terrainHeight(east, south)
-        if (sincePost > 3.2 || i === path.length - 1) {
+        const post = sincePost > postGap || i === path.length - 1
+        const r = side * (1.27 + random() * .1 + (post && onDune ? dune() * .55 : 0))
+        const stagger = post && onDune ? (dune() - .5) * 1.12 : 0
+        const east = x + r * dx - stagger * dz, south = z + r * dz + stagger * dx
+        const base = terrainHeight(east, south)
+        if (post) {
           pole(masonry, walnut, east, base + .26, south, .083, .97, .88)
           pole(masonry, 0xe2b275, east, base + .75, south, .072, .02)
           for (let j = 0; j < 3; j++) pole(masonry, 0xcf9f61, east, base + .54 + j * .042, south, .09, .036)
@@ -959,7 +966,10 @@ function trailFurniture(parent: Parent, scene: Parent) {
           stones.push(matrix)
         }
       }
-      if (sincePost > 3.2) sincePost = 0
+      if (sincePost > postGap) {
+        sincePost = 0
+        if (onDune) postGap = 2.75 + 1.65 * dune()
+      }
     }
     batch(masonry, true)
     plantInstances(run, 'MossRock', stones, false)

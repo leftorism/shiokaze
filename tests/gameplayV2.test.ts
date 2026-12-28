@@ -1,20 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { anchor, buildings, distance, docks, easels, flightHill, flowers, homewardRings, islands, navigable, seaArch, seaArchPillars,
+import { anchor, buildings, distance, docks, easels, flightHill, flowers, homewardRings, islandIds, islands, navigable, seaArch, seaArchPillars,
   cliffLedges, estuaryTiers, islandAt, mapleSpring, obstructed, onPier, reserved, songbo, spawn, springSource, steps, sunflowerMeadow,
   benches, bridges, DECK, inlandPools, lookout, originalEasel, railEasel, registerTrunks, terrainHeight, terrainNormalY,
-  validateGrounding, walkingSurface, waterfallTiers, winds,
-  type Position } from '../src/world/archipelagoV2'
+  validateGrounding, walkingSurface, waterfallTiers, winds, fishingBerths, islandStops, organPipes, windmill,
+  teaField, teaRest, safeFooting, type Position } from '../src/world/archipelagoV2'
 import { PlayerPhysics, STEP, idle, type Controls } from '../src/player/playerPhysics'
 import { PostSkiff } from '../src/player/boatController'
 import { CameraRig } from '../src/player/cameraRig'
-import { Expedition, braveMomo, names, neighbors, saveKey, travelerNames, travelers } from '../src/game/expedition'
-import { neighborsBook, talk } from '../src/game/dialogue'
+import { Expedition, braveMomo, finds, names, neighbors, saveKey, travelerNames, travelers } from '../src/game/expedition'
+import { neighborWish, neighborsBook, replies, talk, type Conversation, type Reply } from '../src/game/dialogue'
 import { Flight, Rally, rings, wrist } from '../src/game/activities'
 import { AnglingController, anglingWaterAt, findCastTarget, GYOTAKU_SPECIES, recordGyotaku } from '../src/game/anglingAndGyotaku'
-import { activityHint, TravelHud, journalPages, pageContent, paperPoint } from '../src/ui/journal'
+import { activityHint, TravelHud, journalPages, pageContent, paperPoint, travelMap } from '../src/ui/journal'
 
 import { InstancedMesh, Matrix4, Mesh, PerspectiveCamera, Raycaster, Scene, Sphere, Vector3 } from 'three'
-import { islanders, residentModels, residentNames } from '../src/entities/npcs'
+import { islanders, residentModels, residentMood, residentNames } from '../src/entities/npcs'
 import { buildWorld } from '../src/world/worldBuilder'
 import { joint, model } from '../src/render/models'
 
@@ -32,6 +32,119 @@ function tick(p: PlayerPhysics, seconds: number, input: Partial<Controls> = {}) 
     p.step(STEP, { ...idle(), ...input, pressed: !i && !!input.pressed })
 }
 const cruise = { forward: 1, jump: true }
+
+describe('邮船与外岛风物', () => {
+  it('游泳撞船停下，从侧面起跳可站稳渔船和邮船甲板', () => {
+    for (const boat of [...fishingBerths, { ...docks[0].berth, yaw: Math.PI }]) {
+      const yaw = boat.yaw === Math.PI ? -Math.PI / 2 : Math.PI / 2 - boat.yaw
+      const p = new PlayerPhysics({ x: boat.x - 3 * Math.sin(yaw), z: boat.z + 3 * Math.cos(yaw), y: 0 })
+      tick(p, 1.1, { forward: 1, yaw })
+      expect(p.mode).toBe('swim')
+      expect(distance(p, boat)).toBeGreaterThan(.8)
+      expect(distance(p, boat)).toBeLessThan(1.65)
+      // Jump toward the centre after sliding along the curved wale.
+      const aim = Math.atan2(boat.x - p.x, p.z - boat.z)
+      tick(p, .39, { pressed: true, forward: 1, yaw: aim })
+      tick(p, .9)
+      expect(p.settled, JSON.stringify([boat, p.mode, p.x, p.z])).toBe(true)
+      expect(p.y).toBe(boat.yaw === Math.PI ? .84 : .53)
+    }
+  })
+  it('从港口栈桥跃上船板，E 掌舵，跳船时动态碰撞复位', () => {
+    const b = docks[0].berth, p = new PlayerPhysics(anchor(1, b.z)), j = new Expedition(p)
+    j.meet('松伯')
+    tick(p, .085, { right: 1 })
+    tick(p, .1, { right: 1, pressed: true })
+    tick(p, .95)
+    expect(p.settled).toBe(true)
+    expect(p.y).toBe(.84)
+    j.nearbyEvent()?.start?.()
+    expect(p.riding).toBe(true)
+    expect(obstructed(b.x, 0, b.z)).toBe(false)
+    tick(p, STEP, { interact: true })
+    j.syncBoat()
+    tick(p, 1)
+    expect(p.settled && onPier(docks[0], p.x, p.z)).toBe(true)
+    expect(obstructed(b.x, 0, b.z)).toBe(true)
+  })
+  it('远望镜持久标星，灯果与旋风花发现后销记，东岛九号灯果只奖励一次', () => {
+    const j = new Expedition(new PlayerPhysics()), p = j.player
+    const scope = islandStops.scope
+    stand(p, anchor(scope.x, scope.z + 1))
+    expect(pageContent('map', j)).not.toContain('data-clue')
+    expect(j.nearbyEvent()?.label).toContain('远望镜')
+    j.nearbyEvent()?.start?.()
+    expect(pageContent('map', j).match(/data-clue=/g)).toHaveLength(finds.length + flowers.length)
+    stand(p, anchor(finds[2].x, finds[2].z))
+    expect(j.collect()).toBe('fruit-9')
+    expect(j.collect()).toBeUndefined()
+    j.meet('茶婶')
+    const wind = winds.at(-1)!
+    stand(p, wind)
+    expect(p.playFlute()).toBe(2)
+    expect(wind.to).toEqual(lookout)
+    expect(distance(windmill, flowers.at(-1)!)).toBeLessThan(12)
+    j.save()
+    const loaded = new Expedition(new PlayerPhysics()), chart = pageContent('map', loaded)
+    expect(loaded.player.capacity).toBe(2)
+    expect(chart).toContain('鸣砂东岛')
+    expect(chart).toContain('data-landmark="windmill"')
+    expect(chart).not.toContain('data-clue="fruit-9"')
+    expect(chart).not.toContain('data-clue="flower-9"')
+    expect(chart.match(/data-clue=/g)).toHaveLength(finds.length + flowers.length - 2)
+  })
+  it('鸣砂峰吹笛后旋风花托起七十米，风车塔顶跳出可乘风滑回本岛', () => {
+    const flower = flowers.at(-1)!, wind = winds.at(-1)!
+    const yaw = Math.atan2(lookout.x - wind.x, wind.z - lookout.z)
+    const p = new PlayerPhysics({ ...flower, yaw })
+    p.tools.reedFlute = true
+    expect(p.playFlute()).toBe(2)
+    tick(p, 3.8)
+    expect(p.y - flower.y).toBeGreaterThan(70)
+    const launch = { ...windmill, y: walkingSurface(windmill.x, windmill.z), yaw }
+    const pilot = new PlayerPhysics(launch)
+    pilot.awake.add(wind.id)
+    let fastest = 0
+    for (let i = 0; i < 1800 && pilot.x > 172; i++) {
+      pilot.step(STEP, { ...idle(), ...cruise, yaw, pressed: !i })
+      fastest = Math.max(fastest, Math.hypot(pilot.vx, pilot.vz))
+    }
+    expect([pilot.mode, islandAt(pilot.x, pilot.z)], JSON.stringify([pilot.x, pilot.y, pilot.z, fastest])).toEqual(['glide', 'main'])
+    expect(fastest).toBeGreaterThan(25)
+  })
+  it('春汤、红薯暖身免露三分钟，绘马留档，回廊与鸣砂各响五音', () => {
+    const j = new Expedition(new PlayerPhysics()), p = j.player, heard = vi.fn()
+    j.hooks.island = heard
+    for (const site of [islandStops.bath, islandStops.potato]) {
+      stand(p, anchor(site.x + 1.12, site.z))
+      p.fluff = 0; p.dew = .8
+      j.nearbyEvent()?.start?.()
+      expect([p.warmShield, p.fluff, p.dew]).toEqual([180, p.capacity, 0])
+      stand(p, anchor(14, -161))
+      tick(p, 1)
+      expect(p.dew).toBe(0)
+      expect(p.warmShield).toBeCloseTo(178.82)
+      p.warmShield = .1
+      tick(p, 1)
+      expect(p.dew).toBeGreaterThan(0)
+    }
+    stand(p, anchor(islandStops.ema.x, islandStops.ema.z + 1))
+    j.nearbyEvent()?.start?.()
+    expect(j.quests.summerEma).toBe(true)
+    stand(p, islandStops.chimes)
+    j.nearbyEvent()?.start?.()
+    expect(heard.mock.lastCall?.[2]).toEqual([76, 79, 81, 84, 86])
+    heard.mockClear()
+    for (const pipe of organPipes) {
+      stand(p, anchor(pipe.x + 1, pipe.z))
+      p.vz = 8
+      j.collect()
+      j.collect()
+    }
+    expect(heard.mock.calls.map(([, , notes]) => notes[0])).toEqual([76, 79, 81, 84, 86])
+    expect(new Expedition(new PlayerPhysics()).quests.summerEma).toBe(true)
+  })
+})
 function stand(p: PlayerPhysics, site: Position) {
   Object.assign(p, { x: site.x, y: site.y, z: site.z, mode: 'walk', grounded: 0, vx: 0, vy: 0, vz: 0, held: 0, draft: '' })
   tick(p, .18)
@@ -98,7 +211,7 @@ describe('巡航与海峡', () => {
     console.info('落柱轨迹、逐步解穿复核、北栏跑跳落点', points.length + 1, checked + 240, run.x, run.y, run.z)
   })
 
-  it('三座栈桥中央步道和末端登船口双向畅通，横走 45 步止于两侧桩绳前', () => {
+  it('四座栈桥中央步道和末端登船口双向畅通，横走 45 步止于两侧桩绳前', () => {
     for (const dock of docks) {
       const { x, start, end, direction } = dock
       for (let step = 0; step <= Math.abs(end - start) * 10; step++)
@@ -245,7 +358,7 @@ describe('巡航与海峡', () => {
     expect(p.settled, ledge.label).toBe(true)
     expect(p.y).toBeGreaterThanOrEqual(top - .35)
   })
-  it.each(docks.slice(1))('从汐见港绕过堤头，二十余秒可以驶到 $id 栈桥并下船', dock => {
+  it.each(docks.slice(1))('从汐见港绕过堤头，航行至 $id 栈桥并下船', dock => {
     const p = new PlayerPhysics(anchor(1.1, docks[0].berth.z))
     p.tools.sailboat = true
     expect(p.boardBoat()).toBe(true)
@@ -253,10 +366,11 @@ describe('巡航与海峡', () => {
     const route = [
       { x: docks[0].berth.x, z: docks[0].end + 10 },
       { x: side * 86, z: 92 }, { x: side * 186, z: 61 },
+      ...(dock.id === 'east' ? [{ x: 232, z: -103 }, { x: 250, z: -174 }] : []),
       { x: dock.x - side * 9, z: dock.end - 12 }, dock.berth,
     ]
     let elapsed = 0, leg = 0
-    while (elapsed < 27) {
+    while (elapsed < (dock.id === 'east' ? 42 : 29)) {
       const target = route[leg]
       const turn = Math.atan2(target.x - p.x, p.z - target.z) - p.yaw
       const right = Math.sign(Math.atan2(Math.sin(turn), Math.cos(turn)))
@@ -321,11 +435,220 @@ describe('巡航与海峡', () => {
   })
 })
 
+function respond(journey: Expedition, line: Conversation, action: Reply) {
+  expect(line.choices.map(option => option.action), `${line.name}：${line.text}`).toContain(action)
+  return talk(journey, line.name, action)
+}
+
+describe('山海传话与旅人回信', () => {
+  it.each(residentNames)('%s 有完整的来回接话和重逢话题，日常闲聊不会改变风绒上限', name => {
+    const journey = new Expedition(new PlayerPhysics())
+    const first = talk(journey, name)
+    const next = respond(journey, first, 'ask')
+    const follow = next.choices.find(option => option.action !== 'flightTrial' && option.action !== 'battledore')!
+    const last = respond(journey, next, follow.action as Reply)
+    expect(new Set([first.text, next.text, last.text]).size).toBe(3)
+    expect(talk(journey, name, 'chat').choices.length).toBeGreaterThan(0)
+    expect(neighborWish(journey, name)).toBeTruthy()
+    expect(residentMood(name, journey).length).toBeLessThanOrEqual(10)
+    expect(journey.player.capacity).toBe(1)
+  })
+
+  it.each(['松伯', '阿澈'] as const)('黑太向%s借工具，读档后能碰杯、续杯，但不能重复借取', lender => {
+    const journey = new Expedition(new PlayerPhysics())
+    expect(talk(journey, lender).choices.map(option => option.action)).not.toContain('borrow')
+    talk(journey, '黑太', 'giveOpener')
+    expect(journey.player.warmShield).toBe(0)
+    expect(neighborWish(journey, '黑太')).toContain('水车坊')
+    const request = talk(journey, lender)
+    expect(request.choices[0].label).toBe('替黑太借一把小开罐器')
+    respond(journey, request, 'borrow')
+    expect(pageContent('map', journey)).toContain('便携开罐器')
+    const loaded = new Expedition(new PlayerPhysics())
+    expect(talk(loaded, lender === '阿澈' ? '松伯' : '阿澈').choices.map(option => option.action)).not.toContain('borrow')
+    loaded.grant('fruit-1')
+    for (const action of ['giveOpener', 'refill'] as const) {
+      Object.assign(loaded.player, { dew: .9, fluff: .1, warmShield: 0 })
+      const result = respond(loaded, talk(loaded, '黑太'), action)
+      if (action === 'giveOpener') expect(result.text).toContain('铛——噗！')
+      expect(loaded.player).toMatchObject({ dew: 0, fluff: 2, warmShield: 180 })
+      expect(pageContent('map', loaded)).not.toContain('便携开罐器')
+      expect(residentMood('黑太', loaded)).toContain('热可可')
+    }
+    expect(replies(loaded)).toEqual([])
+    stand(loaded.player, buildings.tower)
+    expect(loaded.perform()).toBe(true)
+    expect(replies(loaded).map(note => note.name)).not.toContain('黑太')
+    expect(talk(loaded, '松伯').text).toContain('黑太')
+    expect(replies(new Expedition(new PlayerPhysics())).filter(note => note.name === '黑太')).toHaveLength(1)
+  })
+
+  it('交篓时让开栗婶，站回占位圈也不会覆盖茶屋旁的安全点', () => {
+    const p = new PlayerPhysics(), j = new Expedition(p)
+    respond(j, talk(j, '栗婶'), 'takeBasket')
+    stand(p, teaRest)
+    expect(p.lastSafePosition).toEqual(teaRest)
+    respond(j, talk(j, '茶婶'), 'giveBasket')
+    const at = { ...p.lastSafePosition }
+    expect(p).toMatchObject(at)
+    expect(distance(p, teaRest)).toBeGreaterThanOrEqual(.95)
+    expect(distance(p, teaRest)).toBeLessThan(2)
+    expect(safeFooting(p.x, p.y, p.z)).toBe(true)
+    for (const dx of [-.94, 0, .94]) {
+      const near = { ...teaRest, x: teaRest.x + dx }
+      expect(safeFooting(near.x, near.y, near.z)).toBe(false)
+      stand(p, near)
+      p.lastSafePosition = near
+      expect(p.lastSafePosition).toEqual(at)
+    }
+    expect(j.save()).toBe(true)
+    expect(new Expedition(new PlayerPhysics()).player).toMatchObject(at)
+    j.newJourney()
+    expect(safeFooting(teaRest.x, teaRest.y, teaRest.z)).toBe(true)
+  })
+
+  it.each([0, .9])('旧档落在栗婶身旁 %s 米，原地修复一次并保留任务、奖励与朝向', dx => {
+    const j = new Expedition(new PlayerPhysics())
+    j.meet('松伯')
+    j.grant('hat', 'fruit-9', 'fruit-4')
+    const old = JSON.parse(slots.get(saveKey)!)
+    Object.assign(old.quests, { firstBuds: true, teaParcel: true, yunParasol: true, momoBrave: true })
+    Object.assign(old, { lastSafePosition: { x: 96 + dx, y: 36, z: -46.25 }, yaw: .7 })
+    slots.set(saveKey, JSON.stringify(old))
+    const restored = new Expedition(new PlayerPhysics())
+    const at = restored.lastSafePosition
+    expect(restored.player).toMatchObject({ ...at, yaw: .7, mode: 'walk', capacity: 3 })
+    expect(distance(at, teaRest)).toBeGreaterThanOrEqual(.95)
+    expect(distance(at, teaRest)).toBeLessThan(2)
+    expect(distance(at, old.lastSafePosition)).toBeLessThan(2)
+    expect(safeFooting(at.x, at.y, at.z)).toBe(true)
+    expect(walkingSurface(at.x, at.z)).toBe(at.y)
+    expect(restored.quests).toEqual(old.quests)
+    expect([...restored.rewards]).toEqual(old.rewards)
+    expect(JSON.parse(slots.get(saveKey)!)).toEqual({ ...old, revision: old.revision + 1, lastSafePosition: at })
+    const again = new Expedition(new PlayerPhysics())
+    expect(again.player).toMatchObject(at)
+    expect(again.revision).toBe(old.revision + 1)
+  })
+
+  it.each([false, true])('先前已送夏茶：%s，朝露篓换位、续茶不重复奖励', earlyTea => {
+    const journey = new Expedition(new PlayerPhysics())
+    if (earlyTea) { talk(journey, '茶婶'); talk(journey, '云婆婆') }
+    const first = talk(journey, '栗婶')
+    expect(respond(journey, first, 'takeBasket').text).toContain('喘气')
+    expect(pageContent('map', journey)).toContain('朝露茶篓')
+    expect(journey.siteFor('栗婶')).toEqual(travelers.栗婶)
+    const loaded = new Expedition(new PlayerPhysics())
+    expect(respond(loaded, talk(loaded, '茶婶'), 'giveBasket').text).toContain('第三块青石')
+    expect(pageContent('map', loaded)).not.toContain('朝露茶篓')
+    expect(loaded.siteFor('栗婶')).toBe(teaRest)
+    expect(loaded.siteFor('栗婶')).not.toEqual(travelers.栗婶)
+    expect(Math.abs(walkingSurface(teaRest.x, teaRest.z) - teaRest.y)).toBeLessThan(.02)
+    expect(validateGrounding(teaRest.x, teaRest.z, .7, .02).ok).toBe(true)
+    expect(obstructed(teaRest.x, teaRest.y, teaRest.z)).toBe(false)
+    expect(distance(teaRest, buildings.tea)).toBeGreaterThan(4)
+    expect(distance(teaRest, neighbors.茶婶)).toBeGreaterThan(3)
+    expect(Math.min(...benches.map(bench => distance(teaRest, bench)))).toBeGreaterThan(4)
+    expect(teaField.north - teaRest.z).toBeGreaterThan(10)
+    expect(talk(loaded, '栗婶').text).toContain('第三块青石')
+    expect(talk(loaded, '茶婶').text).toContain('栗婶')
+    expect(talk(loaded, '云婆婆').text).toMatch(/栗婶.*头道芽/)
+    expect(loaded.player.capacity).toBe(2)
+    expect(loaded.quests).toMatchObject({ teaParcel: false, firstBuds: true, yunParasol: true })
+    expect(new Expedition(new PlayerPhysics()).siteFor('栗婶')).toBe(teaRest)
+    loaded.newJourney()
+    expect(loaded.siteFor('栗婶')).toEqual(travelers.栗婶)
+  })
+
+  it('三花猫先等鱼，得到任意鱼获后回赠幸运贝，鱼拓不丢失', () => {
+    const journey = new Expedition(new PlayerPhysics())
+    const hungry = talk(journey, '团子')
+    expect(hungry.choices[0].label).toContain('波波爷爷')
+    talk(journey, '团子', 'feed')
+    expect(journey.quests.luckyShell).toBe(false)
+    respond(journey, hungry, 'promiseFish')
+    expect(talk(journey, '波波').text).toContain('秘湾')
+    const fish = GYOTAKU_SPECIES[0]
+    recordGyotaku(journey.gyotaku, fish, fish.minCm)
+    journey.recordFishing()
+    expect(respond(journey, talk(journey, '团子'), 'feed').text).toContain('猫爪幸运贝')
+    const loaded = new Expedition(new PlayerPhysics())
+    expect(loaded.gyotaku[fish.id]?.count).toBe(1)
+    expect(talk(loaded, '团子').choices.map(option => option.action)).not.toContain('feed')
+    expect(pageContent('map', loaded).match(/猫爪幸运贝/g)).toHaveLength(1)
+    expect(replies(loaded)).toEqual([])
+    loaded.quests.homecoming = loaded.quests.summitChimeHung = true
+    expect(replies(loaded)[0].paper).toContain('梅花猫爪印')
+  })
+
+  it('花音认得先前的足迹，灯台不能替代鸣砂，夹好才有四季插画', () => {
+    const journey = new Expedition(new PlayerPhysics())
+    for (const site of [neighbors.云婆婆, buildings.shrine, travelers.五郎]) {
+      stand(journey.player, site)
+      journey.collect()
+    }
+    expect(journey.visited.size).toBe(4)
+    talk(journey, '花音', 'press')
+    expect(pageContent('letters', journey)).not.toContain('群岛四季压花笺')
+    expect(neighborWish(journey, '花音')).toMatch(/3 \/ 4.*海麦穗/)
+    stand(journey.player, anchor(295, -84))
+    journey.collect()
+    const loaded = new Expedition(new PlayerPhysics())
+    respond(loaded, talk(loaded, '花音'), 'press')
+    expect(pageContent('letters', new Expedition(new PlayerPhysics()))).toContain('aria-label="群岛四季压花笺')
+    expect(talk(loaded, '花音').choices.map(option => option.action)).not.toContain('press')
+  })
+
+  it('旧槽缺字段或非布尔值不冒领；豆豆放船、阿澈捞船与带话分别可续', () => {
+    slots.set(saveKey, JSON.stringify({ runId: 'summer', revision: 8, mapVersion: 21, lastSafePosition: spawn,
+      quests: { bottleRead: true, cocoaShared: 1, leafBoatLaunched: 'yes' }, metTravelers: ['豆豆'], met: ['松伯'] }))
+    const journey = new Expedition(new PlayerPhysics())
+    expect(journey.revision).toBe(8)
+    expect(journey.quests).toMatchObject({ bottleRead: true, cocoaShared: false, firstBuds: false, luckyShell: false, leafBoatLaunched: false })
+    talk(journey, '阿澈', 'rescue')
+    expect(journey.quests.leafBoatFound).toBe(false)
+    respond(journey, talk(journey, '豆豆', 'chat'), 'launch')
+    const floating = new Expedition(new PlayerPhysics())
+    expect(floating.worldStory).toMatchObject({ leafBoatLaunched: true, leafBoatFound: false })
+    expect(respond(floating, talk(floating, '阿澈'), 'rescue').text).toContain('小铜铃')
+    const found = new Expedition(new PlayerPhysics())
+    expect(pageContent('map', found)).toContain('小铜铃')
+    respond(found, talk(found, '豆豆'), 'report')
+    expect(pageContent('map', found)).not.toContain('小铜铃')
+    expect(new Expedition(new PlayerPhysics()).quests.bellDelivered).toBe(true)
+    expect(found.newJourney().warmShield).toBe(0)
+    expect(found.quests).toMatchObject({ leafBoatLaunched: false, leafBoatFound: false, bellDelivered: false })
+  })
+
+  it('先捡瓶再校焦，北岸往事、足汤绘马和枫溪风铃都能对上，归港收信', () => {
+    const journey = new Expedition(new PlayerPhysics())
+    const { bottle, bath, ema, potato, chimes } = islandStops
+    for (const site of [anchor(bottle.x + .8, bottle.z), bath, anchor(ema.x, ema.z + 1), anchor(potato.x, potato.z + 1.3), chimes]) {
+      stand(journey.player, site)
+      journey.nearbyEvent()?.start?.()
+    }
+    const loaded = new Expedition(new PlayerPhysics())
+    const past = respond(loaded, talk(loaded, '五郎'), 'bottle')
+    expect(past.text).toMatch(/三十年前.*饭盒盖/)
+    expect(respond(loaded, past, 'focus').text).toContain('鸣砂东岛')
+    expect(pageContent('map', loaded).match(/data-clue=/g)).toHaveLength(finds.length + flowers.length)
+    const bathGuest = talk(loaded, '猿吉'), keeper = talk(loaded, '玄叔')
+    expect(bathGuest.text).toMatch(/足汤.*绘马/)
+    expect(keeper.text).toMatch(/红薯.*五声/)
+    respond(loaded, bathGuest, 'towel')
+    respond(loaded, keeper, 'potato')
+    expect(replies(loaded)).toEqual([])
+    loaded.quests.summitChimeHung = true
+    talk(loaded, '松伯')
+    expect(replies(new Expedition(new PlayerPhysics())).map(note => note.name)).toEqual(['松伯', '五郎', '猿吉', '玄叔'])
+  })
+})
+
 describe('邮包、邻里与主风铃', () => {
   it('初遇只有松伯，未获赠的工具完全静默，手账没有偷跑的线索', () => {
     const p = new PlayerPhysics(), j = new Expedition(p)
     expect(distance(p, songbo)).toBeCloseTo(4.8)
-    expect(distance(p, p.boat)).toBeGreaterThan(24)
+    expect(distance(p, p.boat)).toBeCloseTo(Math.hypot(4.15, 16))
     expect(p.yaw).toBe(spawn.yaw)
     expect(j.nearbyEvent()?.label).toBe('与松伯交谈')
     expect(journalPages(j)).toEqual(['map', 'letters'])
@@ -432,7 +755,7 @@ describe('邮包、邻里与主风铃', () => {
     expect(j.ensembleVoices).toBe(1)
     expect(j.rewards.size).toBe(0)
   })
-  it('红旗试飞、石垣、六处改变、九格风绒、云顶共鸣与跨海返航', () => {
+  it('红旗试飞、石垣、六处改变、十格风绒、云顶共鸣与跨海返航', () => {
     const p = new PlayerPhysics(), j = new Expedition(p)
     expect(j.onboarding).toBe('meet_songbo')
     expect(j.player.capacity).toBe(1)
@@ -504,6 +827,9 @@ describe('邮包、邻里与主风铃', () => {
     expect(j.ensembleVoices).toBe(7)
     expect(p.capacity).toBe(9)
     expect(j.rewards.size).toBe(9)
+    stand(p, anchor(finds[2].x, finds[2].z))
+    expect(j.collect()).toBe('fruit-9')
+    expect(p.capacity).toBe(10)
     stand(p, buildings.tower)
     expect(j.perform()).toBe(true)
     flyHome(p)
@@ -648,7 +974,8 @@ describe('旅途现场和存档隔离', () => {
   })
   it('跨图旧档拒绝沿用原坐标，按已到访岛屿选码头并只写回一次', () => {
     for (const dock of docks) {
-      const old = dock.id === 'main' ? buildings.tower : dock.id === 'spring' ? buildings.ryokan : buildings.shrine
+      const old = dock.id === 'main' ? buildings.tower : dock.id === 'spring' ? buildings.ryokan :
+        dock.id === 'east' ? anchor(337, -87) : buildings.shrine
       slots.set(saveKey, JSON.stringify({ runId: 'route', revision: 6, visited: [dock.id], lastSafePosition: old,
         met: ['松伯'], rewards: ['fruit-1'], mood: 'sunset' }))
       const j = new Expedition(new PlayerPhysics())
@@ -806,10 +1133,37 @@ describe('跨系统回归 · 缺字段与离港', () => {
     expect(j.stale).toBe(true)
     expect(setItem).not.toHaveBeenCalled()
   })
+  it('五岛和海峡之间移动时，岛名避开箭头、其他岛体和相邻文字', () => {
+    const j = new Expedition(new PlayerPhysics())
+    j.visited = new Set(islandIds)
+    const sites = [...Object.values(islands), { x: 274, z: 112 }, { x: 302, z: 36 }, { x: 209, z: -92 },
+      { x: 336, z: -190 }, { x: 0, z: -345 }, { x: -14, z: 375 }, { x: -445, z: 321 }, { x: 445, z: 346 }]
+    for (const site of sites) {
+      j.player.x = site.x
+      j.player.z = site.z
+      const [px, py] = paperPoint(site)
+      const labels = [...travelMap(j).matchAll(/<text class="island-name" x="([^"]+)" y="([^"]+)"[^>]*>([^<]+)/g)]
+        .map(([, x, y, name]) => ({ x: +x, y: +y, name, half: name.length * 13.25 + 2 }))
+      expect(labels.map(l => l.name)).toEqual(islandIds.map(id => islands[id].name))
+      for (const [i, l] of labels.entries()) {
+        const gap = (x: number, y: number) => Math.hypot(Math.max(0, Math.abs(x - l.x) - l.half),
+          Math.max(0, l.y - 25 - y, y - l.y - 4))
+        expect(gap(px, py), l.name).toBeGreaterThan(13)
+        expect(Math.min(l.x - l.half, 760 - l.x - l.half, l.y - 25, 420 - l.y - 4)).toBeGreaterThan(12)
+        for (const other of Object.values(islands)) {
+          if (other.name === l.name) continue
+          const [x, y] = paperPoint(other)
+          expect(gap(x, y), l.name + '/' + other.name).toBeGreaterThan(.34 * other.radius)
+        }
+        for (const other of labels.slice(i + 1))
+          expect(Math.abs(l.x - other.x) > l.half + other.half + 8 || Math.abs(l.y - other.y) > 36).toBe(true)
+      }
+    }
+  })
   it('群岛旅图新档只标汐风本岛，逐座登岛后揭开雾与岛名，远海四角与定位箭头有完整留白', () => {
     const j = new Expedition(new PlayerPhysics())
-    const landings = [neighbors.云婆婆, buildings.shrine, anchor(islands.reef.x + 7, islands.reef.z)]
-    const outer = [islands.spring, islands.autumn, islands.reef]
+    const landings = [neighbors.云婆婆, buildings.shrine, anchor(islands.reef.x + 7, islands.reef.z), anchor(337, -87)]
+    const outer = [islands.spring, islands.autumn, islands.reef, islands.east]
     for (let count = 0; count <= landings.length; count++) {
       if (count) {
         stand(j.player, landings[count - 1])
@@ -891,14 +1245,15 @@ it('十六位角色及换位后的墨墨，从各方向交谈时，实模射线�
   const world = buildWorld({ yunParasol: true, liyinChimes: true, rallyBanner: true, fisheryCurtain: true, acheVane: true })
   const rig = new CameraRig(), player = new PlayerPhysics(), journey = new Expedition(player)
   const ray = new Raycaster(), hits: string[] = []
-  for (const [i, name] of [...residentNames, '墨墨' as const].entries()) {
+  for (const [i, name] of [...residentNames, '墨墨' as const, '栗婶' as const].entries()) {
     journey.quests.momoBrave = i === residentNames.length
+    journey.quests.firstBuds = i === residentNames.length + 1
     const site = journey.siteFor(name), cat = name === '团子'
     const id = residentModels[name]
     const height = cat ? .24 : joint(model(name === '波波' || name in travelers ? 'expansion' : 'neighbors', id), id + 'Head').position.y
     Object.assign(player, site)
     rig.camera.position.copy(site)
-    world.update(player, 1, rig.camera, site, { momoBrave: journey.quests.momoBrave })
+    world.update(player, 1, rig.camera, site, { momoBrave: journey.quests.momoBrave, firstBuds: journey.quests.firstBuds })
     world.scene.updateMatrixWorld(true)
     const scenery: Mesh[] = []
     const nearby = new Sphere(new Vector3().copy(site), 5.5), bounds = new Sphere(), transform = new Matrix4()
@@ -950,4 +1305,4 @@ it('十六位角色及换位后的墨墨，从各方向交谈时，实模射线�
     }
   }
   expect(hits, String(hits.length)).toEqual([])
-}, 30000)
+}, 60000)

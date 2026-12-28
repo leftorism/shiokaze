@@ -10,6 +10,7 @@ export const islands = {
   spring: { name: '樱见汤岛', x: -268, z: 158, radius: 82, peak: 68 },
   autumn: { name: '红叶岚岛', x: 272, z: 170, radius: 85, peak: 80 },
   reef: { name: '白鸥灯台岛', x: -14, z: 276, radius: 27, peak: 35 },
+  east: { name: '鸣砂东岛', x: 336, z: -84, radius: 64, peak: 52 },
 } as const
 export type Island = keyof typeof islands
 export const islandIds = Object.keys(islands) as Island[]
@@ -21,7 +22,7 @@ export function smooth(a: number, b: number, n: number) {
   return t * t * (3 - 2 * t)
 }
 
-// Signed inland distance along the local bearing. Keep the three pier approaches
+// Signed inland distance along the local bearing. Keep the pier approaches
 // straight for the first few metres, then let the two arms of each bay diverge.
 function radialDepth(id: Island, x: number, z: number) {
   const site = islands[id], dx = x - site.x, dz = z - site.z
@@ -42,6 +43,9 @@ function radialDepth(id: Island, x: number, z: number) {
     offset = beach + capes - bay - coves + site.radius * folds * smooth(.03, .25, s)
   } else if (id === 'reef') {
     offset = site.radius * folds
+  } else if (id === 'east') {
+    const bay = dx < 0 ? 14 * smooth(.58, .08, Math.abs(c)) : 0
+    offset = site.radius * folds * smooth(.16, .55, Math.abs(c)) - bay
   } else {
     const north = c < 0 ? (id === 'spring' ? 12 : 13) * (1 - smooth(.04, .48, s)) : 0
     const east = id === 'autumn' && dx > 0 ? 13 * (1 - smooth(.03, .38, Math.abs(c))) : 0
@@ -131,7 +135,42 @@ export const islandPaths = [
     // Enter between the two garden stones, along the belfry's open centre.
     [259, 190, 80], [259, 186, 80]]),
 ]
-export const roads = { main: trail, spring: islandPaths[0], autumn: islandPaths[1] }
+export const roads = {
+  main: trail, spring: islandPaths[0], autumn: islandPaths[1],
+  east: path([[294, -125, DECK], [298, -117, 2], [296, -101, 2], [295, -84, 2], [298, -73, 2],
+    [302, -62, 5], [321, -43, 9], [348, -37, 13], [371, -51, 17], [383, -76, 21],
+    [375, -105, 25], [358, -123, 29], [327, -126, 33], [312, -107, 36],
+    [315, -81, 39], [335, -62, 42], [357, -71, 46], [355, -93, 50.7], [341, -91, 52], [337, -87, 52]]),
+}
+export const prayerPath = path([[-282, 133, 35], [-289, 124, 35], [-302, 124, 35], [-309, 131, 36], [-303, 141, 38]])
+export const anglingPath = path([[325, 171, 11.45], [331, 170, 7], [339, 170, 1.6]])
+export const fishingPlatform = { x: 348, z: 170, y: 1.6, halfLength: 9, halfWidth: 1.8 }
+export function onFishingPlatform(x: number, z: number, extra = 0) {
+  const p = fishingPlatform
+  return Math.abs(x - p.x) <= p.halfLength + extra && Math.abs(z - p.z) <= p.halfWidth + extra
+}
+
+// Survey the cliff in polar coordinates. The boardwalk follows the east face
+// for 59 m, easing into the flat summit over its last few treads.
+const reefRadius = 23, reefStart = -.32, reefSweep = 2.58
+function reefLevel(t: number) {
+  return .64 + (35 - .64) * clamp(t, 0, 1)
+}
+export const reefStairs = Array.from({ length: 161 }, (_, i) => {
+  const t = i / 160, a = reefStart + reefSweep * t
+  const nx = Math.sin(a), nz = -Math.cos(a)
+  return { x: islands.reef.x + nx * reefRadius, z: islands.reef.z + nz * reefRadius, y: reefLevel(t), nx, nz }
+})
+function reefSurvey(x: number, z: number) {
+  const dx = x - islands.reef.x, dz = z - islands.reef.z
+  const t = (Math.atan2(dx, -dz) - reefStart) / reefSweep
+  return { t, r: Math.hypot(dx, dz), y: reefLevel(t) }
+}
+export function reefDeck(x: number, z: number) {
+  if (Math.abs(z - islands.reef.z) > 25 || Math.abs(x - islands.reef.x) > 25) return
+  const { t, r, y } = reefSurvey(x, z)
+  if (t >= -.025 && t <= 1.025 && Math.abs(r - reefRadius) <= 1.35) return y
+}
 // Mark the same road vertices used to place the stone treads. Keep both
 // end joints inside a stair run even where two segments are equally close.
 const stairJoints = new Set<Position>()
@@ -150,7 +189,8 @@ export const stairsSegments: Position[][] = [
   steps, stairRun(teaRoad, 25, 30), stairRun(bambooRoad, 74, 80),
   stairRun(cedarRoad, 119, 123), stairRun(roads.spring, 25, 30),
   stairRun(roads.spring, 48, 53), stairRun(roads.autumn, 42, 48),
-  stairRun(roads.autumn, 71, 76),
+  stairRun(roads.autumn, 71, 76), stairRun(roads.east, 16, 21), stairRun(roads.east, 34, 39),
+  stairRun(roads.east, 45, 50), stairRun(prayerPath, 35, 38),
 ]
 for (const p of trail) if (p.x === 35 && p.z <= 16 && p.z >= 10) stairJoints.add(p)
 
@@ -185,7 +225,7 @@ export const roadCellKey = (east: number, south: number) => ((east + 512) << 10)
 interface Segment extends Position { dx: number; dz: number; dy: number; lengthSq: number; stairs: boolean }
 const buckets = new Map<number, Segment[]>()
 const shoulder = 8
-for (const route of Object.values(roads)) {
+for (const route of [...Object.values(roads), prayerPath, anglingPath]) {
   for (let i = 1; i < route.length; i++) {
     const a = route[i - 1], b = route[i], dx = b.x - a.x, dz = b.z - a.z
     const stairs = stairJoints.has(a) || stairJoints.has(b)
@@ -231,6 +271,9 @@ export const terraces = {
   eastPass: [79, -190, 148, 5, 4], clouds: [27, -135, 157, 5, 4],
   saddle: [-14, -153, 163, 5, 4], ridge: [40, -209, 172, 5, 4],
   teaBend: [99, -9, 20.5, 4, 3], sourceBank: [-62, -164, 112.5, 3, 1.25],
+  windmill: [337, -87, 52, 10, 7], sand: [295, -84, 2, 5, 9],
+  footbath: [-280, 100, 3, 5, 4], prayer: [-296, 124, 35, 8, 4],
+  gallery: [294, 119, 5, 5, 3], picnic: [275, 155, 34, 4, 3],
   monkeyRest: [-214, 166, 20, 2, 2], shrineKeeper: [254, 165, 34, 2, 2],
 } as const
 
@@ -243,6 +286,7 @@ export const cliffLedges: CliffLedge[] = [
   { label: '飞瀑观澜岩台', x: -85, z: -136, y: 88, yaw: Math.PI / 4, climbHeight: 8 },
   { label: '雾林黑太攀岩台', x: -73, z: -199, y: 109, yaw: Math.atan2(13, 2), climbHeight: 17 },
   { label: '天风鹰嘴崖', x: 32, z: -145, y: 158, yaw: 0, climbHeight: 16 },
+  { label: '红绳枫溪岩台', x: 246, z: 168, y: 37, yaw: Math.PI, climbHeight: 8 },
 ]
 export const waysideSpouts = [
   { x: 86, z: -46, y: 36.5, yaw: .7 }, { x: -100, z: -102, y: 68, yaw: Math.PI },
@@ -260,14 +304,28 @@ const rockShelves: Pad[] = [
   [84, -97, 53, 2.5, 1.8], [-82, -139, 96, 1.6, 1.6],
   [-66, -199, 118, 2, 2], [-60, -201, 126, 2, 1.6],
   [32, -152, 166, 3, 3], [32, -162, 174, 3, 4],
-  ...cliffLedges.map(p => flatPad(p, 2)),
+  [246, 174, 45, 2.5, 2.5], ...cliffLedges.map(p => flatPad(p, 2)),
 ]
 const fork = { x: 152, z: -148.5, y: 55 }
 const pads: Pad[] = [
-  ...Object.values(terraces), [153, -152, 55, 1.8, 1.8], // level apron for the western chime
+  ...Object.values(terraces), [-274, 98, 3, 1.75, 1],
+  [-261, 96, 2, 2.1, 2], [280, 106, 5, 2.25, 2], [301, -122, 2, 2.25, 2],
+  [290, -117, 2, 1.75, 1], [153, -152, 55, 1.8, 1.8], // level apron for the western chime
   ...waysideSpouts.map(p => flatPad(p, 1.6)), ...hikerCamps.map(p => flatPad(p, 2.2)),
   ...toriiAvenue.map(p => flatPad(p, 1.1)), ...rockShelves,
 ]
+// Bin the widest possible apron once. Iteration order still matches pads,
+// including on overlapping ledges.
+const padBuckets = new Map<number, Pad[]>()
+for (const p of pads) {
+  const [x, z, , w, d] = p
+  for (let i = cell(x - w - 6); i <= cell(x + w + 6); i++)
+    for (let j = cell(z - d - 6); j <= cell(z + d + 6); j++) {
+      const key = roadCellKey(i, j)
+      if (!padBuckets.has(key)) padBuckets.set(key, [])
+      padBuckets.get(key)!.push(p)
+    }
+}
 export const teaField = { center: 97, north: -33, rows: 6, spacing: 2.25, drop: .75, halfWidth: 11 }
 export const bridges = [{ x: -110, z: -105, span: 10, y: 68 }, { x: 265, z: 162, span: 12, y: 34 }]
 export const bridgeRise = (offset: number, span: number) => .95 * (1 - (offset * 2 / span) ** 2)
@@ -437,6 +495,7 @@ const controls = {
     [-60, -163, 110], [-45, -203, 127], [5, -271, 13], [-118, -268, 78], [109, -266, 93],
     [147, -208, 75], [115, -131, 78], [53, -100, 52], [6, -157, 180], [14, -169, 180]]),
   spring: guides(islandPaths[0], [[-245, 130, 12], [-293, 158, 40], [-262, 211, 65], [-328, 164, 31]]),
+  east: guides(roads.east, [[297, -84, 2], [342, -88, 52], [361, -86, 48], [346, -110, 40]]),
   autumn: guides(islandPaths[1], [[283, 117, 5], [250, 185, 79], [265, 162, 34], [259, 140, 20], [219, 181, 58]]),
 }
 function relief(id: keyof typeof controls, x: number, z: number, depth: number) {
@@ -459,6 +518,8 @@ function relief(id: keyof typeof controls, x: number, z: number, depth: number) 
     h += 10 * smooth(25, 3, Math.abs(x - 72 + .23 * (z + 152) + folds)) * smooth(90, 20, Math.abs(z + 150))
   } else if (id === 'spring') {
     h += 9 * smooth(6, 0, Math.abs(x + 281 + .53 * (z - 179) + folds)) * smooth(54, 15, Math.abs(z - 187))
+  } else if (id === 'east') {
+    h += 4 * smooth(9, 0, Math.abs(x - 344 + .37 * (z + 87) + folds))
   } else {
     h += 12 * smooth(4, 0, Math.abs(z - 179 - .38 * (x - 242) + folds)) * smooth(55, 22, Math.abs(x - 240))
   }
@@ -505,7 +566,14 @@ function sample(id: Island, x: number, z: number) {
   const sand = depth * grade
   if (id === 'reef') {
     const lip = 5 + 1.4 * Math.sin(x * .61 + z * .34) + .85 * Math.cos(z * .81)
-    return mix(sand, islands.reef.peak, smooth(.5, lip, depth))
+    const cliff = mix(sand, islands.reef.peak, smooth(.5, lip, depth))
+    const { t, r, y } = reefSurvey(x, z)
+    // Cut a bench below the boards, retaining the cliffs on both sides.
+    const landing = smooth(-.2, -.095, t) * smooth(.06, 0, t) * smooth(16, 20, r)
+    const beach = mix(cliff, Math.min(.64, sand), landing)
+    const cut = smooth(-.025, -.01, t) * smooth(1.085, 1.04, t) * smooth(20, 21.45, r)
+    const bed = Math.min(beach, y - .32 * smooth(-.025, -.01, t))
+    return mix(beach, mix(bed, 35, smooth(1, 1.027, t) * smooth(25.5, 24.5, r)), cut * smooth(.05, 1.1, depth))
   }
   if (depth <= 1.5) return sand
   let h = relief(id, x, z, depth)
@@ -513,7 +581,7 @@ function sample(id: Island, x: number, z: number) {
   const lane = road(x, z)
   h = mix(lane.height, h, smooth(2.25, shoulder, lane.distance))
   const shoulderWidth = mix(2, 6, smooth(2.25, 5, lane.distance))
-  for (const pad of pads) {
+  for (const pad of padBuckets.get(roadCellKey(cell(x), cell(z))) ?? []) {
     const [cx, cz, y, halfX, halfZ] = pad
     const margin = Math.max(Math.abs(x - cx) - halfX, Math.abs(z - cz) - halfZ)
     if (margin >= shoulderWidth) continue
@@ -525,6 +593,8 @@ function sample(id: Island, x: number, z: number) {
     const ramp = mix(7.5, 3.8, smooth(35, 46, x))
     h = mix(ramp, h, smooth(5, 9, Math.abs(z - flagZ)))
   }
+  if (id === 'autumn' && x >= 339 && x <= 357 && Math.abs(z - 170) < 2.5)
+    h = Math.min(h, mix(1.6, 1.32, smooth(339, 340, x)))
   if (id === 'spring') {
     const r = Math.hypot(x - onsenSource.x, z - onsenSource.z)
     h = mix(onsenSource.y, h, smooth(.9, 1.8, r))
@@ -533,6 +603,8 @@ function sample(id: Island, x: number, z: number) {
   // so the forest's neighbouring slope and seeded clearings stay unchanged.
   if (Math.abs(x - fork.x) <= 1 && Math.abs(z - fork.z) <= .5) h = fork.y
   h = cutStream(id, x, z, h)
+  if (id === 'autumn' && Math.abs(x - 267) <= 2 && Math.abs(z - 105) <= 1) h = 3.4
+  if (id === 'autumn' && Math.abs(x - 275) <= 3 && Math.abs(z - 155) <= 2.5) h = 34
   return mix(sand, clamp(h, .08, islands[id].peak), smooth(1.5, 3.5, depth))
 }
 
@@ -600,17 +672,20 @@ export function validateGrounding(x: number, z: number, radius: number, maxDrop:
   return { ok: radius >= 0 && minY > 0 && drop <= maxDrop, baseY, minY, maxY, drop }
 }
 
-export const docks = (['main', 'spring', 'autumn'] as const).map(id => {
+export const docks = (['main', 'spring', 'autumn', 'east'] as const).map(id => {
   const { x, z: start } = roads[id][0], direction = id === 'main' ? 1 : -1
-  const end = start + direction * (id === 'main' ? 34 : 20)
+  const end = start + direction * (id === 'main' ? 34 : id === 'east' ? 28 : 20)
   return {
     id, x, start, end, direction,
     bell: { x: x - 1.55, z: end - direction * 11, y: DECK },
-    berth: { x: x + 4.15, z: end - direction * 4 },
+    berth: { x: x + 4.15, z: id === 'main' ? 72 : end - direction * 4 },
   }
 })
 export type Dock = typeof docks[number]
-export const fishingBerths = [-1, 1].map(side => ({ x: side * 14, y: 0, z: 72 + side * 2, yaw: side * .22 }))
+export const fishingBerths = [
+  ...[-1, 1].map(side => ({ x: side * 14, y: 0, z: 72 + side * 2, yaw: side * .22 })),
+  ...docks.slice(1).map(d => ({ x: d.x - 7, y: 0, z: d.end + 7, yaw: -.28 })),
+]
 export const seaGate = { x: 67, z: 127 }
 export const seaArch = { x: -72, z: 125, clearance: 9 }
 export const arch = seaArch
@@ -634,6 +709,9 @@ export function waterSurfaceAt(x: number, z: number): number | undefined {
 }
 export function ground(x: number, z: number) {
   if (docks.some(dock => onPier(dock, x, z))) return DECK
+  if (onFishingPlatform(x, z)) return fishingPlatform.y
+  const timber = reefDeck(x, z)
+  if (timber !== undefined) return timber
   const margin = deckMargin(x, z)
   if (margin <= 0) return lookout.y
   // The two entry thresholds span the cut and meet the original trail grade.
@@ -648,7 +726,7 @@ export const buildings = {
   ryokan: atPad('ryokan'), shrine: atPad('shrine'), glass: atPad('glass'),
   tower: atPad('summit'), gate: anchor(8, -161), lighthouse: anchor(islands.reef.x, islands.reef.z),
 }
-export const summits = { main: buildings.tower, spring: atPad('sakura'), autumn: buildings.shrine, reef: buildings.lighthouse }
+export const summits = { main: buildings.tower, spring: atPad('sakura'), autumn: buildings.shrine, reef: buildings.lighthouse, east: atPad('windmill') }
 export const spawnYaw = Math.atan2(buildings.post.x, docks[0].start - buildings.post.z)
 export const spawn = { ...anchor(docks[0].x, docks[0].start), yaw: spawnYaw }
 export const songbo = { ...anchor(spawn.x + Math.sin(spawnYaw) * 4.8, spawn.z - Math.cos(spawnYaw) * 4.8), yaw: spawnYaw - Math.PI }
@@ -679,6 +757,7 @@ export const travelers = {
   团子: anchor(buildings.cave.x - 2, buildings.cave.z - 2.5),
 }
 export const braveMomo = anchor(lookout.x + 2.55, lookout.z + 1.05)
+export const teaRest = anchor(buildings.tea.x - 2, buildings.tea.z + 3.75)
 export const railEasel = anchor(lookout.x + 3.26, lookout.z - 1.24)
 export const originalEasel = anchor(159.5, -158)
 export const residentSites = { ...neighbors, ...travelers }
@@ -744,6 +823,13 @@ export function walkingSurface(x: number, z: number) {
         Math.abs(u * Math.sin(a) + v * Math.cos(a)) <= .207) return bath.y + .114 * (3 - i)
     }
   }
+  const deck = skiffDeck(x, z)
+  if (deck !== undefined) return deck
+  const towerDistance = distance({ x, z }, windmill)
+  if (towerDistance <= 2.55) return windmillRoof(towerDistance)
+  const sill = windmillStep
+  if (Math.abs(x - (windmill.x - sill.offset)) <= sill.depth / 2 && Math.abs(z - windmill.z) <= sill.width / 2)
+    return windmill.y + sill.rise
   if (distance({ x, z }, breakwater) < .91) return breakwater.y + 3.24
   return Math.max(ground(x, z), stoneSurface(x, z))
 }
@@ -757,7 +843,7 @@ export interface StoneMesh {
 // Half-extents include the hiker. Rocks use these only for broad phase.
 interface Obstacle extends Point {
   low: number; high: number; w: number; d: number; c: number; s: number; round: boolean
-  stone?: StoneMesh; span?: number; house?: House
+  stone?: StoneMesh; span?: number; house?: House; hull?: 'post' | 'fishing'; windmill?: boolean
 }
 type Grid = Map<number, Obstacle[]>
 const fixtures: Grid = new Map(), story: Grid = new Map(), trunks: Grid = new Map(), scenery: Grid = new Map()
@@ -767,7 +853,48 @@ function volume(site: Point, low: number, high: number, w: number, d = 0, yaw = 
 function relative(b: Obstacle, x: number, z: number) {
   const dx = x - b.x, dz = z - b.z
   const u = (dx * b.c - dz * b.s) / b.w, v = (dx * b.s + dz * b.c) / b.d
+  if (b.hull) return Math.max(Math.abs(u * b.w) / (beamAt(b, v * b.d) + .25), Math.abs(v))
   return b.round ? u * u + v * v : Math.max(Math.abs(u), Math.abs(v))
+}
+// Waterline envelopes use the GLB builders' longitudinal stations. +Z is
+// the fishing bow but the postal transom. Only the hull adds a sole radius.
+export function fishingBeam(along: number) {
+  const t = clamp(along / 2.05, -1, 1)
+  return .71 * (1 - .635 * t * t - .315 * t)
+}
+function beamAt(b: Obstacle, along: number) {
+  const t = clamp(along / (b.d - .25), -1, 1)
+  return b.hull === 'post' ? 1.082 - .833 * t * t + .152 * t - .043 * t ** 4
+    : fishingBeam(along)
+}
+function hull(site: Point, yaw: number, kind: 'post' | 'fishing') {
+  const post = kind === 'post'
+  const b = volume(site, -1.6, (post ? .84 : .53) - .001, post ? 1.36 : 1, post ? 2.73 : 2.30, yaw)
+  b.hull = kind
+  return b
+}
+const fishingHulls = fishingBerths.map(p => hull(p, p.yaw, 'fishing'))
+const mooring: Grid = new Map()
+let postalHull: Obstacle | undefined
+export function syncMooredSkiff(x: number, z: number, yaw: number, active: boolean) {
+  if (!active && !postalHull) return
+  if (active && postalHull?.x === x && postalHull.z === z && postalHull.s === Math.sin(-yaw) && postalHull.c === Math.cos(-yaw)) return
+  mooring.clear()
+  postalHull = active ? hull({ x, z }, -yaw, 'post') : undefined
+  if (!postalHull) return
+  insert(mooring, postalHull)
+  const mast = offset({ x, z, y: .84 }, 0, -1.035, -yaw)
+  insert(mooring, volume(mast, -.71, 5.37, .4))
+}
+function onHull(b: Obstacle, x: number, z: number) {
+  const dx = x - b.x, dz = z - b.z
+  if (Math.abs(dx) > 3 || Math.abs(dz) > 3) return false
+  const v = dx * b.s + dz * b.c
+  return Math.abs(v) <= b.d - .25 && Math.abs(dx * b.c - dz * b.s) <= beamAt(b, v)
+}
+export function skiffDeck(x: number, z: number) {
+  if (postalHull && onHull(postalHull, x, z)) return .84
+  for (const boat of fishingHulls) if (onHull(boat, x, z)) return .53
 }
 // Test the entire segment, including bends between sampled trail points.
 function intersects(b: Obstacle, a: Point, dx: number, dz: number) {
@@ -803,6 +930,12 @@ export interface Trunk extends Position {
   scale: number; name?: string
   sections?: readonly (Point & { low: number; high: number; radius: number })[]
 }
+// Reject a sapling if a low fork would need to lose its collision to keep
+// a trail, climbing line or resident accessible.
+export function trunkFits(tree: Trunk) {
+  return tree.sections?.every(s => s.low > tree.y + 1.55 ||
+    clearOfRoutes(volume(s, s.low - 1.55, s.high - .08, s.radius + .34))) ?? true
+}
 export function registerTrunks(trees: readonly Trunk[]) {
   trunks.clear()
   // An empty registration tears down the entire generated world. A non-empty
@@ -810,7 +943,8 @@ export function registerTrunks(trees: readonly Trunk[]) {
   if (!trees.length) {
     scenery.clear()
     roofSamples.clear()
-    syncStoryFixtures(false, true)
+    syncMooredSkiff(docks[0].berth.x, docks[0].berth.z, Math.PI, true)
+    syncStoryFixtures(false, true, false)
   }
   for (const tree of trees) {
     if (tree.sections) {
@@ -830,7 +964,7 @@ export function registerTrunks(trees: readonly Trunk[]) {
   }
 }
 export function clearForScatter(x: number, z: number) {
-  if (road(x, z).distance < 1.55 || deckMargin(x, z) < .7) return false
+  if (outerClearing(x, z) || road(x, z).distance < 1.55 || deckMargin(x, z) < .7) return false
   const p = { x, z }
   return clearOfProps(x, z) && !protectedSites.some(site => distance(site, p) < 2.2) &&
     !climbs.some(({ start, end }) => distance(start, p) < 2.2 || distance(end, p) < 2.2)
@@ -839,6 +973,11 @@ export function registerRock(site: Point, rx: number, rz: number, yaw: number, s
   const b = volume(site, stone.low - 1.55, stone.high - .08, rx + .26, rz + .26, yaw)
   b.round = !tea
   if (!clearOfRoutes(b) || deckMargin(b.x, b.z) <= Math.max(b.w, b.d)) return false
+  // A shelf may extend metres beyond its origin. Keep its full horizontal
+  // projection clear of the walk-through pavilions, including their eaves.
+  if (pavilionPosts.some(({ site, half, depth }) =>
+    Math.abs(b.x - site.x) <= half + .66 + Math.abs(b.c) * rx + Math.abs(b.s) * rz &&
+    Math.abs(b.z - site.z) <= depth + .64 + Math.abs(b.s) * rx + Math.abs(b.c) * rz)) return false
   // The beach path from the ball court reaches the port west of the inn.
   // It isn't part of the summit trail, but is a playable homecoming approach.
   if (intersects(b, { x: buildings.court.x + 6, z: board.z }, 17, 0)) return false
@@ -853,6 +992,15 @@ export function registerRock(site: Point, rx: number, rz: number, yaw: number, s
 }
 function stoneColumn(x: number, z: number) {
   let top = -Infinity, normalY = 0
+  // Thin roofs share the one-way support rule used by overhanging rock.
+  // Below the eaves physics keeps using ground(), so the paths stay open.
+  for (const { site, half, depth } of pavilionPosts) {
+    const dz = Math.abs(z - site.z)
+    if (Math.abs(x - site.x) > half + .65 || dz > depth + .63) continue
+    const pitch = .98 / (depth + .63)
+    top = site.y + (dz <= .14 ? 4.3 : 4.18 + .075 * Math.hypot(1, pitch) - pitch * dz)
+    normalY = 1 / Math.hypot(1, pitch)
+  }
   const items = scenery.get(roadCellKey(cell(x), cell(z)))
   if (items) for (const b of items) {
     const hit = b.stone!.column(x, z)
@@ -864,7 +1012,12 @@ export function stoneSurface(x: number, z: number) {
   const hit = stoneColumn(x, z)
   return hit.normalY >= .58 ? hit.top : -Infinity
 }
+export function atTeaRest(at: Position) {
+  return Math.abs(at.y - teaRest.y) < 1.55 && distance(at, teaRest) < .95
+}
 export function safeFooting(x: number, y: number, z: number) {
+  if (activeFirstBuds && atTeaRest({ x, y, z })) return false
+  if (postalHull && onHull(postalHull, x, z)) return false
   if (y <= 0 || (waterSurfaceAt(x, z) ?? -Infinity) - y >= .35 || obstructed(x, y, z)) return false
   const hit = stoneColumn(x, z), rock = hit.top === y
   if (rock ? hit.normalY < .8 : y === terrainHeight(x, z) && terrainNormalY(x, z) < .72) return false
@@ -894,6 +1047,7 @@ function hits(items: Obstacle[] | undefined, x: number, y: number, z: number, fr
       continue
     }
     if (b.span && y > b.high - .95 + Math.max(0, bridgeRise(x - b.x, b.span))) continue
+    if (b.windmill && y >= windmillRoof(Math.hypot(x - b.x, z - b.z)) - .08) continue
     if (b.house && y >= roofLevel(b.house, x, z) - .11) continue
     // Allow escape after landing inside the footprint or standing up.
     if (from && q > relative(b, from.x, from.z)) continue
@@ -902,7 +1056,7 @@ function hits(items: Obstacle[] | undefined, x: number, y: number, z: number, fr
 }
 function obstacleAt(x: number, y: number, z: number, from?: Point) {
   const key = roadCellKey(cell(x), cell(z))
-  return hits(fixtures.get(key), x, y, z, from) ?? hits(story.get(key), x, y, z, from) ??
+  return hits(mooring.get(key), x, y, z, from) ?? hits(fixtures.get(key), x, y, z, from) ?? hits(story.get(key), x, y, z, from) ??
     hits(trunks.get(key), x, y, z, from) ?? hits(scenery.get(key), x, y, z, from)
 }
 export function overArch(x: number, z: number) {
@@ -919,10 +1073,11 @@ export function pushOut(x: number, y: number, z: number) {
   const b = obstacleAt(x, y, z)
   if (!b) return
   const u = (x - b.x) * b.c - (z - b.z) * b.s, v = (x - b.x) * b.s + (z - b.z) * b.c
-  const horizontal = b.w - Math.abs(u) < b.d - Math.abs(v)
+  const width = b.hull ? beamAt(b, v) + .25 : b.w
+  const horizontal = width - Math.abs(u) < b.d - Math.abs(v)
   const len = Math.hypot(u, v)
   let nx = horizontal ? Math.sign(u) || 1 : 0, nz = horizontal ? 0 : Math.sign(v) || 1
-  let depth = horizontal ? b.w - Math.abs(u) : b.d - Math.abs(v)
+  let depth = horizontal ? width - Math.abs(u) : b.d - Math.abs(v)
   if (b.round) {
     nx = len ? u / len : 1
     nz = len ? v / len : 0
@@ -973,7 +1128,14 @@ export function slideAlongObstacle(fromX: number, fromZ: number, toX: number, to
   const px = fromX + dx * lo - b.x, pz = fromZ + dz * lo - b.z
   const u = (px * b.c - pz * b.s) / b.w, v = (px * b.s + pz * b.c) / b.d
   let a = u / b.w, h = v / b.d
-  if (!b.round) {
+  if (b.hull) {
+    const along = v * b.d
+    if (Math.abs(v) >= 1 - .0001) a = 0
+    else {
+      a = Math.sign(u)
+      h = (beamAt(b, along - .001) - beamAt(b, along + .001)) / .002
+    }
+  } else if (!b.round) {
     if (Math.abs(u) > Math.abs(v)) h = 0
     else a = 0
   }
@@ -993,7 +1155,14 @@ export function navigable(x: number, z: number, yaw = 0) {
     const t = clamp((p.x - x) * dx + (p.z - z) * dz, -2.15, 2.15)
     return Math.hypot(p.x - x - dx * t, p.z - z - dz * t)
   }
-  if (seaArchPillars.some(p => hullDistance(p) < p.radius + 1.15) || fishingBerths.some(p => hullDistance(p) < 2.4)) return false
+  if (seaArchPillars.some(p => hullDistance(p) < p.radius + 1.15) || fishingHulls.some(b => {
+    if (Math.abs(x - b.x) > 6 || Math.abs(z - b.z) > 6) return false
+    for (let i = -4; i <= 4; i++) {
+      const v = i * .5
+      if (hullDistance({ x: b.x + b.s * v, z: b.z + b.c * v }) < 1.18 + beamAt(b, v)) return true
+    }
+    return false
+  })) return false
   // Overlapping discs cover the entire 1.15 m hull capsule, including the
   // space between adjacent probes. The half-spacing is 0.269 m.
   for (let i = -4; i <= 4; i++) {
@@ -1003,7 +1172,7 @@ export function navigable(x: number, z: number, yaw = 0) {
   }
   for (const t of [-2.15, 0, 2.15]) {
     const px = x + t * dx, pz = z + t * dz
-    if (docks.some(dock => onPier(dock, px, pz, 1.22)) || terrainHeight(px, pz) > -.8) return false
+    if (onFishingPlatform(px, pz, 1.22) || docks.some(dock => onPier(dock, px, pz, 1.22)) || terrainHeight(px, pz) > -.8) return false
   }
   return true
 }
@@ -1030,12 +1199,12 @@ export function inWarmth(player: Position) {
   })
 }
 export const flowers = [anchor(-8, 46), anchor(103, -49), anchor(-116, -107), anchor(4, -277),
-  anchor(-61, -183), anchor(-259, 209), anchor(265, 190), anchor(-5, 276)].map((point, i) => ({
-  ...point, id: 'flower-' + (i + 1), lift: [26, 39, 62, 68, 55, 64, 69, 52][i],
+  anchor(-61, -183), anchor(-259, 209), anchor(265, 190), anchor(-5, 276), anchor(331, -89)].map((point, i) => ({
+  ...point, id: 'flower-' + (i + 1), lift: [26, 39, 62, 68, 55, 64, 69, 52, 74][i],
 }))
 export const winds = [
   { ...anchor(153, -152), to: islands.autumn }, { ...anchor(-119, -104), to: islands.spring },
-  { ...anchor(-297, 160), to: islands.main },
+  { ...anchor(-297, 160), to: islands.main }, { ...anchor(332, -92), to: lookout },
 ].map((point, i) => ({ ...point, id: 'chime-' + (i + 1) }))
 export const windSites = [...flowers, ...winds]
 export const benches = [
@@ -1046,8 +1215,13 @@ export const benches = [
   { ...anchor(-54, -208), yaw: 0, name: '杉木岭' },
   { ...anchor(79, -228), yaw: Math.PI / 2, name: '雾海见晴台' },
   { ...anchor(30, -132), yaw: Math.PI, name: '木漏日' },
+  { ...anchor(298, -79), yaw: -Math.PI / 2, name: '鸣砂浅湾' },
+  { ...anchor(-296, 127), yaw: 0, name: '竹影小径' },
 ]
 export const waystones = [
+  { ...anchor(-301, 121.5), text: '竹影扫石阶，昨夜落花还在睡。借道，轻些呀。' },
+  { ...anchor(-296, 121.5), text: '蝉刚收了声，地藏的红围嘴里，又落一声蝉。' },
+  { ...anchor(-291, 121.5), text: '一片小小的樱花瓣，坐着溪水，先我到了海边。' },
   { ...anchor(93, -53), text: '沿石垣往西走，过紫阳花坡再折向东，就能到见晴台。' },
   { ...anchor(-67, -179), text: '雾里跟着石灯笼走。金色的木漏日能晒干翅尖的露水。' },
 ]
@@ -1066,7 +1240,8 @@ export function region(point: Position) {
   if (!id) return { island: '汐风内海', area: '青岚海峡' }
   const { x, y, z } = point
   let area: string
-  if (id === 'reef') area = '白鸥灯台'
+  if (id === 'east') area = y >= 47 ? '白垩海风风车塔' : y >= 7 ? '鸣砂迎风脊' : '鸣砂浅湾'
+  else if (id === 'reef') area = '白鸥灯台'
   else if (id === 'spring') area = y >= 60 ? '落樱见晴崖' : y >= 34 ? '山樱露天汤' : '温泉前街'
   else if (id === 'autumn') area = y >= 70 ? '岚山钟楼台' : z < buildings.glass.z + 11 ? '琉璃海湾' : '红枫溪谷'
   else if (y >= 174) area = '云顶天风台'
@@ -1080,13 +1255,39 @@ export function region(point: Position) {
   return { island: islands[id].name, area }
 }
 
-const protectedSites = [...Object.values(residentSites), braveMomo]
-const scatterExclusions = [...winds, ...signs, ...Object.values(trialSigns), ...easels, originalEasel, railEasel]
+export const windmill = anchor(342, -88)
+export const windmillStep = { offset: 2.61, depth: .94, width: 1.62, rise: .11 }
+export const windmillRoof = (r: number) => windmill.y + 11.4 - Math.min(2.55, r) * 1.12
+export const islandStops = {
+  scope: anchor(-9, 265), bottle: anchor(-26, 256), bath: atPad('footbath'),
+  ema: anchor(-249, 204), potato: atPad('picnic'), chimes: atPad('gallery'),
+  organ: anchor(292, -84), windsock: anchor(298, -89),
+}
+export const watchHut = anchor(-14, 265)
+export const gullPerch = anchor(-24, 257)
+export const sketchMat = anchor(298, -80.75)
+export const prayerLamps = [anchor(-301, 126.5), anchor(-291, 126.5)]
+export const organPipes = Array.from({ length: 5 }, (_, i) => anchor(292 + .14 * (i - 2) ** 2, -84 + (i - 2) * 1.42))
+export const pavilionPosts = [
+  { site: islandStops.bath, half: 2.6, depth: 1.9 },
+  { site: watchHut, half: 2.3, depth: 1.55 },
+  { site: islandStops.chimes, half: 4.1, depth: 1.3 },
+]
+function outerClearing(x: number, z: number) {
+  if (Math.abs(x - islands.reef.x) < 32 && Math.abs(z - islands.reef.z) < 32) {
+    const { t, r } = reefSurvey(x, z)
+    if (r >= 19 && t >= -.19 && t <= 1.09) return true
+  }
+  return onFishingPlatform(x, z, 2) || pavilionPosts.some(p => Math.abs(p.site.x - x) < p.half + 1 &&
+    Math.abs(p.site.z - z) < p.depth + 1) || Math.hypot(x - windmill.x, z - windmill.z) < 4
+}
+const protectedSites = [...Object.values(residentSites), braveMomo, teaRest]
+const scatterExclusions = [sketchMat, ...Object.values(islandStops), ...prayerLamps, ...organPipes, ...winds, ...signs, ...Object.values(trialSigns), ...easels, originalEasel, railEasel]
 export function clearOfProps(x: number, z: number) {
-  return !scatterExclusions.some(p => (p.x - x) ** 2 + (p.z - z) ** 2 < 2.5 ** 2)
+  return !outerClearing(x, z) && !scatterExclusions.some(p => (p.x - x) ** 2 + (p.z - z) ** 2 < 2.5 ** 2)
 }
 const protectedProps = [...benches, ...waystones, ...signs, ...easels, ...windSites, ...sunbeams, ...lanterns,
-  ...waysideSpouts, ...toriiAvenue, onsenSource,
+  ...waysideSpouts, ...toriiAvenue, onsenSource, ...Object.values(islandStops), ...prayerLamps,
   ...Object.values(trialSigns), breakwater, ...docks.map(dock => ({ x: dock.x, z: dock.start }))]
 export const teaSeat = anchor(buildings.bath.x + 3.9, buildings.bath.z - 1.2)
 export const camp = anchor(buildings.cave.x - 4.6, buildings.cave.z - 3.2)
@@ -1098,7 +1299,7 @@ export const harbors = docks.map(dock => {
   for (let dx = 4.8; dx <= 12; dx += .5) for (let inland = 0; inland <= 6; inland += .5) {
     const x = dock.x + dx, z = dock.start - dock.direction * inland
     const pad = validateGrounding(x, z, 1.57, .22)
-    if (pad.minY < .35 || road(x, z).distance < 2.7 || distance({ x, z }, buildings.post) < 7.5) continue
+    if (!pad.ok || pad.minY < .35 || road(x, z).distance < 2.7 || distance({ x, z }, buildings.post) < 7.5) continue
     const cost = pad.drop * 10 + Math.abs(dx - 6) * .27 + Math.abs(inland - 1) * .24
     if (cost < score) {
       score = cost
@@ -1106,7 +1307,8 @@ export const harbors = docks.map(dock => {
     }
   }
   const rack = { ...site, yaw: dock.direction < 0 ? Math.PI - .15 : .15, scale: .83 }
-  const drift = anchor(dock.x - 5.1, dock.start - dock.direction * 1.65)
+  const drift = dock.id === 'spring' ? anchor(-274, 98) : dock.id === 'autumn' ? anchor(267, 105)
+    : dock.id === 'east' ? anchor(290, -117) : anchor(-5.1, 54.35)
   return { rack, drift, direction: dock.direction }
 })
 
@@ -1191,14 +1393,46 @@ for (const dock of docks) {
     const x = dock.x + side * 1.91
     for (let run = 0; ; run = Math.min(length, run + 4)) {
       const z = dock.start + dock.direction * run
-      solid({ x, y: DECK, z }, .88, .405)
+      if (side < 0 || Math.abs(z - dock.berth.z) > .01) solid({ x, y: DECK, z }, .88, .405)
       if (run === length) break
       const span = Math.min(4, length - run), mid = z + dock.direction * span / 2
-      if (side < 0 || Math.abs(mid - dock.berth.z) >= 3.5)
+      if (side < 0 || (Math.abs(mid - dock.berth.z) >= 3.5 && Math.abs(mid - dock.end) > 2))
         solid({ x, y: DECK, z: mid }, .71, .295, span / 2)
     }
   }
 }
+for (const b of fishingHulls) fixture(b)
+syncMooredSkiff(docks[0].berth.x, docks[0].berth.z, Math.PI, true)
+for (const { drift, direction } of harbors) {
+  const yaw = direction * .29
+  solid(drift, .47, 1.54, .43, yaw - .17)
+  solid(offset(drift, .25, -.2, yaw), .84, .37)
+}
+const millTower = volume(windmill, windmill.y - .5, windmill.y + 11.4, 2.55)
+millTower.windmill = true
+fixture(millTower)
+for (const { site, half, depth } of pavilionPosts)
+  for (const x of [-half, half]) for (const z of [-depth, depth]) solid(offset(site, x, z), 3.3, .4)
+for (const side of [-1, 1]) {
+  solid(offset(islandStops.bath, 0, side * 1.24), .51, 1.98, .45)
+  solid(offset(islandStops.potato, side * 1.65, .35), .52, .64)
+}
+solid(offset(watchHut, 0, -1.2), 1.04, 2, .56)
+solid(islandStops.scope, 1.88, .65)
+solid(gullPerch, 2.06, .45)
+solid(islandStops.ema, 2.55, 2.22, .57)
+solid(islandStops.potato, 1.36, .94)
+solid(offset(islandStops.potato, -1.2, -1.7), .8, .96, .65)
+solid(islandStops.windsock, 2.95, .39)
+for (const [i, p] of organPipes.entries()) solid(p, 1 + i * .31, .62)
+for (const lamp of prayerLamps) solid(lamp, 2.35, .78)
+for (let i = 0; i < reefStairs.length - 1; i += 5) {
+  const a = reefStairs[i], b = reefStairs[i + 5]
+  const x = (a.x + b.x + (a.nx + b.nx) * 1.24) / 2, z = (a.z + b.z + (a.nz + b.nz) * 1.24) / 2
+  fixture(volume({ x, z }, a.y - .3, b.y + .98, distance(a, b) * .53 + .18, .32, Math.atan2(a.z - b.z, b.x - a.x)))
+}
+for (const side of [-1, 1]) solid(offset(fishingPlatform, 0, side * 1.65), .92, 9, .32)
+solid(offset(fishingPlatform, 6.8, 1.02), .85, .93, .5)
 for (const p of waystones) solid(p, 1.48, .61)
 solid(flightHill, 4.27, .36)
 solid(camp, 1.36, .94)
@@ -1224,7 +1458,10 @@ parasol(buildings.tea, 1, Math.PI / 2, fixtures)
 // The quest moves the easel and unlocks the second tea set. Re-index just
 // these two objects when the scene changes; headless play has both by default.
 let activeEasel: boolean | undefined, activeTea: boolean | undefined
-export function syncStoryFixtures(brave: boolean, teaVisible: boolean) {
+let activeFirstBuds = false
+export function syncStoryFixtures(brave: boolean, teaVisible: boolean, firstBuds: boolean) {
+  // Occupancy changes independently of the easel and the parasol.
+  activeFirstBuds = firstBuds
   if (activeEasel === brave && activeTea === teaVisible) return
   activeEasel = brave
   activeTea = teaVisible
@@ -1234,13 +1471,13 @@ export function syncStoryFixtures(brave: boolean, teaVisible: boolean) {
   tripod(easels[1], brave ? -Math.PI / 2 : 0, story)
   if (teaVisible) parasol(teaSeat, .84, -.6, story)
 }
-syncStoryFixtures(false, true)
+syncStoryFixtures(false, true, false)
 
 export function reserved(point: Point, id: Island) {
   const { x, z } = point
   if (id === 'main' && ((z > 35 && Math.abs(x) < 30) || (x > 26 && x < 110 && Math.abs(z - flagZ) < 11))) return true
   if (id === 'spring' && (distance(point, buildings.bath) <= 10.8 || distance(point, teaSeat) <= 10.8)) return true
-  if (id === 'reef' && distance(point, buildings.lighthouse) <= 11.5) return true
+  if (outerClearing(x, z) || (id === 'reef' && distance(point, buildings.lighthouse) <= 11.5)) return true
   if (road(x, z).distance < 3.2 || pads.some(([cx, cz, , w, d]) => Math.abs(x - cx) < w + .7 && Math.abs(z - cz) < d + .7)) return true
   // Leave room for low branches between the follow camera and hikers or climbers.
   if (hikerCamps.some(site => distance(site, point) < 7.4) || cliffLedges.some(site => distance(site, point) < 6.2)) return true

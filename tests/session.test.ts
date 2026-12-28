@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
-import { Vector3 } from 'three'
-import { neighbors, saveKey, type Neighbor } from '../src/game/expedition'
-import { anchor, benches, bridges, buildings, distance, docks, easels, flightHill, flowers, homewardRings, seaGate,
-  spawn, steps, sunflowerMeadow, walkingSurface } from '../src/world/archipelagoV2'
+import { Box3, Vector3 } from 'three'
+import { neighbors, saveKey, type Neighbor, type TalkableResident } from '../src/game/expedition'
+import { anchor, aqueductPath, benches, bridges, buildings, channel, distance, docks, easels, flightHill, flowers, homewardRings, seaGate, teaRest,
+  islandStops, obstructed, spawn, steps, sunflowerMeadow, walkingSurface } from '../src/world/archipelagoV2'
 import { boatDeck } from '../src/player/boatController'
 import { StaminaWheel } from '../src/ui/staminaWheel'
 import { advance, avatar, backend, control, draw, fishing, journey, release, rig, send, sound,
@@ -21,12 +21,12 @@ function meet(name: Neighbor) {
 describe('禾风的第一天', () => {
   it('开场交还控制时正对松伯，首句交付主风铃和船匙，菜单与对话分别混音', async () => {
     expect(state()).toMatchObject({
-      version: '2.3.0', residentCount: 16, visited: ['main'], nearbyNPCs: ['松伯'], met: [], ensembleVoices: 1,
+      version: '2.4.0', residentCount: 16, visited: ['main'], nearbyNPCs: ['松伯'], met: [], ensembleVoices: 1,
       tools: { fishingRod: false, sailboat: false, hagoita: false, reedFlute: false },
       journal: { pages: ['map', 'letters'] }, player: { mode: 'walk', bank: 0, wing: 0 },
     })
     expect(distance(journey.player, neighbors.松伯)).toBeCloseTo(4.8)
-    expect(distance(journey.player, journey.player.boat)).toBeCloseTo(30.3, 1)
+    expect(distance(journey.player, journey.player.boat)).toBeCloseTo(Math.hypot(4.15, 16), 5)
     expect(rig.yaw).toBeCloseTo(spawn.yaw)
     expect(control('hud').hidden).toBe(false)
     expect(control('action').textContent).toBe('E　与松伯交谈')
@@ -217,6 +217,221 @@ function catchFish(key: string, expectedArea: string) {
   expect(state().fishing.phase).toBe('idle')
   expect(fishing.rig.root.visible).toBe(false)
 }
+
+describe('离岛风物与航行', () => {
+  it('实按 E 读漂流瓶、标星，登岛揭开风车图标并呼船上甲板', () => {
+    meet('松伯')
+    const { bottle, scope } = islandStops
+    standAt(anchor(bottle.x + .8, bottle.z))
+    expect(state().action).toContain('短笺')
+    tap('KeyE')
+    expect(journey.quests.bottleRead).toBe(true)
+    standAt(anchor(scope.x, scope.z + 1))
+    tap('KeyE')
+    tap('Tab')
+    expect(article().querySelector('[data-clue="fruit-9"]')).toBeTruthy()
+    expect(article().querySelector('[data-landmark="windmill"]')).toBeNull()
+    tap('Escape')
+    standAt(anchor(295, -84))
+    tap('Tab')
+    expect(article().textContent).toContain('鸣砂东岛')
+    expect(article().querySelector('[data-landmark="windmill"]')).toBeTruthy()
+    tap('Escape')
+    const dock = docks[3], { x, z } = dock.berth
+    standAt(anchor(dock.x, dock.bell.z))
+    expect(state().action).toContain('呼船')
+    tap('KeyE')
+    expect(obstructed(x, 0, z)).toBe(true)
+    expect(walkingSurface(x, z)).toBe(boatDeck)
+    standAt({ x, z, y: boatDeck })
+    tap('KeyE')
+    expect(state().riding).toBe(true)
+    expect(obstructed(x, 0, z)).toBe(false)
+    tap('KeyW', 900)
+    expect(journey.player.z).toBeLessThan(dock.end)
+    advance(500)
+    expect(state().action).toBe('跳入海中')
+    tap('KeyE')
+    advance(930)
+    const p = journey.player
+    expect(p.mode).toBe('swim')
+    expect(obstructed(p.boat.x, 0, p.boat.z)).toBe(true)
+    expect(distance(p, p.boat)).toBeGreaterThan(2)
+    expect(walkingSurface(p.boat.x, p.boat.z)).toBe(boatDeck)
+  })
+  it('足汤与红薯刷新暖身，五音廊触发场景摆动和风铃提示', () => {
+    meet('松伯')
+    for (const site of [islandStops.bath, islandStops.potato]) {
+      standAt(anchor(site.x, site.z + (site === islandStops.bath ? 0 : 1.3)))
+      tap('KeyE')
+      expect(state().warmShield).toBeGreaterThan(179)
+      expect(control('meter').textContent).toContain('暖身 180 秒')
+      expect(control('toast').textContent).toContain('180 秒')
+      advance(1150)
+      expect(state().warmShield).toBeLessThan(179)
+    }
+    const ringing = vi.spyOn(world, 'ringGallery')
+    standAt(islandStops.chimes)
+    tap('KeyE')
+    expect(ringing).toHaveBeenCalledTimes(1)
+    expect(control('toast').textContent).toContain('五声')
+    ringing.mockRestore()
+  })
+})
+
+describe('旅人的接话与实景联动', () => {
+  function greet(name: TalkableResident) {
+    standAt(journey.siteFor(name))
+    tap('KeyE')
+    expect(state().dialogue?.name).toBe(name)
+  }
+  function choose(label: string) {
+    const button = [...control('choices').querySelectorAll<HTMLButtonElement>('button.reply')].find(option => option.textContent?.includes(label))
+    expect(button, label).toBeTruthy()
+    button!.click()
+    advance()
+  }
+  it('首封差事可以直接出发，也能左右挑选回应，按键连聊再告别', () => {
+    tap('KeyE')
+    expect(document.activeElement?.className).toBe('farewell')
+    tap('KeyA')
+    expect(document.activeElement?.textContent).toContain('翼膜')
+    tap('KeyD')
+    expect(document.activeElement?.textContent).toBe('先去跑一趟')
+    tap('KeyD')
+    tap('KeyE')
+    expect(state().dialogue.line).toContain('第一阵风')
+    tap('KeyE')
+    expect(state().dialogue.choices).toEqual(['好呀，再见！'])
+    tap('KeyE')
+    expect(state().dialogue).toBeNull()
+  })
+  it('复访旅人仍能深聊，借回工具后碰杯，归港拆到黑太的信', () => {
+    meet('松伯')
+    greet('黑太')
+    const cocoa = world.scene.getObjectByName('CocoaCup')!
+    expect(cocoa.visible).toBe(false)
+    tap('Escape')
+    greet('黑太')
+    choose('开罐器落哪儿')
+    expect(state().dialogue.line).toContain('阿澈')
+    tap('Escape')
+    greet('松伯')
+    choose('替黑太借一把小开罐器')
+    expect(saved().quests.canOpener).toBe(true)
+    tap('Escape')
+    greet('黑太')
+    Object.assign(journey.player, { dew: .6, fluff: .1 })
+    choose('把开罐器递给黑太')
+    expect(journey.player).toMatchObject({ warmShield: 180, fluff: journey.player.capacity, dew: 0 })
+    expect(cocoa.visible).toBe(true)
+    tap('Escape')
+    advance(800)
+    expect(control('bubbles').textContent).toContain('黑太 · 捧着热可可♪')
+    standAt(buildings.tower)
+    tap('KeyE', 14000)
+    standAt(spawn)
+    expect(saved().quests.homecoming).toBe(true)
+    expect(article().textContent).toContain('画着可可罐碰杯的信')
+  })
+  it('在茶桌前交篓时先保存合法空位，禾风平滑让步，渲染更新不会清掉栗婶占位', () => {
+    greet('栗婶')
+    choose('朝露茶篓')
+    tap('Escape')
+    standAt(anchor(teaRest.x + .5, teaRest.z - .7))
+    tap('KeyE')
+    expect(state().dialogue?.name).toBe('茶婶')
+    choose('递上栗婶')
+    const at = saved().lastSafePosition
+    expect(journey.player).toMatchObject(at)
+    expect(distance(at, teaRest)).toBeGreaterThanOrEqual(.95)
+    expect(distance(at, teaRest)).toBeLessThan(2)
+    const first = distance(avatar.root.position, teaRest)
+    expect(first).toBeGreaterThanOrEqual(.95)
+    expect(first).toBeLessThan(distance(at, teaRest))
+    advance(210)
+    expect(distance(avatar.root.position, at)).toBeLessThan(1e-5)
+    journey.player.lastSafePosition = teaRest
+    expect(journey.lastSafePosition).toEqual(at)
+  })
+  it('交篓当场移动栗婶的模型，茶屋旁可各自交谈，云婆婆能尝到头道芽', () => {
+    greet('栗婶')
+    choose('朝露茶篓')
+    tap('Escape')
+    greet('茶婶')
+    choose('递上栗婶')
+    expect(saved().quests).toMatchObject({ firstBuds: true, teaBasket: false })
+    const kuri = world.scene.getObjectByName('Kuri')!
+    expect(kuri.position).toMatchObject(teaRest)
+    expect(kuri.getObjectByName('TeaCup')!.visible).toBe(true)
+    const feet = new Box3().setFromObject(kuri, true).min.y
+    expect(Math.abs(feet - walkingSurface(teaRest.x, teaRest.z))).toBeLessThan(.02)
+    expect(obstructed(teaRest.x, teaRest.y, teaRest.z)).toBe(false)
+    tap('Escape')
+    greet('栗婶')
+    expect(state().dialogue.line).toContain('第三块青石')
+    tap('Escape')
+    greet('云婆婆')
+    expect(state().dialogue.line).toContain('头道芽')
+  })
+  it('波波的钓竿钓到港口小鱼，团子换贝；四岛花叶合笺，手账也记下只见过一面的旅人', () => {
+    meet('波波')
+    standAt(anchor(1, 82), Math.PI / 2)
+    catchFish('KeyF', 'harbor')
+    greet('团子')
+    choose('从鱼篓分一条新鲜小鱼给团子')
+    tap('Escape')
+    greet('猿吉')
+    tap('Escape')
+    standAt(buildings.shrine)
+    standAt(anchor(295, -84))
+    greet('花音')
+    choose('把沿途收集的四岛花叶夹进压花夹')
+    tap('Escape')
+    tap('Tab')
+    expect(article().textContent).toContain('猫爪幸运贝')
+    tap('KeyD')
+    expect(article().querySelector('svg[aria-label^="群岛四季压花笺"]')).toBeTruthy()
+    const guest = [...article().querySelectorAll('.notes section')].find(note => note.querySelector('h3')?.textContent === '猿吉')
+    expect(guest?.querySelector('em')?.textContent).toContain('毛巾一路不歪')
+    expect(saved().quests).toMatchObject({ luckyShell: true, flowersPressed: true })
+  })
+  it('放船才在水车边随水摇晃，捞起后消失，回到涌泉交还铃声', () => {
+    const boat = world.scene.getObjectByName('BambooLeafBoat')!
+    expect(boat.visible).toBe(false)
+    greet('豆豆')
+    choose('帮豆豆把折好的竹叶小船放进涌泉口')
+    tap('Escape')
+    standAt(neighbors.阿澈)
+    expect(boat.visible).toBe(true)
+    expect(boat.userData.noReflect).toBe(true)
+    const water = channel(boat.position.x, boat.position.z, aqueductPath)
+    expect(water.distance).toBeLessThan(.14)
+    expect(Math.abs(water.level - boat.position.y)).toBeLessThan(.04)
+    expect(distance(boat.position, neighbors.阿澈)).toBeLessThan(4)
+    const before = boat.position.clone()
+    advance(720)
+    expect(boat.position.distanceTo(before)).toBeGreaterThan(.001)
+    tap('KeyE')
+    choose('水车潭里漂来一只竹叶小船！')
+    expect(boat.visible).toBe(false)
+    expect(state().dialogue.line).toContain('小铜铃')
+    tap('Escape')
+    greet('豆豆')
+    choose('铜铃')
+    expect(saved().quests.bellDelivered).toBe(true)
+  })
+  it('请五郎校焦会直接用铅笔标出遗漏的灯果和旋风花', () => {
+    greet('五郎')
+    choose('远望镜')
+    expect(state().dialogue.line).toContain('鸣砂东岛')
+    expect(saved().quests).toMatchObject({ telescope: true, keeperFocus: true })
+    tap('Escape')
+    tap('Tab')
+    expect(article().querySelector('[data-clue="fruit-9"]')).toBeTruthy()
+    expect(article().querySelectorAll('[data-clue]').length).toBeGreaterThan(flowers.length)
+  })
+})
 
 describe('随身工具与邻里委托', () => {
   it('从波波处领竿，三处离岛鱼拓挂帘，提竿按键不触发跳船或交谈', () => {
@@ -423,7 +638,7 @@ describe('云顶天风台与归港', () => {
     expect(world.scene.children.filter(m => m.name.startsWith('HomewardRing') && m.visible)).toHaveLength(0)
     expect(article().dataset.page).toBe('letters')
     expect(article().textContent).toContain('欢迎回到汐见港')
-    expect(article().textContent).toContain('今天四座岛一起替你签了收')
+    expect(article().textContent).toContain('今天五座岛一起替你签了收')
     expect(control('toast').textContent).toContain('欢迎回到汐见港')
     tap('Escape')
     advance(500)

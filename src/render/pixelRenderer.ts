@@ -85,13 +85,111 @@ const windGLSL = `
 
 const windRange = () => ({ swayHeight: { value: 4.8 }, swayStart: { value: 0.65 } })
 
+// TEXCOORD_1 is independent of the repeating pigment atlas in TEXCOORD_0.
+// Three supplies the declaration itself when a texture selects channel 1.
+const leafCardVertex = `
+  #ifndef USE_UV1
+    attribute vec2 uv1;
+  #endif
+  varying vec2 vLeafCard;`
+
+// Positive inside. All strokes are in card space, so the light and camera
+// cut exactly the same holes, with no texture gradients in the shape branches.
+const leafClusterGLSL = `
+  varying vec2 vLeafCard;
+  vec2 leafFrame(vec2 q, vec2 axis) {
+    return vec2(dot(q, vec2(axis.y, -axis.x)), dot(q, axis));
+  }
+  float ovalLeaf(vec2 p, vec2 base, vec2 tip, float width) {
+    vec2 stem = tip - base;
+    vec2 q = leafFrame(p - base, stem) / length(stem);
+    float t = 2.0 * q.y / length(stem) - 1.0;
+    float waist = width * (1.0 - .18 * t - .28 * t * t);
+    return width * (1.0 - length(vec2(q.x / max(waist, .01), t)));
+  }
+  // cos(5 * theta) expanded around the stroke axis. No atan seam at the centre.
+  float fiveLobes(vec2 q, vec2 axis) {
+    float c = clamp(dot(q, axis) / max(length(q), 1e-5), -1.0, 1.0);
+    float c2 = c * c;
+    return c * (5.0 + c2 * (16.0 * c2 - 20.0));
+  }
+  float blossom(vec2 q, vec2 axis, float radius) {
+    float petal = fiveLobes(q, axis);
+    float notch = .13 * smoothstep(.90, 1.0, petal);
+    return radius * (.84 + .18 * petal - notch) - length(q);
+  }
+  float maple(vec2 q, vec2 axis, float radius) {
+    float lobe = .5 + .5 * fiveLobes(q, axis);
+    return radius * (.44 + .52 * lobe * lobe) + .12 * dot(q, axis) - length(q);
+  }
+  float ginkgo(vec2 q, vec2 axis, float radius) {
+    vec2 fan = leafFrame(q, axis) / radius;
+    float u = abs(fan.x);
+    float cleft = .21 * (1.0 - smoothstep(.0, .15, u));
+    float rib = fract(4.5 * u + .5) - .5;
+    float rim = 1.014 - cleft - .12 * rib * rib - length(fan);
+    return radius * min(rim, .89 * fan.y - u + .025);
+  }
+  float pineNeedle(vec2 p) {
+    float r = length(p);
+    float a = atan(p.y, p.x + 1e-6);
+    float t = smoothstep(.72, 1.0, r);
+    float tuft = .5 + .5 * cos(20.0 * a + 1.35 * sin(3.0 * a) + .62 * cos(7.0 * a) - 1.6 * t);
+    float pineRadius = .72 + (.16 + .063 * sin(7.0 * a) + .041 * cos(4.0 * a)) * tuft * tuft;
+    return pineRadius - r;
+  }
+  float leafClusterMask(vec2 vLeafCard) {
+    float shapeId = floor(vLeafCard.x + 0.5);
+    vec2 p = vec2(vLeafCard.x - shapeId, vLeafCard.y - 1.0) / 0.45;
+    float d = 1.0;
+    if (shapeId == 1.0) {
+      d = ovalLeaf(p, vec2(-.10,-.18), vec2(-.91, .28), .20);
+      d = max(d, ovalLeaf(p, vec2(-.07,-.13), vec2(-.56, .77), .21));
+      d = max(d, ovalLeaf(p, vec2( .02, .02), vec2( .08, .95), .19));
+      d = max(d, ovalLeaf(p, vec2( .08,-.11), vec2( .69, .70), .20));
+      d = max(d, ovalLeaf(p, vec2( .14,-.14), vec2( .95, .05), .18));
+      d = max(d, ovalLeaf(p, vec2( .03,-.08), vec2( .67,-.67), .22));
+      d = max(d, ovalLeaf(p, vec2( .06, .02), vec2(-.15,-.88), .23));
+      d = max(d, ovalLeaf(p, vec2( .04,-.05), vec2(-.83,-.54), .19));
+    } else if (shapeId == 2.0) {
+      d = blossom(p - vec2(-.40, .27), vec2(-.28, .96), .44);
+      d = max(d, blossom(p - vec2( .23, .46), vec2( .60, .80), .42));
+      d = max(d, blossom(p - vec2( .52,-.14), vec2( .00,1.00), .39));
+      d = max(d, blossom(p - vec2(-.01,-.44), vec2(-.80, .60), .46));
+      d = max(d, blossom(p - vec2(-.17, .00), vec2( .28, .96), .36));
+      d = max(d, ovalLeaf(p, vec2(-.33,-.07), vec2(-.86,-.42), .13));
+      d = max(d, ovalLeaf(p, vec2(-.27,-.28), vec2(-.57,-.72), .10));
+    } else if (shapeId == 3.0) {
+      d = maple(p - vec2(-.38, .12), vec2(-.60, .80), .54);
+      d = max(d, maple(p - vec2( .23, .34), vec2( .28, .96), .54));
+      d = max(d, maple(p - vec2( .46,-.27), vec2( .96,-.28), .43));
+      d = max(d, maple(p - vec2(-.14,-.38), vec2(-.80,-.60), .50));
+    } else if (shapeId == 4.0) {
+      d = ginkgo(p - vec2(-.10,-.18), vec2(-.80, .60), .80);
+      d = max(d, ginkgo(p - vec2( .02, .02), vec2(-.14, .99), .89));
+      d = max(d, ginkgo(p - vec2( .12,-.20), vec2( .80, .60), .81));
+      d = max(d, ginkgo(p - vec2( .02,-.03), vec2( .60,-.80), .69));
+      d = max(d, ginkgo(p - vec2( .04,-.12), vec2(-.60,-.80), .74));
+    } else if (shapeId == 5.0) {
+      d = pineNeedle(p);
+    }
+    return d;
+  }
+  float leafClusterAlpha(vec2 vLeafCard, vec3 worldPos) {
+    if (vLeafCard.y <= 0.25) return 1.0;
+    float dry = .045 * (wash(worldPos.xz * 7.5 + worldPos.y * 5.3) - .5);
+    return smoothstep(-.035, .035, leafClusterMask(vLeafCard) + dry);
+  }`
+
 export function swayDepthMaterial() {
-  return new THREE.ShaderMaterial({
+  const material = new THREE.ShaderMaterial({
     side: THREE.DoubleSide, colorWrite: false,
     uniforms: { time, breeze, sway: { value: 1 }, ...windRange() },
     vertexShader: `
       uniform float time, sway;
       uniform vec2 breeze;
+      ${leafCardVertex}
+      varying vec3 vWorld;
       ${windGLSL}
       void main() {
         float rawLocalY = position.y;
@@ -101,10 +199,21 @@ export function swayDepthMaterial() {
         #endif
         vec3 world = (modelMatrix * local).xyz;
         applyWind(world, rawLocalY);
+        vWorld = world;
+        vLeafCard = uv1;
         gl_Position = projectionMatrix * viewMatrix * vec4(world, 1.);
       }`,
-    fragmentShader: 'void main(){ gl_FragColor = vec4(1.); }',
+    fragmentShader: `
+      varying vec3 vWorld;
+      ${noiseGLSL}
+      ${leafClusterGLSL}
+      void main() {
+        if (leafClusterAlpha(vLeafCard, vWorld) < 0.5) discard;
+        gl_FragColor = vec4(1.);
+      }`,
   })
+  material.defaultAttributeValues.uv1 = [0, 0]
+  return material
 }
 
 // The mirror and the main camera each see the exact sky behind their cloud.
@@ -170,6 +279,7 @@ export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud
       uniform vec3 tint;
       varying vec3 world, pigment, norm;
       #ifdef LEAF_LIGHTING
+        ${leafCardVertex}
         varying vec2 vCrownShade;
       #endif
       #if defined(USE_GOUACHE_ATLAS) && !defined(LAND_GOUACHE)
@@ -189,6 +299,7 @@ export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud
       void main(){
         float rawLocalY = position.y;
         #ifdef LEAF_LIGHTING
+          vLeafCard = uv1;
           // Use unscaled tree coordinates. Short grasses and flowers share
           // this program but never reach the first fork.
           float fork = smoothstep(1.55, 3.45, rawLocalY);
@@ -268,10 +379,11 @@ export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud
       uniform vec3 rimTint, hazeColor, cloudHighlight;
       uniform float mist, moonGlow, playerFootY, reflectionClip;
       varying vec3 world, pigment, norm;
+      ${noiseGLSL}
       #ifdef LEAF_LIGHTING
         varying vec2 vCrownShade;
+        ${kind === 'leaves' ? leafClusterGLSL : ''}
       #endif
-      ${noiseGLSL}
       #if defined(GROUND_BLEND) || (defined(USE_GOUACHE_ATLAS) && !defined(LAND_GOUACHE))
         varying vec3 vGround;
         varying float vRawLocalY;
@@ -438,6 +550,8 @@ export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud
           clusterUV += vec2(.18, -.15) * tipWash;
           float foliagePaint = sampleBrush(FOLIAGE_DAB, clusterUV, foliageDetail).g - .951;
           float tipPaint = sampleBrush(FOLIAGE_DAB, tipUV, leafDetail).g - .951;
+          float leafAlpha = leafClusterAlpha(vLeafCard, world);
+          if (leafAlpha < 0.5) discard;
         #endif
         if (reflectionClip > 0.5 && world.y < -0.12) discard;
         #ifdef CAMERA_OCCLUDER
@@ -517,6 +631,8 @@ export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud
             color = mix(color, hazeColor, .105 * (1.0 - bands));
             float pocket = vCrownShade.y * (1. - smoothstep(-.65, .35, geometricNormal.y));
             color *= mix(vec3(1.), vec3(.75, .81, .89), pocket);
+            // Resolved alpha stores ink weight. Keep the cut edge in RGB only.
+            color = mix(color * 1.06, color, smoothstep(0.48, 0.68, leafAlpha));
           }
         #elif !defined(LAND_GOUACHE)
           float rimStrength = isStone ? 0.0 : 1.0;
@@ -545,7 +661,7 @@ export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud
         gl_FragColor=vec4(color,outlineWeight);
       }`,
   })
-  Object.assign(material.defaultAttributeValues, { floraRoot: [0], instanceGround: [0, 0, 0] })
+  Object.assign(material.defaultAttributeValues, { uv1: [0, 0], floraRoot: [0], instanceGround: [0, 0, 0] })
   materials.set(key, material)
   return material
 }

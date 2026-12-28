@@ -13,7 +13,8 @@ import {
   summits, sunbeams, sunflowerMeadow, terrainHeight, terrainNormalY, terrainSlope, trailPoint, trialSigns,
   inlandPools, residentSites, teaSeat, validateGrounding, walkingSurface, waterfallTiers, waterSurfaceAt, waterwheel, waystones, windSites,
   anchor, braveMomo, camp, campLogs, fisheryRack, harbors, registerTrunks, safeFooting,
-  seaGate, slideAlongObstacle, stoneSurface, winds,
+  seaGate, slideAlongObstacle, stoneSurface, winds, reefStairs, fishingBerths, syncMooredSkiff,
+  islandStops, pavilionPosts, windmill, fishingPlatform,
   type Point, type Position,
 } from '../src/world/archipelagoV2'
 
@@ -25,7 +26,7 @@ function length(points: Point[]) {
 afterEach(() => registerTrunks([]))
 
 describe('真实岸线与浅滩', () => {
-  it('沿四岛实测海拔零点，海床、海岸和生态有符号距离一致', () => {
+  it('沿五岛实测海拔零点，海床、海岸和生态有符号距离一致', () => {
     for (const id of islandIds) {
       const site = islands[id]
       let shoreError = 0, coastError = 0
@@ -345,9 +346,9 @@ describe('六类微生态与地表调色', () => {
 })
 
 describe('四季群岛 · 海岸与道路', () => {
-  it('按海岸逐格积分，四岛陆地投影落在设计区间', () => {
+  it('按海岸逐格积分，五岛陆地投影落在设计区间', () => {
     expect([LIMIT, FOG_LINE, CLOUD_LINE]).toEqual([550, 112, 148])
-    const area = { main: 0, spring: 0, autumn: 0, reef: 0 }
+    const area = { main: 0, spring: 0, autumn: 0, reef: 0, east: 0 }
     for (let x = -LIMIT + .5; x < LIMIT; x++) {
       for (let z = -LIMIT + .5; z < LIMIT; z++) {
         const id = islandAt(x, z)
@@ -356,9 +357,11 @@ describe('四季群岛 · 海岸与道路', () => {
     }
     const total = Object.values(area).reduce((a, b) => a + b)
     console.info('陆地 m²', area, total, '道路 m', Object.values(roads).map(p => Math.round(length(p))))
-    expect(total).toBeGreaterThanOrEqual(132000)
-    expect(total).toBeLessThanOrEqual(156000)
-    expect(islandIds.map(id => islands[id].radius)).toEqual([182, 82, 85, 27])
+    expect(total).toBeGreaterThanOrEqual(144000)
+    expect(total).toBeLessThanOrEqual(169000)
+    expect(islandIds).toEqual(['main', 'spring', 'autumn', 'reef', 'east'])
+    expect(islandIds.map(id => islands[id].radius)).toEqual([182, 82, 85, 27, 64])
+    expect(area.east).toBeGreaterThan(11000)
     expect(area.main).toBeGreaterThan(98000)
     for (const id of ['spring', 'autumn'] as const) expect(area[id]).toBeGreaterThanOrEqual(19000)
     for (const id of islandIds) {
@@ -374,8 +377,8 @@ describe('四季群岛 · 海岸与道路', () => {
       if (islandAt(x, z)) coast += 4
     }
     console.info('地形网格出水面积 m²', dry, '同密度海岸投影 m²', coast)
-    expect(dry).toBeGreaterThanOrEqual(132000)
-    expect(dry).toBeLessThanOrEqual(156000)
+    expect(dry).toBeGreaterThanOrEqual(144000)
+    expect(dry).toBeLessThanOrEqual(169000)
     expect(Math.abs(dry - coast)).toBeLessThan(500)
   })
   it('覆盖整个世界的正负格号都唯一，旧哈希碰撞对可分辨', () => {
@@ -384,7 +387,7 @@ describe('四季群岛 · 海岸与道路', () => {
     expect(keys.size).toBe(138 ** 2)
     expect(roadCellKey(0, 50)).not.toBe(roadCellKey(1, -50))
   })
-  it.each(['main', 'spring', 'autumn'] as const)('%s 从码头到山顶全程有路，桥头接岸，坡度可步行', id => {
+  it.each(['main', 'spring', 'autumn', 'east'] as const)('%s 从码头到山顶全程有路，桥头接岸，坡度可步行', id => {
     const route = roads[id]
     expect(length(route)).toBeGreaterThanOrEqual(id === 'main' ? 1260 : 310)
     expect(length(route)).toBeLessThanOrEqual(id === 'main' ? 1480 : 420)
@@ -425,6 +428,102 @@ describe('四季群岛 · 海岸与道路', () => {
   })
 })
 
+describe('外岛与泊船实测', () => {
+  it('五条渔船按船首收窄，沿斜船舷能切向滑动，桅杆跟随邮船转向', () => {
+    expect(fishingBerths).toHaveLength(5)
+    for (const site of fishingBerths) {
+      const { x, z, yaw } = site
+      const at = (u: number, v: number) => [x + u * Math.cos(yaw) + v * Math.sin(yaw),
+        z - u * Math.sin(yaw) + v * Math.cos(yaw)] as const
+      expect(walkingSurface(x, z)).toBe(.53)
+      expect(obstructed(x, 0, z)).toBe(true)
+      expect(obstructed(x, .53, z)).toBe(false)
+      const [bx, bz] = at(.66, 1.87)
+      expect(obstructed(bx, 0, bz)).toBe(false)
+      const [ax, az] = at(1.05, -.2), [tx, tz] = at(.82, .16)
+      const slide = slideAlongObstacle(ax, az, tx, tz, 0)!
+      expect(slide).toBeDefined()
+      expect(obstructed(slide.x, 0, slide.z)).toBe(false)
+      expect(distance(slide, { x: ax, z: az })).toBeGreaterThan(.2)
+    }
+    for (const { drift } of harbors) expect(obstructed(drift.x, drift.y, drift.z)).toBe(true)
+    const { x, z } = docks[0].berth
+    expect(walkingSurface(x, z)).toBe(.84)
+    expect(obstructed(x, 0, z)).toBe(true)
+    expect(obstructed(x, .84, z + 1.035)).toBe(true)
+    syncMooredSkiff(420, -280, Math.PI / 2, true)
+    expect(obstructed(x, 0, z)).toBe(false)
+    expect(obstructed(421.035, 4, -280)).toBe(true)
+    expect(obstructed(421.035, 6, -280)).toBe(false)
+    expect(walkingSurface(420, -280)).toBe(.84)
+    expect(safeFooting(420, .84, -280)).toBe(false)
+    syncMooredSkiff(420, -280, 0, false)
+    expect(walkingSurface(420, -280)).toBeLessThan(0)
+    expect(obstructed(421.035, 4, -280)).toBe(false)
+    registerTrunks([])
+    expect(walkingSurface(x, z)).toBe(.84)
+  })
+  it('守塔人栈道全程不跳不攀，外栏防坠，坡顶连通灯塔', () => {
+    const p = new PlayerPhysics(reefStairs[0])
+    for (const [i, target] of reefStairs.entries()) {
+      const { x, y, z, nx, nz } = target
+      expect(walkingSurface(x, z)).toBeCloseTo(y, 5)
+      for (const r of [-1.32, 0, 1.32])
+        expect(terrainHeight(x + r * nx, z + r * nz)).toBeLessThanOrEqual(y - .14)
+      expect(obstructed(x + 1.24 * nx, y, z + 1.24 * nz)).toBe(true)
+      for (let j = 0; j < 24 && distance(p, target) > .17; j++) {
+        p.step(STEP, { ...idle(), forward: 1, yaw: Math.atan2(x - p.x, p.z - z) })
+        expect(p.mode, '踏步 ' + i).toBe('walk')
+      }
+      expect(distance(p, target), '踏步 ' + i).toBeLessThan(.18)
+    }
+    expect(p.y).toBeGreaterThan(34.85)
+    const end = reefStairs.at(-1)!
+    for (const target of [{ x: end.x - 1.8 * end.nz, z: end.z + 1.8 * end.nx }, buildings.lighthouse]) {
+      const stop = target === buildings.lighthouse ? 4 : .18
+      for (let j = 0; j < 560 && distance(p, target) > stop; j++) {
+        p.step(STEP, { ...idle(), forward: 1, yaw: Math.atan2(target.x - p.x, p.z - target.z) })
+        expect(p.mode).toBe('walk')
+      }
+      expect(distance(p, target)).toBeLessThanOrEqual(stop)
+    }
+    expect(p.y).toBeCloseTo(35)
+    expect(p.fluff).toBe(p.capacity)
+  })
+  it('亭脚、灯塔值班台、风车与钓台接地并留有人行通道', () => {
+    for (const { rack, drift } of harbors) {
+      expect(validateGrounding(rack.x, rack.z, 1.57, .22).ok).toBe(true)
+      expect(validateGrounding(drift.x, drift.z, .95, .22).ok).toBe(true)
+    }
+    for (const { site, half, depth } of pavilionPosts) {
+      expect(obstructed(site.x, site.y, site.z)).toBe(false)
+      const under = new PlayerPhysics(site)
+      const above = new PlayerPhysics({ ...site, y: site.y + 7 })
+      for (let frame = 0; frame < 120; frame++) {
+        under.step(STEP, idle())
+        above.step(STEP, idle())
+      }
+      expect(under.y).toBeCloseTo(site.y)
+      expect(above.y).toBeCloseTo(site.y + 4.3)
+      expect(under.settled && above.settled).toBe(true)
+      for (const s of [-1, 1]) for (const t of [-1, 1]) {
+        const x = site.x + s * half, z = site.z + t * depth
+        expect(terrainHeight(x, z)).toBeCloseTo(site.y, 2)
+        expect(obstructed(x, site.y, z)).toBe(true)
+      }
+    }
+    expect(obstructed(windmill.x, 54, windmill.z)).toBe(true)
+    expect(walkingSurface(windmill.x, windmill.z)).toBeCloseTo(63.4)
+    for (const p of [islandStops.scope, islandStops.potato, islandStops.ema, islandStops.organ])
+      expect(obstructed(p.x, p.y, p.z)).toBe(true)
+    for (let x = 339; x <= 357; x += .25) {
+      expect(walkingSurface(x, fishingPlatform.z)).toBe(fishingPlatform.y)
+      expect(obstructed(x, fishingPlatform.y, fishingPlatform.z)).toBe(false)
+      expect(terrainHeight(x, fishingPlatform.z)).toBeLessThanOrEqual(fishingPlatform.y + .001)
+    }
+  })
+})
+
 describe('汐见港开局与跨海旅行', () => {
   it('松伯迎面站在前庭，船远离出生点，各码头泊位可驶出', () => {
     expect(distance(spawn, songbo)).toBeCloseTo(4.8, 6)
@@ -432,7 +531,7 @@ describe('汐见港开局与跨海旅行', () => {
     expect(spawn.z).toBe(docks[0].start)
     expect(spawn.yaw).toBeGreaterThan(0)
     expect(Math.atan2(songbo.x - spawn.x, spawn.z - songbo.z)).toBeCloseTo(spawn.yaw)
-    expect(distance(spawn, docks[0].berth)).toBeGreaterThan(24)
+    expect(docks[0].berth).toEqual({ x: 4.15, z: 72 })
     expect(obstructed(songbo.x, songbo.y, songbo.z)).toBe(false)
     for (const { x, start, berth, direction } of docks) {
       expect(terrainHeight(x, start)).toBeCloseTo(DECK, 2)
@@ -491,7 +590,7 @@ describe('汐见港开局与跨海旅行', () => {
   })
   it('灯台礁没有码头和滑翔许可墙，陡峭礁岸上方可直接进入平台', () => {
     const { x, z } = islands.reef
-    expect(docks).toHaveLength(3)
+    expect(docks.map(d => d.id)).toEqual(['main', 'spring', 'autumn', 'east'])
     for (let i = 5; i < 34; i++) expect(obstructed(x + i, 36, z)).toBe(false)
     expect(terrainHeight(x + 8, z)).toBe(35)
     expect(shore('reef', x + 30, z)).toBeLessThan(0)
@@ -583,8 +682,8 @@ describe('溪谷和接地', () => {
     expect(validateGrounding(teaSeat.x, teaSeat.z, 1.2, .2).ok).toBe(true)
     expect(terrainHeight(onsenSource.x, onsenSource.z)).toBeCloseTo(41.8)
   })
-  it('八段青石阶和攀岩台、鸟居、竹笕、歇脚地都与地形吻合并预留植被净空', () => {
-    expect(stairsSegments).toHaveLength(8)
+  it('十二段青石阶和攀岩台、鸟居、竹笕、歇脚地都与地形吻合并预留植被净空', () => {
+    expect(stairsSegments).toHaveLength(12)
     const stairIslands = new Set<ReturnType<typeof islandAt>>()
     for (const run of stairsSegments) {
       expect(run.length).toBeGreaterThan(8)
@@ -596,9 +695,9 @@ describe('溪谷和接地', () => {
         stairIslands.add(id)
       }
     }
-    expect(stairIslands).toEqual(new Set(['main', 'spring', 'autumn']))
-    expect([cliffLedges, toriiAvenue, waysideSpouts, hikerCamps].map(a => a.length)).toEqual([5, 6, 4, 4])
-    expect(cliffLedges.map(p => p.y)).toEqual([23, 45, 88, 109, 158])
+    expect(stairIslands).toEqual(new Set(['main', 'spring', 'autumn', 'east']))
+    expect([cliffLedges, toriiAvenue, waysideSpouts, hikerCamps].map(a => a.length)).toEqual([6, 6, 4, 4])
+    expect(cliffLedges.map(p => p.y)).toEqual([23, 45, 88, 109, 158, 37])
     for (const p of toriiAvenue) {
       expect(road(p.x, p.z).distance).toBeLessThan(.01)
       for (const side of [-1, 1]) {

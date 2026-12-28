@@ -4,7 +4,7 @@ import { bindDialog } from './ui/dialogs'
 import { PixelRenderer, styles } from './render/pixelRenderer'
 import { buildWorld } from './world/worldBuilder'
 import { benches, bridgeDeck, bridges, buildings, clamp, distance, docks, easels, ground, lookout, onPier,
-  region, road, signs, smooth, spawn, standingRoof, homewardRings, terrainNormalY, waterfallTiers, waystones, windSites } from './world/archipelagoV2'
+  onFishingPlatform, reefDeck, region, road, signs, skiffDeck, smooth, spawn, standingRoof, homewardRings, terrainNormalY, waterfallTiers, waystones, windSites } from './world/archipelagoV2'
 import { daylight, MOODS, MOOD_NAMES, type DaylightMood } from './world/daylightMoods'
 import { HOLD, idle, near, PlayerPhysics, STEP } from './player/playerPhysics'
 import { sugarGliderAvatar } from './player/sugarGliderAvatar'
@@ -14,6 +14,7 @@ import { Expedition, type Activity, type Candidate, type Interaction } from './g
 import { neighborsBook, replies, talk, type Choice } from './game/dialogue'
 import { Flight, Rally, rings, type Minigame } from './game/activities'
 import { ANGLING_TIMING, createAnglingSystem, gyotakuCount } from './game/anglingAndGyotaku'
+import { ringIslandNotes } from './audio/ghibliComposer'
 import { Soundscape, type FootSurface } from './audio/soundscape'
 import { activityHint, journal, journalPages, resetTravelHud, updateTravelHud } from './ui/journal'
 import { StaminaWheel } from './ui/staminaWheel'
@@ -47,7 +48,8 @@ function detectFootSurface(): FootSurface {
   const { x, y, z, mode } = player
   if (mode === 'swim' || distance(player, buildings.bath) < 1.315) return 'water'
   if (mode === 'climb') return 'rock'
-  if (player.riding || docks.some(d => onPier(d, x, z)) || bridgeDeck(x, z) !== undefined ||
+  if (skiffDeck(x, z) !== undefined || reefDeck(x, z) !== undefined || onFishingPlatform(x, z) ||
+      player.riding || docks.some(d => onPier(d, x, z)) || bridgeDeck(x, z) !== undefined ||
       (Math.abs(x - lookout.x) <= lookout.width / 2 && Math.abs(z - lookout.z) <= lookout.depth / 2)) return 'wood'
   if (road(x, z).stairs || y > ground(x, z) + .1) return 'stone'
   if (terrainNormalY(x, z) < .73) return 'rock'
@@ -63,6 +65,7 @@ let game: Minigame | undefined, show: Performance | undefined, speaking: Residen
 let sign = signs[0]
 let opening = journey.introSeen ? 6 : 0
 let seat: typeof benches[number] | undefined
+let teaStep: { x: number; z: number; start: number } | undefined
 let dirty = true
 let frameCount = 0, windCalls = 0, petals = 0
 if (world.windRings) world.windRings.onBeforeRender = () => { windCalls++ }
@@ -181,7 +184,7 @@ function sit(bench: typeof benches[number]) {
   rig.resting = true
   element('hud').inert = true
   ;(document.activeElement as HTMLElement | null)?.blur()
-  rig.yaw = bench.yaw + [-.67, .38, -.4, -.73, .42, -.38, .5][benches.indexOf(bench)]
+  rig.yaw = bench.yaw + ([-.67, .38, -.4, -.73, .42, -.38, .5, .22, -.25][benches.indexOf(bench)] ?? 0)
   rig.pitch = .17
   Object.assign(player, { x: bench.x, z: bench.z, yaw: bench.yaw, y: bench.y + .52, vx: 0, vy: 0, vz: 0 })
 }
@@ -199,6 +202,7 @@ function stand() {
 function leaveForPort() {
   staminaWheel.reset()
   avatar.reset()
+  teaStep = undefined
   seat = undefined
   rig.resting = false
   element('hud').inert = false
@@ -237,22 +241,34 @@ function converse(name: Resident, choice?: Choice) {
     return
   }
   const before = journey.rewards.size
-  const result = talk(journey, name, action)
+  const firstDispatch = name === '松伯' && !journey.hasMainChime && !journey.metTravelers.has('黑太')
+  const { x, z } = player
+  const result = talk(journey, name, action ?? 'chat')
+  if (action === 'giveBasket' && (x !== player.x || z !== player.z)) {
+    // The save and physics move immediately. Ease the visible last part of
+    // the sidestep, keeping both models clear even on the first frame.
+    const length = Math.hypot(x - player.x, z - player.z)
+    const scale = Math.min(1, (distance(player, journey.siteFor('栗婶')) - .95) / length)
+    teaStep = { x: (x - player.x) * scale, z: (z - player.z) * scale, start: seconds }
+  }
   if (journey.rewards.size > before) sound.cue('fruit')
   sound.speak(name, result.text)
   speaking = name
-  element('speaker').innerHTML = `${name}<small>${neighborsBook[name].role}</small>`
+  const hint = result.choices.length ? 'A / D 选一句　E 接话' : 'E 告别'
+  element('speaker').innerHTML = `${name}<small>${neighborsBook[name].role}</small><small class="talk-keys">${hint}</small>`
   element('line').textContent = result.text
   const choices = element('choices')
   choices.replaceChildren()
   for (const option of result.choices) {
     const button = document.createElement('button')
+    button.className = 'reply'
     button.textContent = option.label
     button.onclick = () => converse(name, option)
     choices.append(button)
   }
   const leave = document.createElement('button')
-  leave.textContent = result.choices.length ? '下回见' : '好呀，再见！'
+  leave.className = 'farewell'
+  leave.textContent = firstDispatch || action === 'takeBasket' || action === 'launch' || action === 'borrow' || action === 'rescue' || action === 'promiseFish' ? '先去跑一趟' : '好呀，再见！'
   leave.onclick = closeConversation
   choices.append(leave)
   rig.frameSpeaker(player, journey.siteFor(name))
@@ -262,7 +278,8 @@ function converse(name: Resident, choice?: Choice) {
     conversation.showModal()
     conversationState.opened()
   }
-  choices.querySelector('button')!.focus()
+  const focus = firstDispatch ? leave : choices.querySelector('button')!
+  focus.focus()
 }
 function openBook(letters = false) {
   clearKeys()
@@ -284,6 +301,12 @@ function whistle() {
 journey.hooks = {
   talk: converse, play, score: (area, mode) => sound.score(area, mode), journal: () => openBook(),
   summit: startShow, flute: whistle,
+  island: (id, text, notes) => {
+    if (text) toast(text)
+    if (id === 'bottle') sound.cue('paper')
+    if (id === 'chimes') world.ringGallery(seconds)
+    if (notes.length) ringIslandNotes(sound.sfxBus, notes)
+  },
   bell: () => {
     sound.callBell(player, buildings.shrine)
     toast('岚山晚钟回荡 · 璃音在工坊与汐见港挂起了海蓝风铃，赠你风绒灯果')
@@ -384,7 +407,7 @@ element('return').onclick = () => {
 }
 const groundActions: Candidate[] = [
   ...docks.map(dock => ({ site: dock.bell, radius: 2.45, tool: 'sailboat' as const, label: '敲铃呼船', start: () => {
-    if (player.boat.call(dock)) { sound.callBell(player, dock.bell); toast('邮便小帆船已靠泊') }
+    if (player.boat.call(dock)) { journey.syncBoat(); sound.callBell(player, dock.bell); toast('邮便小帆船已靠泊') }
   } })),
   ...benches.map(site => ({ site, radius: 1.65, label: '坐下歇息', enabled: () => player.mode === 'walk', start: () => sit(site) })),
   ...waystones.map(site => ({ site, radius: 3.1, label: '读地藏旁的路笺', start: () => toast(site.text) })),
@@ -503,6 +526,7 @@ canvas.onwheel = event => { rig.zoom = clamp(rig.zoom + event.deltaY * .001, .68
 function simulate() {
   if (menu.open || book.open) return
   player.tools = journey.tools
+  journey.syncBoat()
   seconds += STEP
   const changing = daylight.changing
   if (!fishing.controller.active || !daylight.auto) daylight.step(STEP)
@@ -587,8 +611,15 @@ function simulate() {
     }
     if (!player.riding) input.interact = false
   }
+  // In open water the neutral jump would aim directly through the mast.
+  // Step over the starboard gunwale, preserving aimed jumps and pier landings.
+  if (player.riding && (input.interact || input.pressed) && !player.pierLanding && !input.forward && !input.right) {
+    input.yaw = player.boat.yaw
+    input.right = 1
+  }
   const spin = player.spin
   player.step(STEP, input)
+  journey.syncBoat()
   if (player.fluff <= 0 && (climbing || (player.mode === 'climb' && reserve > 0))) staminaWheel.flashEmpty(seconds)
   // collect() also updates onboarding and safe checkpoints after each movement.
   if (journey.collect()) {
@@ -646,6 +677,12 @@ function draw() {
     flare: flare ? 1 : undefined,
     flute: player.mode !== 'glide' && player.song > .78, swing: game?.kind === 'battledore' ? game.swing / .31 : 0, fishing: rodPose(),
   })
+  if (teaStep) {
+    const remaining = 1 - smooth(0, .18, seconds - teaStep.start)
+    avatar.root.position.x += teaStep.x * remaining
+    avatar.root.position.z += teaStep.z * remaining
+    if (!remaining) teaStep = undefined
+  }
   // Read the bent tip only after the wrist and rod have their current world transforms.
   fishing.rig.update(fishing.controller, player)
   residents(player, seconds, rig.camera, rig.focus, intro, game?.kind === 'battledore' ? game : undefined)
@@ -673,7 +710,7 @@ function draw() {
   if (intro || seat) return
   if (show) {
     element('caption').textContent = '群岛共鸣 · 夏云寄声'
-    element('direction').textContent = show.time < 1.45 ? '把朱红长绳系在天风台上。' : '风越过四座岛屿，捎来大家的回音。'
+    element('direction').textContent = show.time < 1.45 ? '把朱红长绳系在天风台上。' : '风越过五座岛屿，捎来大家的回音。'
     element('frameHelp').innerHTML = keys([['Esc', show.time < 2 ? '取消挂铃' : '结束演奏']])
     return
   }
@@ -706,7 +743,7 @@ function advance(ms: number) {
   draw()
 }
 window.render_game_to_text = () => JSON.stringify({
-  version: '2.3.0', coordinates: '米；+x 东，+z 南，+y 向上；海平面 0，边界 ±550', ...region(player),
+  version: '2.4.0', coordinates: '米；+x 东，+z 南，+y 向上；海平面 0，边界 ±550', ...region(player),
   staminaUi: {
     meterText: element('meter').textContent?.trim() ?? '',
     meterOpacity: Number(window.getComputedStyle?.(element('meter')).opacity ?? '1'),
@@ -714,7 +751,7 @@ window.render_game_to_text = () => JSON.stringify({
     wheelLow: element('staminaWheel').classList.contains('low'),
     wheelEmpty: element('staminaWheel').classList.contains('empty'),
   },
-  residentCount: residentNames.length,
+  residentCount: residentNames.length, warmShield: player.warmShield,
   opening, rest: seat?.name ?? null, frames: frameCount, replies: replies(journey).map(note => note.name),
   onboarding: journey.onboarding, wish: journey.wish, hint: element('hint').textContent, action: activeInteractionLabel(),
   tools: journey.tools, hasMainChime: journey.hasMainChime, worldStory: journey.worldStory,
@@ -730,7 +767,7 @@ window.render_game_to_text = () => JSON.stringify({
   style: styles[renderer.style],
   journal: { pages: journalPages(journey), sketches: [...journey.postcards], rewards: [...journey.rewards] },
   records: { rally: journey.bestRally, flight: journey.bestFlight, longestGlide: journey.longestGlide },
-  met: [...journey.met], wearingHat: journey.wearingHat, saved: journey.saved, journalOpen: book.open,
+  met: [...journey.met], metTravelers: [...journey.metTravelers], wearingHat: journey.wearingHat, saved: journey.saved, journalOpen: book.open,
   nearbyNPCs: residentNames.filter(name => near(player, journey.siteFor(name), name === '松伯' && !journey.hasMainChime ? 5 : 2.6)),
   nearbySigns: signs.filter(site => near(player, site, 2.8)),
   dialogue: speaking ? { name: speaking, line: element('line').textContent, choices: [...element('choices').children].map(button => button.textContent) } : null,

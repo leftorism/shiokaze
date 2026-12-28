@@ -251,14 +251,14 @@ function pigment(hex: number): RGB {
 const paint = {
   grass: pigment(0xa6b969), shade: pigment(0x4a775a), wet: pigment(0xd6b282), sand: pigment(0xefd6a4),
   stone: pigment(0x537a74), moss: pigment(0x64916a), sprout: pigment(0xabc687), petal: pigment(0xe3b9ac),
-  beachLoam: pigment(0xe2c58b), beachGrass: pigment(0xb4bf72),
+  goldSand: pigment(0xf6c76b), beachLoam: pigment(0xe2c58b), beachGrass: pigment(0xb4bf72),
   loam: pigment(0xa46b48), leaf: pigment(0xdaa24d), turf: pigment(0xb39b64), rock: pigment(0x838783),
 }
 function wash(base: RGB, color: RGB, coverage: number) {
   for (let i = 0; i < 3; i++) base[i] = mix(base[i], color[i], coverage)
 }
 function colors(x: number, z: number, elevation: number, slope: number, light: number, humidity: number,
-  coast: number, creek: number, w: Weights) {
+  coast: number, creek: number, w: Weights, island: Island | undefined) {
   const patch = washNoise(x / 18, z / 18), bloom = smooth(.34, .66, patch)
   const speckle = hash(Math.floor(x * 8), Math.floor(z * 8)) - .5
   const warmth = clamp(light + (patch - .5) * .34 - humidity * .3, 0, 1)
@@ -275,7 +275,7 @@ function colors(x: number, z: number, elevation: number, slope: number, light: n
   // into sunlit grass. Wet sand and freshwater pigments still own their banks.
   const beach = smooth(3.3, 2.5, elevation) * smooth(40, 36, coast) * smooth(.22, .06, slope)
   if (beach > 0) {
-    const dune: RGB = [...paint.sand]
+    const dune: RGB = [...(island === 'east' ? paint.goldSand : paint.sand)]
     wash(dune, paint.beachLoam, smooth(12, 25, coast))
     wash(dune, paint.beachGrass, smooth(25, 36, coast + (patch - .5) * 2))
     wash(groundPigment, dune, beach)
@@ -331,14 +331,14 @@ export function sampleEcology(x: number, z: number): EcologySample {
   const site = island && islands[island]
   const cape = site && spray > 0 ? smooth(.97, 1.06, (Math.hypot(x - site.x, z - site.z) + coastDistance) / site.radius) : 0
   const windExposure = clamp(.13 + (.61 + .2 * cape) * spray + .18 * slope + .72 * smooth(107, 139, elevation) +
-    (island === 'reef' ? .76 : 0), 0, 1)
+    (island === 'reef' ? .76 : island === 'east' ? .57 : 0), 0, 1)
 
   // Partition unity in priority order. A river can cross a seasonal forest
   // and then give way to sand as its last reach enters the sea.
   const dune = Math.max(smooth(10, 3, coastDistance), smooth(3.55, 1.65, elevation) * smooth(27, 13, coastDistance))
   const bank = wetBank * (1 - dune)
   const land = 1 - dune - bank
-  const alpine = land * smooth(FOG_LINE - 6, 132, elevation)
+  const alpine = land * (island === 'east' ? smooth(32, 46, elevation) : smooth(FOG_LINE - 6, 132, elevation))
   const low = land - alpine
   const weights: Weights = {
     coastal_dune: dune, riparian_moss: bank, alpine_ridge: alpine,
@@ -350,6 +350,6 @@ export function sampleEcology(x: number, z: number): EcologySample {
   return {
     island, elevation, slope, normal, sunlight, coastDistance, creekDistance, waterLevel,
     moisture, windExposure, hydrangeaSlope, biome, weights,
-    ...colors(x, z, elevation, slope, sunlight, moisture, coastDistance, creekDistance, weights),
+    ...colors(x, z, elevation, slope, sunlight, moisture, coastDistance, creekDistance, weights, island),
   }
 }

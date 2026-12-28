@@ -51,21 +51,34 @@ function calico(scene: THREE.Scene) {
 
 // The two tunic sleeves have slightly different resting lengths. Follow
 // both palm centres as the tea is offered, keeping the liquid level.
-function teaBowl(body: THREE.Object3D, left: THREE.Object3D, right: THREE.Object3D, porcelain: number) {
+function teaBowl(body: THREE.Object3D, left: THREE.Object3D, right: THREE.Object3D, name: '茶婶' | '云婆婆' | '栗婶' | '黑太') {
   const bowl = group(body), hand = new THREE.Vector3()
+  const porcelain = { 茶婶: 0x548e7d, 云婆婆: 0x9ebcc5, 栗婶: 0xf4b556, 黑太: 0xe86843 }[name]
+  const palm = name === '黑太' ? new THREE.Vector3(.048, -.454, .144) : name === '栗婶' ? new THREE.Vector3(.046, -.428, .226) : undefined
+  bowl.name = name === '黑太' ? 'CocoaCup' : 'TeaCup'
+  bowl.visible = !palm
   pole(bowl, porcelain, 0, 0, 0, .122, .158, 1.44, 20)
   pole(bowl, 0xffe3ad, 0, .079, 0, .178, .018, 1, 20)
-  pole(bowl, 0x9dba58, 0, .089, 0, .153, .006, 1, 20)
-  return () => {
-    bowl.position.set(.069, -.398, .257).applyQuaternion(right.quaternion).add(right.position)
-    hand.set(-.069, -.482, .257).applyQuaternion(left.quaternion).add(left.position)
+  pole(bowl, name === '黑太' ? 0x85452b : 0x9dba58, 0, .089, 0, .153, .006, 1, 20)
+  return (sharing: boolean) => {
+    bowl.visible = !palm || sharing
+    if (!bowl.visible) return
+    if (palm) {
+      bowl.position.copy(palm)
+      hand.set(-palm.x, palm.y, palm.z)
+    } else {
+      bowl.position.set(.069, -.398, .257)
+      hand.set(-.069, -.482, .257)
+    }
+    bowl.position.applyQuaternion(right.quaternion).add(right.position)
+    hand.applyQuaternion(left.quaternion).add(left.position)
     bowl.position.lerp(hand, .5)
-    bowl.position.z += .12
+    bowl.position.z += palm ? .055 : .12
     bowl.quaternion.copy(body.quaternion).invert()
   }
 }
 
-function residentMesh(scene: THREE.Scene, name: Resident) {
+function residentMesh(scene: THREE.Scene, name: Resident, journey?: Expedition) {
   if (name === '团子') return calico(scene)
   const id = residentModels[name]
   const root = model(isTraveler(name) || name === '波波' ? 'expansion' : 'neighbors', id, scene)
@@ -73,8 +86,8 @@ function residentMesh(scene: THREE.Scene, name: Resident) {
   const right = joint(root, id + 'ArmR'), left = joint(root, id + 'ArmL')
   const neck = head.position.clone(), offset = residentNames.indexOf(name) * .83
   const height = Math.max(neck.y + 1.07, new THREE.Box3().setFromObject(head).max.y + .2)
-  const serve = name === '茶婶' || name === '云婆婆'
-    ? teaBowl(body, left, right, name === '茶婶' ? 0x548e7d : 0x9ebcc5) : undefined
+  const serve = name === '茶婶' || name === '云婆婆' || name === '栗婶' || name === '黑太'
+    ? teaBowl(body, left, right, name) : undefined
   const bat = name === '小浪' ? model('props', 'HagoitaPaddle', right) : undefined
   bat?.position.set(.069, -.398, .257)
   if (name === '阿澈') {
@@ -92,7 +105,18 @@ function residentMesh(scene: THREE.Scene, name: Resident) {
     const look = 1 - near * .74
     let pitch = .015 * breath, roll = .012 * sway, twist = 0, step = 0
     let nod = -.022 * breath, glance = .078 * Math.sin(t * .91), tilt = .027 * Math.sin(t * 1.67)
-    switch (name) {
+    const sharing = !!journey && ((name === '栗婶' && journey.quests.firstBuds) || (name === '黑太' && journey.quests.cocoaShared))
+    switch (sharing ? '捧杯' : name) {
+      case '捧杯': {
+        const sip = gesture(t, 5.8, 1.28, 2.6)
+        const lift = (name === '黑太' ? .89 : .72) + .25 * sip + .02 * breath
+        nod += .08 + .12 * sip
+        tilt += .043 * sway
+        left.position.z = right.position.z = .18
+        right.rotation.set(-lift, -.57, 0, 'YXZ')
+        left.rotation.set(-lift, .57, 0, 'YXZ')
+        break
+      }
       case '松伯': {
         const wave = greeting * (1 - near), hello = gesture(t, 3.8, .22, 1.19) * near
         pitch += .046 * hello
@@ -139,6 +163,7 @@ function residentMesh(scene: THREE.Scene, name: Resident) {
         break
       }
       case '栗婶': {
+        left.position.z = right.position.z = 0
         const wipe = gesture(t, 7.4, 4.48, 2.41), adjust = .5 + .5 * Math.sin(t * 2.73)
         pitch += .059 * (1 - wipe)
         twist = -.07 * adjust
@@ -254,19 +279,43 @@ function residentMesh(scene: THREE.Scene, name: Resident) {
     head.position.y += .009 * Math.sin(t * 2.32 - .33)
     head.rotation.set(nod * (1 - .37 * near), turn + glance * look, tilt, 'YXZ')
     head.quaternion.premultiply(body.quaternion)
-    serve?.()
+    serve?.(sharing)
   } }
+}
+
+export function residentMood(name: Resident, journey?: Expedition) {
+  const story = journey?.quests
+  const needsOpener = journey?.metTravelers.has('黑太') && !story?.canOpener && !story?.cocoaShared
+  switch (name) {
+    case '松伯': return needsOpener ? '翻找工具盒' : story?.summitChimeHung ? '备好了回信♪' : '擦拭邮灯…'
+    case '小浪': return story?.rallyBanner ? '守擂中♪' : '等个球友…'
+    case '波波': return story?.catPromise ? '备好小鱼饵' : story?.fisheryCurtain ? '听风帘响♪' : '胡须动了…'
+    case '墨墨': return story?.momoBrave ? '迎风写生♪' : '偷瞄崖边…'
+    case '阿澈': return story?.leafBoatLaunched && !story.leafBoatFound ? '水里有红旗！' : needsOpener ? '摊开工具卷' : story?.acheVane ? '数风车转圈' : '给竹圈打结'
+    case '茶婶': return story?.firstBuds ? '给老友添茶' : story?.teaBasket ? '等头道芽…' : '揉新茶…'
+    case '云婆婆': return story?.yunParasol ? '红伞下等你' : '捞落樱…'
+    case '璃音': return story?.liyinChimes ? '听海那头♪' : '等一声晚钟'
+    case '黑太': return story?.cocoaShared ? '捧着热可可♪' : story?.canOpener ? '举起罐子！' : '盯着罐头叹气'
+    case '栗婶': return story?.firstBuds ? '喝头道新茶♪' : story?.teaBasket ? '偷偷数石阶' : '扇风歇脚中…'
+    case '团子': return story?.luckyShell ? '呼噜晒太阳♪' : journey && Object.keys(journey.gyotaku).length ? '嗅嗅鱼篓！' : '推推空鱼碟…'
+    case '花音': return story?.flowersPressed ? '轻抚花笺♪' : '整理压花夹…'
+    case '豆豆': return story?.bellDelivered ? '叮！咕嘟♪' : story?.leafBoatLaunched ? '等水车回音' : '折竹叶小船…'
+    case '猿吉': return story?.summerEma ? '数晚饭碗筷' : story?.footbath ? '比比谁脚暖' : '顶毛巾看海'
+    case '玄叔': return story?.galleryHeard ? '听第五声铃' : story?.sweetPotato ? '闻到蜜香了' : '拢一堆枫叶'
+    case '五郎': return story?.captainStory ? '向海眨眼♪' : story?.bottleRead ? '认出旧绳结' : story?.keeperFocus ? '数风车叶片' : '擦亮镜片…'
+  }
 }
 
 function workFacing(name: Resident, site: Point) {
   const target = name === '墨墨' ? (site === neighbors.墨墨 ? originalEasel : railEasel)
+    : name === '栗婶' && site !== travelers.栗婶 ? neighbors.茶婶
     : name === '阿澈' ? waterwheel : name === '五郎' ? buildings.lighthouse
     : name === '黑太' ? buildings.tower : name === '小浪' ? buildings.court : undefined
   return target ? Math.atan2(target.x - site.x, target.z - site.z) : 0
 }
 
 function islander(scene: THREE.Scene, name: Resident, journey?: Expedition) {
-  const { root, height, animate } = residentMesh(scene, name)
+  const { root, height, animate } = residentMesh(scene, name, journey)
   root.userData.noReflect = true
   const bubble = document.createElement('span')
   bubble.className = 'speech'
@@ -300,9 +349,9 @@ function islander(scene: THREE.Scene, name: Resident, journey?: Expedition) {
     projection.project(camera)
     if (Math.abs(projection.z) > 1 || Math.abs(projection.x) > 1 || Math.abs(projection.y) > 1) return
     bubble.hidden = false
-    const text = `${name}  ···`
+    const text = journey ? `${name} · ${residentMood(name, journey)}` : name + '  ···'
     if (bubble.textContent !== text) bubble.textContent = text
-    bubble.style.left = `${clamp((projection.x + 1) * 50, 5.5, 94.5)}%`
+    bubble.style.left = `clamp(5.5em, ${(projection.x + 1) * 50}%, 100% - 5.5em)`
     bubble.style.top = `${clamp((1 - projection.y) * 50, 6, 93)}%`
   }
 }

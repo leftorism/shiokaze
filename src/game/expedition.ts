@@ -1,5 +1,5 @@
-import { anchor, braveMomo, buildings, clamp, distance, docks, easels, flightHill, flowers, islandAt, islandIds, syncStoryFixtures,
-  LIMIT, neighbors, onPier, safeFooting, shore, spawn, steps, sunflowerMeadow, travelers, walkingSurface, windSites,
+import { anchor, atTeaRest, braveMomo, buildings, clamp, distance, docks, easels, flightHill, flowers, islandAt, islandIds, islandStops, organPipes, syncMooredSkiff, syncStoryFixtures,
+  LIMIT, neighbors, onPier, safeFooting, shore, spawn, steps, sunflowerMeadow, teaRest, travelers, walkingSurface, windSites,
   type Island, type Point, type Position } from '../world/archipelagoV2'
 import { MOODS, type DaylightController, type DaylightMood } from '../world/daylightMoods'
 import { boatDeck } from '../player/boatController'
@@ -25,20 +25,43 @@ export interface WorldStory {
   fisheryCurtain: boolean
   yunParasol: boolean
   momoBrave: boolean
+  firstBuds: boolean
   acheVane: boolean
   liyinChimes: boolean
+  leafBoatLaunched: boolean
+  leafBoatFound: boolean
 }
 const freshQuests = () => ({
   summitChimeHung: false, rallyBanner: false, fisheryCurtain: false, yunParasol: false,
+  telescope: false, summerEma: false, bottleRead: false,
+  canOpener: false, cocoaShared: false, teaBasket: false, firstBuds: false, catPromise: false, luckyShell: false,
+  flowersPressed: false, leafBoatLaunched: false, leafBoatFound: false, bellDelivered: false,
+  footbath: false, sweetPotato: false, galleryHeard: false, keeperFocus: false, captainStory: false,
+  towelSecret: false, autumnStory: false,
   momoBrave: false, acheVane: false, liyinChimes: false, teaParcel: false, bellRequest: false, homecoming: false,
 })
-export type Reward = `fruit-${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8}` | 'hat'
+export type Reward = `fruit-${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9}` | 'hat'
 // The map remembers small patches of trail, even on an island visited out of order.
 const tile = (at: Point) => (Math.floor(at.x / 28) + 20) * 40 + Math.floor(at.z / 28) + 20
 const topStep = steps[steps.length - 1]
+const duneFruit = anchor(298, -82)
+const islandActions = {
+  scope: ['透过青铜远望镜远眺群岛', '金色的光在树梢闪了一下。还没找到的灯果和没醒的旋风花，都用小星圈标在旅图上了。'],
+  bottle: ['拾读海潮短笺', '「昨夜替你守灯，发现船也会眨眼。」底下又添了一行小字。「那是我拿饭盒盖，反光给你报平安。」'],
+  bath: ['泡一泡滨海暖足汤', '脚趾尖先暖起来，接着是翅尖。春汤暖身 180 秒，风绒已满，山雾也结不成露。'],
+  ema: ['挂上禾风的夏日绘马', '「愿远行的人总能赶上晚饭。」隔壁一块写着「晚点也没关系，我会留锅里的。」禾风把两块牌子系在了一起。'],
+  potato: ['品尝刚煨熟的蜜烤红薯', '掰开的红薯冒着甜雾。还有半个，埋回灰里留给下一位。暖身 180 秒，风绒已满，不怕凝露。'],
+  chimes: ['拂响五音琉璃风铃阵', '从海蓝到琥珀，五声刚好走完整条回廊。最后一声，海浪替你接住了。'],
+  organ: ['轻叩潮音石柱', '石头里住着退潮时的海。沿着沙滩跑一跑，听它追上你的脚步。'],
+  windsock: ['读一读风信木牌', '风往西北吹时，把背包扣好。去白垩塔前吹笛，循风铃的蓝丝带飞回紫阳花崖。'],
+} as const
+export type IslandAction = keyof typeof islandActions
+const stopIds = Object.keys(islandActions) as IslandAction[]
+const bells = [76, 79, 81, 84, 86] as const
 export const finds = [
   { id: 'fruit-1', ...topStep, y: topStep.y + .94 },
   { id: 'fruit-8', ...buildings.cave, y: buildings.cave.y + 1.1 },
+  { id: 'fruit-9', ...duneFruit, y: duneFruit.y + 1 },
 ] as const
 export interface Interaction { label: string; start?: () => void }
 export type Candidate = Interaction & { site: Position; radius: number; enabled?: () => boolean; tool?: keyof UnlockedTools }
@@ -50,6 +73,7 @@ export interface JourneyHooks {
   summit?(): void
   bell?(): void
   flute?(): void
+  island?(id: IslandAction, text: string, notes: readonly number[]): void
 }
 export const saveKey = 'shiokaze.journey.2'
 const mapVersion = 21
@@ -71,6 +95,17 @@ function safePosition(at: Position | undefined, version: unknown) {
     return { x: at.x, y, z: at.z }
 }
 
+// Step out radially on the tea terrace. At the exact centre, favour the
+// table side. Check the live floor and fixtures before accepting a landing.
+function teaLanding(from: Position) {
+  const angle = Math.atan2(from.z - teaRest.z, from.x - teaRest.x)
+  for (const turn of [0, 1, -1, 2, -2, 3, -3, 4]) {
+    const a = angle + turn * Math.PI / 4
+    const at = safePosition({ x: teaRest.x + 1.12 * Math.cos(a), y: teaRest.y, z: teaRest.z + 1.12 * Math.sin(a) }, mapVersion)
+    if (at) return at
+  }
+}
+
 export class Expedition {
   onboarding: OnboardingStage = 'meet_songbo'
   tools: UnlockedTools = { sailboat: false, fishingRod: false, hagoita: false, reedFlute: false }
@@ -89,7 +124,6 @@ export class Expedition {
   postcards = new Set<string>()
   rewards = new Set<Reward>()
   met = new Set<Neighbor>()
-  // Passing encounters never become errands or journal entries.
   metTravelers = new Set<Traveler>()
   bestRally = 0
   bestFlight = 0
@@ -111,6 +145,7 @@ export class Expedition {
   hooks: JourneyHooks = {}
   private lastRaw: string | null = null
   private lastScore = ''
+  private lastPipe = -1
   private lastCheckpoint: Position = { ...spawn }
   private resetFailed = false
   private phase?: ReturnType<DaylightController['snapshot']>
@@ -122,7 +157,7 @@ export class Expedition {
   }
 
   constructor(public player: PlayerPhysics, private readonly clock?: DaylightController) {
-    syncStoryFixtures(false, false)
+    syncStoryFixtures(false, false, false)
     let migrate = false
     try {
       const raw = this.lastRaw = localStorage.getItem(saveKey) ?? null
@@ -135,6 +170,7 @@ export class Expedition {
     } catch { this.corrupt = true; this.saved = false }
     if (clock && !clock.restore(this.phase)) clock.reset(this.mood, this.autoDaylight)
     this.apply()
+    this.syncBoat()
     this.lastCheckpoint = { ...this.lastSafePosition }
     if (migrate) this.save()
   }
@@ -161,7 +197,7 @@ export class Expedition {
     for (const name of names) if (has(data.met, name)) this.met.add(name)
     for (const name of travelerNames) if (has(data.metTravelers, name)) this.metTravelers.add(name)
     for (const item of Array.isArray(data.rewards) ? data.rewards : []) {
-      if (typeof item === 'string' && /^(fruit-[1-8]|hat)$/.test(item)) this.rewards.add(item as Reward)
+      if (typeof item === 'string' && /^(fruit-[1-9]|hat)$/.test(item)) this.rewards.add(item as Reward)
     }
     for (const key of Object.keys(this.tools) as (keyof UnlockedTools)[]) this.tools[key] = data.tools?.[key] === true
     for (const key of Object.keys(this.quests) as (keyof typeof this.quests)[]) this.quests[key] = data.quests?.[key] === true
@@ -172,9 +208,10 @@ export class Expedition {
     this.bestFlight = Number.isFinite(data.bestFlight) && data.bestFlight > 0 ? data.bestFlight : 0
     this.wearingHat = this.rewards.has('hat') && data.wearingHat !== false
     const old = data.lastSafePosition
-    syncStoryFixtures(this.quests.momoBrave, this.quests.yunParasol)
+    this.syncFixtures()
     const safe = safePosition(old, data.mapVersion)
-    let at = safe
+    let at = safe ?? (old && this.quests.firstBuds && atTeaRest(old) ? teaLanding(old) : undefined)
+    const yaw = at && Number.isFinite(data.yaw) ? data.yaw : spawn.yaw
     if (!at) {
       // The shoreline allowance includes the entire old pier and its berth.
       const islandDock = Number.isFinite(old?.x) && Number.isFinite(old?.z) &&
@@ -182,7 +219,6 @@ export class Expedition {
       at = islandDock ? anchor(islandDock.x, islandDock.start) : anchor(spawn.x, spawn.z)
       this.dirtyCheckpoint = true
     }
-    const yaw = safe && Number.isFinite(data.yaw) ? data.yaw : spawn.yaw
     Object.assign(this.player, at, { yaw, lastSafePosition: at, mode: 'walk', waterY: 0, vx: 0, vy: 0, vz: 0 })
     const id = islandAt(at.x, at.z)
     const dock = docks.find(d => d.id === id || onPier(d, at.x, at.z))
@@ -192,7 +228,12 @@ export class Expedition {
     return !safe
   }
 
+  syncBoat() {
+    const { boat, riding } = this.player
+    syncMooredSkiff(boat.x, boat.z, boat.yaw, !riding)
+  }
   siteFor(name: TalkableResident) {
+    if (name === '栗婶' && this.quests.firstBuds) return teaRest
     if (isTraveler(name)) return travelers[name]
     return name === '墨墨' && this.quests.momoBrave ? braveMomo : neighbors[name]
   }
@@ -296,18 +337,39 @@ export class Expedition {
     this.save()
     return hung
   }
+  private syncFixtures() {
+    const q = this.quests
+    syncStoryFixtures(q.momoBrave, q.yunParasol, q.firstBuds)
+  }
+  deliverBasket() {
+    if (!this.quests.teaBasket || this.quests.firstBuds) return false
+    Object.assign(this.quests, { teaBasket: false, firstBuds: true, teaParcel: true })
+    this.syncFixtures()
+    const p = this.player
+    const move = atTeaRest(p)
+    if (move || atTeaRest(p.lastSafePosition)) {
+      const at = teaLanding(move ? p : p.lastSafePosition)
+      if (at) {
+        if (move) Object.assign(p, at, { vx: 0, vy: 0, vz: 0, mode: 'walk' })
+        p.lastSafePosition = at
+      }
+    }
+    this.save()
+    return true
+  }
   deliverTea() {
     if (!this.quests.teaParcel || !this.met.has('云婆婆')) return false
     this.quests.teaParcel = false
+    if (this.quests.yunParasol) { this.save(); return true }
     this.quests.yunParasol = true
-    syncStoryFixtures(this.quests.momoBrave, true)
+    this.syncFixtures()
     this.player.dew = 0
     return this.grant('fruit-4')
   }
   showSketches() {
     if (!this.met.has('墨墨') || this.postcards.size < 3 || this.quests.momoBrave) return false
     this.quests.momoBrave = true
-    syncStoryFixtures(true, this.quests.yunParasol)
+    this.syncFixtures()
     return this.grant('fruit-6')
   }
   finishFlight(time: number) {
@@ -342,6 +404,33 @@ export class Expedition {
     return true
   }
 
+  warmUp() {
+    this.player.warmShield = 180
+    this.player.dew = 0
+    this.player.fluff = this.player.capacity
+  }
+  private visitStop(id: IslandAction) {
+    const q = this.quests
+    let notes: readonly number[] = []
+    if (id === 'scope') q.telescope = true
+    if (id === 'bottle') q.bottleRead = true
+    if (id === 'ema') { q.summerEma = true; notes = [84, 91] }
+    if (id === 'bath') q.footbath = true
+    if (id === 'potato') q.sweetPotato = true
+    if (id === 'chimes') q.galleryHeard = true
+    if (id === 'bath' || id === 'potato') this.warmUp()
+    if (id === 'chimes' || id === 'organ') notes = bells
+    if (id !== 'organ' && id !== 'windsock') this.save()
+    this.hooks.island?.(id, islandActions[id][1], notes)
+  }
+  private sandMusic() {
+    const p = this.player
+    const pipe = p.mode === 'walk' && Math.hypot(p.vx, p.vz) > 6 && near(p, islandStops.organ, 5.8)
+      ? organPipes.findIndex(s => Math.abs(s.z - p.z) <= .71 && Math.abs(s.x - p.x) < 4.4) : -1
+    if (pipe >= 0 && pipe !== this.lastPipe)
+      this.hooks.island?.('organ', this.lastPipe < 0 ? '沙子唱起来了，脚印排成一行小小的谱。' : '', [bells[pipe]])
+    this.lastPipe = pipe
+  }
   nearbyEvent(candidates: readonly Candidate[] = []): Interaction | undefined {
     const p = this.player
     if (p.riding) return p.pierLanding ? { label: '跳上栈桥' } : undefined
@@ -365,6 +454,12 @@ export class Expedition {
       if (name === '松伯' && !this.hasMainChime && near(p, site, 5)) return event
       consider(site, 2.6, event)
     }
+    if (p.mode === 'walk') for (const id of stopIds) {
+      const label = id === 'ema' && this.quests.summerEma ? '读读邻里的夏日绘马' : islandActions[id][0]
+      const event = { label, start: () => this.visitStop(id) }
+      if (id === 'organ') for (const site of organPipes) consider(site, 2.8, event)
+      else consider(islandStops[id], id === 'chimes' ? 4.6 : 2.9, event)
+    }
     for (const candidate of candidates) {
       if ((candidate.tool && !this.tools[candidate.tool]) || candidate.enabled?.() === false) continue
       if (!this.tools.reedFlute && windSites.some(site => site === candidate.site)) continue
@@ -372,8 +467,8 @@ export class Expedition {
     }
     if (nearest) return nearest
     if (this.tools.sailboat) {
-      if (dock) return { label: '摇铃呼船', start: () => p.boat.call(dock) }
-      if (byBoat) return { label: '登上邮便小木船', start: () => { if (p.boardBoat()) this.updateOnboarding() } }
+      if (dock) return { label: '摇铃呼船', start: () => { p.boat.call(dock); this.syncBoat() } }
+      if (byBoat) return { label: '登上邮便小木船', start: () => { if (p.boardBoat()) { this.syncBoat(); this.updateOnboarding() } } }
     }
     if (this.tools.reedFlute && windSites.some(site => !p.awake.has(site.id) && near(p, site, 6)))
       return { label: '吹响苇笛唤风', start: () => {
@@ -387,6 +482,7 @@ export class Expedition {
     this.lastScore = score
   }
   collect() {
+    this.sandMusic()
     this.updateOnboarding()
     for (const item of finds) {
       if (this.rewards.has(item.id) || distance(this.player, item) > 1.2 || Math.abs(this.player.y + .9 - item.y) > 1.14) continue
@@ -446,6 +542,7 @@ export class Expedition {
     this.bestRally = this.bestFlight = this.longestGlide = 0
     this.wearingHat = this.introSeen = false
     this.lastScore = ''
+    this.lastPipe = -1
     this.player = new PlayerPhysics()
     this.apply()
     if (!this.commit(true)) {
@@ -454,7 +551,8 @@ export class Expedition {
       if (oldPhase) this.clock?.restore(oldPhase)
       return this.player
     }
-    syncStoryFixtures(false, false)
+    syncStoryFixtures(false, false, false)
+    this.syncBoat()
     this.gyotaku = previous.gyotaku
     for (const key of Object.keys(this.gyotaku) as (keyof GyotakuRecords)[]) delete this.gyotaku[key]
     return this.player
@@ -463,6 +561,7 @@ export class Expedition {
     const awake = this.player.awake
     this.player = new PlayerPhysics()
     this.player.awake = awake
+    this.syncBoat()
     this.apply()
     this.save()
     return this.player

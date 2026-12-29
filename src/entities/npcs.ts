@@ -1,9 +1,10 @@
 import * as THREE from 'three'
 import { model, joint } from '../render/models'
 import { isTraveler, neighbors, talkableNames, travelers, type Expedition, type TalkableResident } from '../game/expedition'
-import type { Rally } from '../game/activities'
+import { islandSessions, type Rally } from '../game/activities'
 import type { PlayerPhysics } from '../player/playerPhysics'
-import { buildings, clamp, distance, originalEasel, railEasel, mix, smooth, waterwheel, type Point } from '../world/archipelagoV2'
+import { buildings, clamp, distance, islandStops, obstructed, walkingSurface, originalEasel, railEasel, mix, smooth, waterwheel, type Point } from '../world/archipelagoV2'
+import { daylight } from '../world/daylightMoods'
 import { beam, group, pole } from '../world/model'
 
 export type Resident = TalkableResident
@@ -99,10 +100,23 @@ function residentMesh(scene: THREE.Scene, name: Resident, journey?: Expedition) 
     beam(tool, 0x995226, [-.136, .28, 0], [.136, .28, 0], .077)
     for (const s of [-1, 1]) beam(tool, 0xf4bc62, [s * .103, .28, 0], [s * .124, .28, 0], .081)
   }
-  let playing = 0
-  return { root, height, animate(seconds: number, near: number, turn: number, greeting: number, dt: number, swing?: number) {
+  const lantern = name === '松伯' ? group(left, -.069, -.482, .257) : undefined
+  if (lantern) {
+    lantern.name = 'NightPostLantern'
+    const paper = new THREE.MeshBasicMaterial({ color: 0xffcc75 })
+    pole(lantern, paper, 0, -.225, 0, .13, .25, 1.04, 12)
+    for (const y of [-.09, -.36]) pole(lantern, 0x893f29, 0, y, 0, .143, .036, 1, 12)
+    beam(lantern, 0xd49241, [0, 0, 0], [0, -.1, 0], .014)
+    lantern.visible = false
+  }
+  let playing = 0, pause = 0
+  const restHand = new THREE.Quaternion(), restAngle = new THREE.Euler()
+  return { root, height, animate(seconds: number, near: number, turn: number, greeting: number, dt: number, swing?: number, attend = 0) {
     const t = seconds + offset, breath = Math.sin(2.32 * t + .21 * Math.sin(t)), sway = Math.sin(t * 1.37)
     const look = 1 - near * .74
+    pause = THREE.MathUtils.damp(pause, smooth(.22, .57, attend), 10, dt)
+    const mood = journey?.mood ?? daylight.mood
+    const night = mood === 'night'
     let pitch = .015 * breath, roll = .012 * sway, twist = 0, step = 0
     let nod = -.022 * breath, glance = .078 * Math.sin(t * .91), tilt = .027 * Math.sin(t * 1.67)
     const sharing = !!journey && ((name === '栗婶' && journey.quests.firstBuds) || (name === '黑太' && journey.quests.cocoaShared))
@@ -119,11 +133,17 @@ function residentMesh(scene: THREE.Scene, name: Resident, journey?: Expedition) 
       }
       case '松伯': {
         const wave = greeting * (1 - near), hello = gesture(t, 3.8, .22, 1.19) * near
+        if (lantern) lantern.visible = night
         pitch += .046 * hello
         nod += .165 * hello
         tilt += .049 * near
         right.rotation.set(-.18 - .08 * sway, -.14 * near, mix(.04 - .092 * hello, 2.24 + .34 * Math.sin(7.6 * t), wave), 'YXZ')
         left.rotation.set(-.09 + .09 * breath, .05 * sway, -.085 - .11 * wave)
+        if (night && lantern) {
+          left.rotation.set(-1.07 + .043 * breath, .32, -.08)
+          nod += .23 * (1 - near)
+          glance -= .24 * (1 - near)
+        }
         break
       }
       case '墨墨': {
@@ -152,7 +172,8 @@ function residentMesh(scene: THREE.Scene, name: Resident, journey?: Expedition) 
       case '云婆婆': {
         const tea = name === '茶婶'
         const offer = tea ? .38 * near + .42 * gesture(t, 4.3, 1.1, 2.3) : gesture(t, 7.2, 2.45, 3.6)
-        const circle = tea ? .071 * Math.sin(3.3 * t) : .024 * sway
+        const circle = tea ? .071 * Math.sin(3.3 * t) * (1 - pause) : .024 * sway
+        if (tea && mood === 'dawn') nod += .118 * gesture(t, 6, 1, 3)
         const lift = .57 + offer * (tea ? .22 : .32) + .035 * breath
         pitch += tea ? .052 * offer : .023 * sway
         roll += tea ? .017 * sway : .042 * Math.sin(1.08 * t)
@@ -174,7 +195,8 @@ function residentMesh(scene: THREE.Scene, name: Resident, journey?: Expedition) 
         break
       }
       case '波波': {
-        const reel = t * 2.9, draw = gesture(t, 5.8, 1.38, 2.7)
+        const reel = t * (night ? .86 : 2.9), draw = gesture(t, 5.8, 1.38, 2.7) * (night ? .19 : 1)
+        if (night) { tilt += .14 * sway; nod -= .12 }
         roll += .046 * sway
         twist = .066 * Math.sin(reel * .5)
         nod += .125 * draw - .06 * sway
@@ -271,6 +293,18 @@ function residentMesh(scene: THREE.Scene, name: Resident, journey?: Expedition) 
         break
       }
     }
+    // Retract working tools before turning away from the easel or the bench.
+    // The brush/hammer stay on the hand, and the cup is solved afterwards.
+    if (pause > .001 && (name === '墨墨' || name === '阿澈' || name === '茶婶' || name === '豆豆')) {
+      const cup = name === '茶婶', fold = name === '豆豆'
+      const hold = cup ? .84 : fold ? .31 : .52
+      const inward = cup ? .59 : fold ? .23 : .32
+      right.quaternion.slerp(restHand.setFromEuler(restAngle.set(-hold + .025 * breath, -inward, cup ? -.12 : .035, 'YXZ')), pause)
+      left.quaternion.slerp(restHand.setFromEuler(restAngle.set(-hold - (cup ? .087 : 0), inward, cup ? .11 : -.056, 'YXZ')), pause)
+      twist *= 1 - pause
+      pitch *= 1 - .65 * pause
+      nod = mix(nod, .042 + .075 * gesture(t, 4, .2, 1.4), pause)
+    }
     body.position.set(.012 * sway, step + .004 * (1 + breath), 0)
     body.rotation.set(pitch, twist, roll, 'YXZ')
     // Arms are children of Body. Head is its sibling, so carry the neck
@@ -279,12 +313,24 @@ function residentMesh(scene: THREE.Scene, name: Resident, journey?: Expedition) 
     head.position.y += .009 * Math.sin(t * 2.32 - .33)
     head.rotation.set(nod * (1 - .37 * near), turn + glance * look, tilt, 'YXZ')
     head.quaternion.premultiply(body.quaternion)
+    if (lantern?.visible) {
+      lantern.quaternion.copy(body.quaternion).multiply(left.quaternion).invert()
+      lantern.rotateZ(.075 * sway)
+    }
     serve?.(sharing)
   } }
 }
 
 export function residentMood(name: Resident, journey?: Expedition) {
   const story = journey?.quests
+  const mood = journey?.mood ?? daylight.mood
+  if (mood === 'night') {
+    if (name === '松伯') return '守着夜航灯♪'
+    if (name === '波波') return '听夜潮拍岸…'
+    if (name === '五郎') return '望着灯下的帆…'
+    if (name === '团子') return '蜷起尾巴打盹…'
+  }
+  if (mood === 'dawn' && name === '茶婶') return '候朝雾第一沸…'
   const needsOpener = journey?.metTravelers.has('黑太') && !story?.canOpener && !story?.cocoaShared
   switch (name) {
     case '松伯': return needsOpener ? '翻找工具盒' : story?.summitChimeHung ? '备好了回信♪' : '擦拭邮灯…'
@@ -309,19 +355,24 @@ export function residentMood(name: Resident, journey?: Expedition) {
 function workFacing(name: Resident, site: Point) {
   const target = name === '墨墨' ? (site === neighbors.墨墨 ? originalEasel : railEasel)
     : name === '栗婶' && site !== travelers.栗婶 ? neighbors.茶婶
-    : name === '阿澈' ? waterwheel : name === '五郎' ? buildings.lighthouse
+    : name === '阿澈' ? waterwheel : name === '五郎' ? islandStops.scope
     : name === '黑太' ? buildings.tower : name === '小浪' ? buildings.court : undefined
   return target ? Math.atan2(target.x - site.x, target.z - site.z) : 0
 }
 
-function islander(scene: THREE.Scene, name: Resident, journey?: Expedition) {
+function islander(scene: THREE.Scene, name: Resident, scenery: boolean, journey?: Expedition) {
   const { root, height, animate } = residentMesh(scene, name, journey)
   root.userData.noReflect = true
   const bubble = document.createElement('span')
   bubble.className = 'speech'
+  Object.assign(bubble.style, {
+    background: 'var(--fiber, none), #fff5dce8', borderRadius: '6px 11px 7px 10px',
+    boxShadow: 'inset 3px 0 #b55138, 0 2px 5px #243d4426', fontFamily: 'var(--hand, serif)',
+    fontWeight: '600', padding: '5px 11px 5px 13px',
+  })
   bubble.hidden = true
   document.getElementById('bubbles')!.append(bubble)
-  const projection = new THREE.Vector3()
+  const projection = new THREE.Vector3(), eye = new THREE.Vector3(), sight = new THREE.Vector3()
   let near = 0, beckon = 0
   return (player: PlayerPhysics, seconds: number, dt: number, camera: THREE.Camera, focus: Point, greeting: boolean, rally?: Rally) => {
     const site = journey?.siteFor(name) ?? residentSites[name]
@@ -342,27 +393,64 @@ function islander(scene: THREE.Scene, name: Resident, journey?: Expedition) {
     const yaw = rest + attend * Math.atan2(Math.sin(toward), Math.cos(toward))
     const delta = yaw - root.rotation.y
     root.rotation.y += Math.atan2(Math.sin(delta), Math.cos(delta)) * (1 - Math.exp(-dt * 5))
-    animate(seconds, near, Math.sin(delta) * .38, beckon, dt, playing?.dogSwing)
-    if (range > 8 || Math.abs(player.y - point.y) > 6 || rally) return
+    animate(seconds, near, Math.sin(delta) * .38, beckon, dt, playing?.dogSwing, attend)
+    if (visitor >= 7.2 || rally) return
     projection.copy(root.position)
     projection.y += height + (name === '团子' ? .4 : 0) + wave * .08
+    camera.getWorldPosition(eye)
+    sight.copy(projection)
     projection.project(camera)
-    if (Math.abs(projection.z) > 1 || Math.abs(projection.x) > 1 || Math.abs(projection.y) > 1) return
-    bubble.hidden = false
+    if (Math.abs(projection.z) > 1 || Math.abs(projection.x) >= .78 || Math.abs(projection.y) >= .82) return
+    // Test the line to the head, below the extra space reserved for paper.
+    sight.y -= .24
+    const samples = scenery ? 2 * Math.min(16, Math.max(1, Math.ceil(eye.distanceTo(sight) / 2))) : 0
+    for (let i = 1; i < samples; i++) {
+      const t = i / samples
+      const x = mix(eye.x, sight.x, t), y = mix(eye.y, sight.y, t), z = mix(eye.z, sight.z, t)
+      if (walkingSurface(x, z) > y || obstructed(x, y, z)) return
+    }
+    bubble.style.opacity = String(1 - smooth(3.5, 7.2, visitor))
     const text = journey ? `${name} · ${residentMood(name, journey)}` : name + '  ···'
     if (bubble.textContent !== text) bubble.textContent = text
     bubble.style.left = `clamp(5.5em, ${(projection.x + 1) * 50}%, 100% - 5.5em)`
     bubble.style.top = `${clamp((1 - projection.y) * 50, 6, 93)}%`
+    return { visitor, bubble, x: projection.x, y: projection.y }
   }
 }
 
 export function islanders(scene: THREE.Scene, journey?: Expedition) {
-  const residents = residentNames.map(name => islander(scene, name, journey))
+  // A standalone character preview contains no island geometry.
+  const scenery = !!journey || scene.children.length > 0
+  // The photo controls also work while the simulation clock is frozen.
+  // Explicit poses supplied by a view take precedence over the viewfinder.
+  if (journey) islandSessions.set(scene, {
+    journey,
+    get photoPose() {
+      const panel = document.querySelector?.('.photo-camera:not([hidden])')
+      if (!panel) return undefined
+      if (panel.querySelector('[data-photo="avatar"][aria-pressed="true"]')) return 'hidden'
+      return panel.querySelector('[data-photo="pose"][aria-pressed="true"]') ? 'wave' : 'normal'
+    },
+  })
+  const session = islandSessions.get(scene)
+  const residents = residentNames.map(name => islander(scene, name, scenery, journey))
   let previous = 0
   return (player: PlayerPhysics, seconds: number, camera: THREE.Camera, focus: Point, greeting: boolean, rally?: Rally) => {
     camera.updateMatrixWorld()
+    if (session) session.lens = camera.position
     const dt = Math.max(0, seconds - previous)
-    for (const update of residents) update(player, seconds, dt, camera, focus, greeting, rally)
+    const visible = []
+    for (const update of residents) {
+      const tag = update(player, seconds, dt, camera, focus, greeting, rally)
+      if (tag) visible.push(tag)
+    }
+    visible.sort((a, b) => a.visitor - b.visitor)
+    const closest = visible[0]
+    if (closest) {
+      closest.bubble.hidden = false
+      const second = visible.find(tag => Math.abs(tag.x - closest.x) > .36 || Math.abs(tag.y - closest.y) > .15)
+      if (second) second.bubble.hidden = false
+    }
     previous = seconds
   }
 }

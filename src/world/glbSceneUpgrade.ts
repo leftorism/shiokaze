@@ -3,13 +3,14 @@ import { gouache } from '../render/pixelRenderer'
 import { houseModels } from '../render/models'
 import { seaBreeze } from './breeze'
 import { sampleEcology, type EcologySample } from './ecologyField'
-import { camp, clearForExpansion } from './expansionScene'
+import { camp, cedarPerch, clearForExpansion, wildlifeSpeed, type WildlifePlayer } from './expansionScene'
+import { daylight } from './daylightMoods'
 import * as archipelago from './archipelagoV2'
 import * as islandLayout from './islandLayout'
 import { distance, islandIds, islands, shore, steps, teaField, terrainHeight, validateGrounding, sunflowerMeadow, waterwheel, seaArch, terraces, road, roads } from './islandTerrain'
 import type { Island, Point, Position } from './islandTerrain'
 import { batch, box, group, seeded } from './model'
-import { registerRockInstance, rockTint } from './propBuilders'
+import { pierPiling, registerRockInstance, rockTint } from './propBuilders'
 
 export const glbLibraries = ['architecture', 'flora', 'props', 'wildlife'] as const
 export type GLBLibrary = typeof glbLibraries[number]
@@ -270,7 +271,7 @@ function foliageDetail(flora: THREE.InstancedMesh[]) {
       // The revised short tuft carries detailed curved blades. Keep them
       // at arm's length and reduce to about 32 faces in the middle distance.
       const shrub = mesh.name === 'LushShrub' || mesh.name === 'HydrangeaBush' || mesh.name === 'TeaHedge'
-      const step = tree ? .66 : mesh.name === 'LayeredCliffRock' ? .28 : mesh.name === 'MossRock' ? .18 : shrub ? .26 :
+      const step = tree ? .72 : mesh.name === 'LayeredCliffRock' ? .36 : mesh.name === 'MossRock' ? .22 : shrub ? .26 :
         mesh.name === 'GrassTuftSoft' ? .09 : grass ? .075 : sunflower ? .115 : .2
       const far = distantFlora(full, step)
       const horizon = tree ? mesh.userData.reflectGeometry : sunflower ? distantFlora(full, .24) : far
@@ -760,7 +761,14 @@ export function placeGLBInstancedFlora(scene: THREE.Object3D, floraRoot: Kit<'fl
     field?: EcologySample, tilt = 0) {
     x = Math.fround(x)
     z = Math.fround(z)
+    // Reject all paths through plant(), including carpet infill and the long
+    // overhanging blades of DuneGrass, before registering any rock collisions.
+    const court = islandLayout.buildings.court
+    if (Math.abs(x - court.x) < 8.3 && Math.abs(z - court.z) < 6.9) return false
     const tree = tall.has(name), rock = stone(name)
+    const hut = archipelago.watchHut
+    if (island === 'reef' && Math.abs(x - hut.x) < 3.7 && Math.abs(z - hut.z) < 2.95) return false
+    if (name === 'Sunflower' && Math.abs(x - 68) < 1.05 && z < sunflowerMeadow.z) return false
     if ((rock || name === 'HydrangeaBush' || name === 'LushShrub') && !archipelago.clearForScatter(x, z)) return false
     // Keep tall grass below the close-up sight lines around the seated camper.
     if (carpet.has(name) && distance({ x, z }, archipelago.travelers.团子) < 2.2) return false
@@ -844,6 +852,9 @@ export function placeGLBInstancedFlora(scene: THREE.Object3D, floraRoot: Kit<'fl
     ...Object.values(islandLayout.buildings), ...archipelago.hikerCamps]
   function forestSite(x: number, z: number, y: number, id: Island) {
     if (id === 'main' && forestWindow(x, z, y)) return false
+    // Crown clearance for the orbit to the right of the hydrangea ascent.
+    const ledge = archipelago.cliffLedges[1]
+    if (Math.abs(x - ledge.x - 3) < 9 && Math.abs(z - ledge.z - 2) < 7) return false
     if (protectedCenters.some(p => (x - p.x) ** 2 + (z - p.z) ** 2 <= 7.4 ** 2)) return false
     // Keep the south-facing follow camera out of low branches too. The
     // player can be several metres south of the camp or the climbing wall.
@@ -853,7 +864,13 @@ export function placeGLBInstancedFlora(scene: THREE.Object3D, floraRoot: Kit<'fl
   }
   function sapling(x: number, z: number, y: number, id: Island, scale = 1) {
     const depth = shore(id, x, z)
-    if (depth < 5 || !forestSite(x, z, y, id)) return false
+    if (depth < 5 || (depth < 9 && !archipelago.onRockyCape(id, x, z)) || !forestSite(x, z, y, id)) return false
+    // Tuck small coastal groves behind the headlands, with open sand
+    // between them. Let the inland forest fill in normally.
+    if (id === 'spring' && depth < 13) {
+      const a = Math.atan2(x - islands.spring.x, z - islands.spring.z)
+      if (Math.sin(12 * a) + .46 * Math.sin(7 * a + .4) < -.12) return false
+    }
     const field = sampleEcology(x, z), roll = random()
     let name: Flora, size: number
     if (id === 'east' || (id !== 'main' ? field.windExposure > .68 && roll < .12 : depth < 19 && roll < .76)) {
@@ -884,6 +901,9 @@ export function placeGLBInstancedFlora(scene: THREE.Object3D, floraRoot: Kit<'fl
       Math.abs(terrainHeight(x, z - 1.28) - terrainHeight(x, z + 1.28)) <= .55 &&
       validateGrounding(x, z, 1.28, .55).ok
   }
+  // Keep the wind-pruned pine at the west end of the port even when
+  // the number of accepted upland plants changes the scatter sequence.
+  plant('CoastalPine', -33, 47.5, .94, 'main', Math.atan2(islands.main.z - 47.5, -33))
   for (const id of islandIds) {
     const island = islands[id], reach = island.radius * 1.08
     // Scatter low plants independently of the finer search for tree roots.
@@ -894,6 +914,9 @@ export function placeGLBInstancedFlora(scene: THREE.Object3D, floraRoot: Kit<'fl
       if (depth < 1.6 || !validateGrounding(x, z, .85, .55).ok || !clearForTrees(x, z, id)) continue
       const y = terrainHeight(x, z), roll = random()
       if (y > 174 || y < .48) continue
+      // Keep the tidal strip between capes open, including its low shrubs.
+      if (depth < 9 && !archipelago.onRockyCape(id, x, z)) continue
+      if ((id === 'reef' || id === 'spring') && depth < 5) continue
       if (id === 'reef' || depth < 5 || (depth < 22 && roll < .27))
         plant(random() < .52 ? 'LayeredCliffRock' : 'MossRock', x, z, .6 + random() * .77, id)
       else if (roll < .16) plant('LushShrub', x, z, .68 + random() * .51, id)
@@ -952,6 +975,19 @@ export function placeGLBInstancedFlora(scene: THREE.Object3D, floraRoot: Kit<'fl
       if (sapling(Math.fround(x), Math.fround(z), y, tree.island, .86)) break
     }
   }
+  // Scatter small companions on the uphill side of established groves.
+  // These stay behind the dunes and use the normal root and route checks.
+  const understory = seeded(1957)
+  for (const tree of edges) {
+    if (understory() > .38 || shore(tree.island, tree.x, tree.z) < 16) continue
+    const angle = understory() * turn
+    for (let j = 0; j < 2; j++) {
+      const a = angle + j * .56, r = 1.18 + .68 * understory()
+      const x = tree.x + Math.sin(a) * r, z = tree.z + Math.cos(a) * r
+      if (!clearForTrees(x, z, tree.island) || terrainHeight(x, z) < terrainHeight(tree.x, tree.z)) continue
+      plant('MossRock', x, z, (j ? .22 : .38) + understory() * .23, tree.island, understory() * turn)
+    }
+  }
   for (let row = 0; row < teaField.rows; row++) for (let column = -6; column <= 6; column++) {
     if (!column) continue
     // Centre the missing column on the actual climbing line through all six terraces.
@@ -973,6 +1009,16 @@ export function placeGLBInstancedFlora(scene: THREE.Object3D, floraRoot: Kit<'fl
   }
   sunflowerField(plant)
   plantMeadows(scene, plant, edges)
+  const alpine = seeded(7214)
+  for (const [cx, cz] of [[3, -157], [4, -168], [10, -169], [21, -168], [24, -160],
+    [21, -153], [15, -153], [10, -148], [4, -148], [3, -152]]) {
+    for (let j = 0; j < 16; j++) {
+      const a = alpine() * turn, r = Math.sqrt(alpine()) * 1.7
+      const x = cx + r * Math.sin(a), z = cz + r * Math.cos(a)
+      if (terrainHeight(x, z) > 178.5 && road(x, z).distance > 2 && archipelago.clearOfProps(x, z))
+        plant(j % 3 ? 'GrassTuftSoft' : 'MeadowGrass', x, z, .72 + alpine() * .57, 'main', a)
+    }
+  }
   // Stagger the sunflowers down the sunny side of the trail. A separate
   // seed keeps the new dune and silvergrass independent of other meadows.
   const dune = seeded(240)
@@ -1002,6 +1048,7 @@ export function placeGLBInstancedFlora(scene: THREE.Object3D, floraRoot: Kit<'fl
   scene.traverse(node => {
     if (!(node instanceof THREE.InstancedMesh)) return
     if (node.name === 'MossRock') node.userData.noReflect = true
+    if (node.name === 'LayeredCliffRock') node.userData.reflectGeometry = distantFlora(node.geometry, .45)
     if (!['HydrangeaBush', 'LushShrub'].includes(node.name)) return
     node.userData.noReflect = true
     node.material = foliage.shrub
@@ -1062,7 +1109,7 @@ export interface GLBPropState {
   awake?: ReadonlySet<string>
   rewards?: ReadonlySet<string>
   focus?: Point
-  player?: Position
+  player?: Position & WildlifePlayer
   eye?: Point & { y?: number }
 }
 
@@ -1088,6 +1135,104 @@ function animatedPigment(mesh: THREE.Mesh, channel: 'spin' | 'ringing', attribut
   Object.assign(material.defaultAttributeValues, paint.defaultAttributeValues)
   mesh.material = material
   return amount
+}
+
+// Paint on a separate UV sheet. The paper, pegs, palette and legs keep
+// the shared GLB material, while each print can receive its own photo.
+function regionalPrint(index: number) {
+  const [sky, ridge, water, accent] = [
+    [0x92dfec, 0x408985, 0x19b9b0, 0xd6402f], [0xb7b8ed, 0x656aa1, 0x649ac3, 0xaa75ce],
+    [0xabdb98, 0x296d5b, 0x469f89, 0x894728], [0xffd4d0, 0xc9778d, 0x80c6be, 0xffacc5],
+    [0xffca8d, 0x9c4732, 0x536c77, 0xe3361c], [0x7d9dcb, 0xf6ca68, 0xffeabd, 0xb76530],
+    [0x5679ab, 0x475b6a, 0x186c87, 0xf6edcb], [0x80cdd8, 0xc58842, 0xe8b74a, 0xfff6d6],
+  ][index]
+  const w = 144, h = 92, data = new Uint8Array(w * h * 4)
+  const ink = 0x443c44, paper = 0xfff3d6, rng = seeded(index + 112)
+  function dab(x: number, y: number, rx: number, ry: number, c: number) {
+    for (let j = Math.max(0, Math.floor(y - ry)); j <= Math.min(h - 1, y + ry); j++)
+      for (let i = Math.max(0, Math.floor(x - rx)); i <= Math.min(w - 1, x + rx); i++) {
+        if (((i - x) / rx) ** 2 + ((j - y) / ry) ** 2 > 1) continue
+        const k = (j * w + i) * 4
+        data[k] = c >> 16; data[k + 1] = c >> 8; data[k + 2] = c; data[k + 3] = 255
+      }
+  }
+  function stroke(x: number, y: number, u: number, v: number, width: number, c: number) {
+    const n = Math.ceil(Math.hypot(x - u, y - v)) || 1
+    for (let i = 0; i <= n; i++) dab(x + (u - x) * i / n, y + (v - y) * i / n, width, width, c)
+  }
+  dab(72, 46, 112, 98, sky)
+  dab(111, 66, 14, 14, index === 5 ? 0xffdf74 : paper)
+  for (let j = 0; j < 5; j++) dab(23 + j * 9, 74 + 2 * Math.sin(j), 14, 2.5, paper)
+  for (let x = 0; x < w; x++) {
+    const crest = 43 + 10 * Math.sin(x / 21 + index) + 5 * Math.sin(x / 11)
+    dab(x, 0, 1, crest + rng() * 2, ridge)
+    dab(x, 0, 1, 29 + 3 * Math.cos(x / 18), water)
+  }
+  for (let i = 0; i < 21; i++) dab(w * rng(), 3 + rng() * 21, 3 + 8 * rng(), 1, i % 3 ? paper : ridge)
+  if (index === 0) {
+    for (const x of [33, 88]) {
+      stroke(x - 8, 39, x + 8, 39, 10, paper)
+      stroke(x - 23, 47, x, 59, 4, accent)
+      stroke(x, 59, x + 23, 47, 4, accent)
+      stroke(x, 30, x, 41, 4, ink)
+    }
+    stroke(3, 26, 110, 26, 2, ink)
+  } else if (index === 1 || index === 3) {
+    if (index === 1) {
+      for (let i = 0; i < 9; i++) dab(8 * i, 38 - i * 3, 11, 29, ink)
+    } else {
+      stroke(8, 27, 33, 62, 5, ink)
+      stroke(27, 54, 81, 69, 3, ink)
+      for (let i = 0; i < 3; i++) for (let j = 0; j < 18; j++)
+        dab(82 + 14 * i + Math.sin(j * .44) * 3, 24 + j * 1.6, 2, 2, paper)
+    }
+    for (let i = 0; i < 64; i++) {
+      const x = 82 * rng(), y = (index === 1 ? 66 - x * .44 : 68 + x * .11) + 16 * rng() - 8
+      dab(x, y, 6, 5, i % 3 ? accent : sky)
+      dab(x + 2, y + 2, 1.5, 1.5, paper)
+    }
+  } else if (index === 2) {
+    for (const x of [8, 23, 37, 126, 141]) {
+      stroke(x, 14, x - 12, 92, 3, 0x296247)
+      for (let j = 0; j < 4; j++) stroke(x - 3 * j, 23 + j * 17, x + 12, 32 + j * 17, 2, 0x549045)
+    }
+    dab(76, 37, 28, 28, accent); dab(76, 37, 23, 23, water)
+    for (let i = 0; i < 12; i++) stroke(76, 37, 76 + 28 * Math.cos(i * turn / 12), 37 + 28 * Math.sin(i * turn / 12), 1.6, accent)
+    dab(76, 37, 5, 5, paper)
+  } else if (index === 4 || index === 5) {
+    if (index === 5) for (let i = 0; i < 17; i++) dab(9 * i, 23 + 6 * Math.sin(i), 14, 10, paper)
+    for (const x of [49, 94]) stroke(x, 19, x, 64, 4, accent)
+    stroke(35, 49, 108, 49, 3, accent)
+    stroke(27, 62, 116, 62, 4, accent)
+    stroke(24, 68, 119, 68, 3, ink)
+    if (index === 5) { dab(72, 42, 11, 14, ink); stroke(59, 31, 85, 31, 3, ink) }
+  } else {
+    for (let j = 20; j < 64; j++) dab(72, j, 14 - j * .12, 1.2, accent)
+    if (index === 6) {
+      stroke(61, 54, 83, 54, 3, 0xbf3c30)
+      stroke(62, 72, 82, 72, 3, ink)
+      dab(72, 64, 6, 6, 0xffdc50)
+      for (let i = 0; i < 4; i++) stroke(79, 64, 141, 62 + i * 3, 1, 0xffe991)
+    } else {
+      dab(72, 60, 12, 10, 0xa94c32)
+      for (let j = 0; j < 4; j++) {
+        const a = .51 + j * turn / 4
+        stroke(72, 57, 72 + Math.cos(a) * 34, 57 + Math.sin(a) * 34, 3, paper)
+      }
+      dab(72, 57, 4, 4, ink)
+    }
+  }
+  const map = new THREE.DataTexture(data, w, h)
+  map.colorSpace = THREE.SRGBColorSpace
+  map.magFilter = THREE.LinearFilter
+  map.minFilter = THREE.LinearMipmapLinearFilter
+  map.generateMipmaps = map.needsUpdate = true
+  const print = new THREE.Mesh(new THREE.PlaneGeometry(1.25, .8), new THREE.MeshBasicMaterial({ map }))
+  print.name = 'RegionalCanvas'
+  print.userData.easelIndex = index
+  print.rotation.x = -.136
+  print.position.set(0, 1.292 + .163 * Math.sin(.136), .061 + .163 * Math.cos(.136))
+  return print
 }
 
 export function createGLBPropsFactory(propsRoot: Kit<'props'>) {
@@ -1168,7 +1313,12 @@ export function createGLBPropsFactory(propsRoot: Kit<'props'>) {
     }
     const boards = [...signs, ...Object.values(archipelago.trialSigns)].filter(site => grounded(site))
       .map(site => place(scene, spawn('Signboard'), site, signYaw(site)))
-    const sketches = easels.filter(site => grounded(site)).map(site => place(scene, spawn('SketchEasel'), site))
+    const sketches = easels.flatMap((site, index) => {
+      if (!grounded(site)) return []
+      const root = place(scene, spawn('SketchEasel'), site)
+      root.add(regionalPrint(index))
+      return [root]
+    })
     const bells = docks.map(dock => place(scene, spawn('DockBell'), dock.bell, dock.direction < 0 ? Math.PI : 0))
     const stands = winds.filter(site => grounded(site, 1.38))
     const chimes = stands.map(site => place(scene, spawn('ChimeStand'), site))
@@ -1281,11 +1431,55 @@ function perch(scene: THREE.Object3D, species: Flora, target: Point) {
   return new THREE.Vector3().fromBufferAttribute(vertices, top).applyMatrix4(closest)
 }
 
+// The tit is a single unrigged pigment mesh. Isolate the connected face
+// strokes and crown with index views, keeping the original shared GLB intact.
+function titParts(source: THREE.BufferGeometry) {
+  const head = new Set<number>()
+  for (const { bounds, vertices } of connectedParts(source)) {
+    if (bounds.min.z > .085 || bounds.min.y > .27)
+      for (const i of vertices) head.add(i)
+  }
+  const face: number[] = [], body: number[] = [], index = source.index!
+  for (let i = 0; i < index.count; i++) {
+    const vertex = index.getX(i)
+    const indices = head.has(vertex) ? face : body
+    indices.push(vertex)
+  }
+  return { head: geometryView(source).setIndex(face), body: geometryView(source).setIndex(body) }
+}
+
 export function placeGLBWildlifeAndHarbor(scene: THREE.Object3D, wildlifeRoot: Kit<'wildlife'>) {
   const spawn = library('wildlife', wildlifeRoot)
   const { buildings, signs, fishingBerths } = islandLayout
   const { post, tea, bath } = buildings
   const bay = { x: 15, z: islandLayout.docks[0].end }
+  const pier = islandLayout.docks[0]
+  const roosts = new Map<number, Position>()
+  for (const [i, side, run] of [[1, -1, 8], [4, 1, 20], [8, -1, 32]]) {
+    const cap = pierPiling(pier, side, run)
+    roosts.set(i, { ...cap, y: cap.y + .0085 })
+  }
+  for (const [i, step] of [[11, 10], [15, 90]]) {
+    const p = archipelago.reefStairs[step]
+    roosts.set(i, { x: p.x + 1.24 * p.nx, y: p.y + 1.03, z: p.z + 1.24 * p.nz })
+  }
+  // Keep flight and roost poses separate. The flock retains its orbit
+  // while the five tucked poses sleep on actual pier and stair capstones.
+  const sleeping = group(scene)
+  sleeping.name = 'GullRoosts'
+  sleeping.visible = false
+  for (const [index, cap] of roosts) {
+    const bird = spawn('Seagull')
+    bird.rotation.set(.19, index * 2.4, -.046, 'YXZ')
+    for (const side of [-1, 1]) {
+      const wing = joint(bird, side < 0 ? 'SeagullWingL' : 'SeagullWingR')
+      wing.rotation.y = side * 1.44
+      wing.scale.set(.43, .58, .49)
+    }
+    const belly = new THREE.Box3().setFromObject(bird, true).min.y
+    bird.position.set(cap.x, cap.y - belly, cap.z)
+    sleeping.add(bird)
+  }
   const gulls = Array.from({ length: 18 }, (_, index) => {
     const root = spawn('Seagull')
     scene.add(root)
@@ -1296,6 +1490,7 @@ export function placeGLBWildlifeAndHarbor(scene: THREE.Object3D, wildlifeRoot: K
     place(scene, spawn('CalicoCat'), { x: tea.x - .6, y: tea.y + .685, z: tea.z + 1.59 }, -.77),
   ].map(root => ({ root, tail: joint(root, 'CatTail') }))
   const capybara = place(scene, spawn('OnsenCapybara'), { x: bath.x + .4, y: bath.y + .247, z: bath.z + .3 }, -.46)
+  const cedar = cedarPerch(scene)
   const perches = [
     ...[0, 1, 3, 4].map(index => {
       const site = signs[index], yaw = signYaw(site)
@@ -1303,12 +1498,38 @@ export function placeGLBWildlifeAndHarbor(scene: THREE.Object3D, wildlifeRoot: K
     }),
     perch(scene, 'WeepingSakura', bath), perch(scene, 'WeepingSakura', buildings.ryokan),
     ...[.29, .73].map(fraction => perch(scene, 'HydrangeaBush', steps[Math.floor(fraction * steps.length)])),
+    cedar,
   ]
+  const feather = new THREE.SphereGeometry(1, 7, 4)
+  const flecks = new THREE.InstancedMesh(feather, gouache(0xffefcc), perches.length * 3)
+  flecks.name = 'EnagaFeathers'
+  flecks.frustumCulled = false
+  flecks.userData.noReflect = true
+  scene.add(flecks)
+  const flake = new THREE.Object3D()
+  let parts: ReturnType<typeof titParts> | undefined
   const birds = perches.map((site, index) => {
     const root = place(scene, spawn('ShimaEnaga'), site, index * 2.4)
     root.scale.setScalar(.42)
-    // The ridge cap is flat. Sink the feet slightly into a curved leaf.
-    return { site, root, feet: site.y - (index < 4 ? .0001 : .012) }
+    if (site === cedar) root.userData.bench = islandLayout.benches[4].name
+    const mesh = meshOf(root, 'ShimaEnaga_Pigment')
+    parts ??= titParts(mesh.geometry)
+    mesh.geometry = parts.body
+    const head = new THREE.Mesh(parts.head, mesh.material)
+    head.name = 'EnagaHead'
+    root.add(head)
+    const wings = [-1, 1].map(side => {
+      const pivot = group(root, side * .11, .175, -.014)
+      pivot.name = side < 0 ? 'EnagaWingL' : 'EnagaWingR'
+      const wing = new THREE.Mesh(feather, gouache(0x65413e))
+      wing.position.set(side * .135, 0, -.042)
+      wing.scale.set(.183, .025, .089)
+      wing.rotation.y = side * .32
+      pivot.add(wing)
+      return pivot
+    })
+    return { site, root, head, wings, feet: site.y - (index < 4 ? .0001 : .012),
+      alert: false, hopAt: -Infinity, takeoff: -Infinity, flight: 0, away: 0, fleeing: false }
   })
   const koi = Array.from({ length: 6 }, () => {
     const root = spawn('KoiFish')
@@ -1335,10 +1556,28 @@ export function placeGLBWildlifeAndHarbor(scene: THREE.Object3D, wildlifeRoot: K
   for (const animal of [...cats, ...birds]) animal.root.userData.noReflect = true
   for (const root of [capybara, rack, ...koi]) root.userData.noReflect = true
 
-  function update(seconds: number, songAt: Point, song: number, player = songAt) {
+  let previous = 0, quietSince = Infinity, approach = 0
+  function update(seconds: number, songAt: Point, song: number, player?: WildlifePlayer) {
+    const dt = Math.max(0, seconds - previous)
+    previous = seconds
+    const speed = player ? wildlifeSpeed(player) : 0
+    const sitting = player && speed < .15 && (player.seated || islandLayout.benches.some(b =>
+      distance(b, player) < .08 && Math.abs((player.y ?? 0) - b.y - .52) < .12))
+    quietSince = sitting ? Math.min(quietSince, seconds) : Infinity
+    const welcoming = sitting && distance(player, islandLayout.benches[4]) < .4 && seconds - quietSince > 1.45
+    approach = THREE.MathUtils.clamp(approach + dt * (welcoming ? .97 : -1.34), 0, 1)
+    const startled = !!player && !sitting && (speed > 6.2 || !!player.mode && player.mode !== 'walk')
+    flecks.count = 0
     const air = seaBreeze(seconds)
+    sleeping.visible = daylight.state.lanternGlow > .65
+    for (const [i, bird] of sleeping.children.entries()) {
+      bird.visible = sleeping.visible
+      bird.rotation.x = .19 + .018 * Math.sin(seconds * 1.6 + i)
+    }
     for (let index = 0; index < gulls.length; index++) {
       const { root, left, right, center } = gulls[index]
+      root.visible = !sleeping.visible || index === 0 || index === 10
+      if (!root.visible) continue
       const angle = seconds * .19 + index * 3.82, radius = 15 + index
       const sin = Math.sin(angle), cos = Math.cos(angle)
       root.position.set(center.x + sin * radius, (index < 10 ? 9 : islands.reef.peak + 4) + index % 6 * 2.2 + Math.sin(2 * angle), center.z + cos * 13)
@@ -1354,15 +1593,59 @@ export function placeGLBWildlifeAndHarbor(scene: THREE.Object3D, wildlifeRoot: K
     })
     capybara.position.y = bath.y + .247 + .028 * Math.sin(seconds * 1.72)
     capybara.rotation.z = .034 * Math.sin(seconds * 1.35)
-    birds.forEach(({ root, site, feet }, index) => {
-      const phase = (seconds + index * .53) % 2.35
-      const hop = Math.sin(Math.min(1, phase / .38) * Math.PI)
-      const amplitude = index < 4 ? 0 : index < 6 ? .24 : .24 * .14
+    birds.forEach((bird, index) => {
+      const { root, site, feet, head, wings } = bird
+      const d = player ? Math.hypot(player.x - site.x, player.z - site.z, (player.y ?? feet) - feet) : Infinity
+      const bearing = player ? Math.atan2(player.x - site.x, player.z - site.z) : 0
+      if (d > 12 || seconds - quietSince > 2.5) bird.fleeing = false
+      if (!bird.fleeing && startled && d < 4.6) {
+        bird.away = bearing + Math.PI
+        bird.takeoff = seconds
+        bird.fleeing = true
+      }
+      const curious = !bird.fleeing && !bird.flight && d < 3.8
+      if (curious && !bird.alert) bird.hopAt = seconds
+      bird.alert = curious
+      const hop = curious ? Math.sin(Math.PI * Math.min(1, (seconds - bird.hopAt) / .36)) : 0
+      const amplitude = site === cedar || index < 4 ? 0 : index < 6 ? .24 : .24 * .14
       const sway = amplitude * Math.sin(site.y * .58 + seconds * 1.7 + site.x * .28 + site.z * .21)
-      root.position.set(site.x + air.x * sway, feet + hop * .105, site.z + air.z * sway)
-      root.rotation.y = index * 2.4 + Math.sin(seconds * 1.68 + index) * .48
-      root.rotation.x = .16 * Math.sin(seconds * 5 + index) - hop * .24
+      bird.flight = THREE.MathUtils.clamp(bird.flight + dt * (bird.fleeing ? .84 : -.55), 0, 1)
+      const flight = archipelago.smooth(0, 1, bird.flight), age = seconds - bird.takeoff
+      const height = (3.72 + index % 4 * .67) * Math.sin(flight * Math.PI / 2)
+      const heading = bird.away + .21 * Math.sin(seconds * 1.32 + index) * flight
+      const span = flight * (5.2 + .62 * Math.sin(seconds * 1.66 + index))
+      root.position.set(site.x + air.x * sway + Math.sin(heading) * span,
+        feet + hop * .16 + height + .18 * flight * Math.sin(seconds * 4.2),
+        site.z + air.z * sway + Math.cos(heading) * span)
+      if (site === cedar && approach && !flight) {
+        // Two short bounds separated by a pause, retraced on departure.
+        const step = archipelago.smooth(0, .36, approach) + archipelago.smooth(.6, 1, approach)
+        root.position.x -= .63 * step
+        root.position.y += .195 * Math.abs(Math.sin(step * Math.PI))
+      }
+      const rest = index * 2.4 + .26 * Math.sin(seconds * 1.68 + index)
+      const yaw = flight ? heading + (bird.fleeing ? 0 : Math.PI) : curious ? bearing : rest
+      const delta = THREE.MathUtils.euclideanModulo(yaw - root.rotation.y + Math.PI, turn) - Math.PI
+      root.rotation.y += delta * (1 - Math.exp(-dt * (flight ? 9 : 5)))
+      head.rotation.y = curious ? THREE.MathUtils.clamp(delta, -.65, .65) : 0
+      root.rotation.x = .1 * Math.sin(seconds * 5 + index) - hop * .24 +
+        (bird.fleeing ? -.54 : .32) * Math.sin(flight * Math.PI)
+      wings[0].visible = wings[1].visible = flight > 0
+      const beat = bird.fleeing ? .9 * Math.sin(seconds * 48 + index) : .14 * Math.sin(seconds * 13)
+      wings[0].rotation.z = -.27 - beat
+      wings[1].rotation.z = .27 + beat
+      if (age >= 0 && age < 1.25) for (let j = 0; j < 2 + index % 2; j++) {
+        const a = j * 2.4 + index + age * 2.5
+        flake.position.set(site.x + .68 * age * Math.sin(a), feet + .14 + age * (1.75 - 1.48 * age),
+          site.z + .71 * age * Math.cos(a))
+        flake.rotation.set(a * 3, a, a * 2)
+        flake.scale.set(.028, .015, .083).multiplyScalar(1 - age / 1.25)
+        flake.updateMatrix()
+        flecks.setMatrixAt(flecks.count++, flake.matrix)
+      }
     })
+    flecks.visible = flecks.count > 0
+    if (flecks.visible) flecks.instanceMatrix.needsUpdate = true
     for (let index = 0; index < koi.length; index++) {
       const fish = koi[index], pool = index < 3
       const angle = seconds * (.49 + .035 * index) + index * turn / 3
@@ -1374,7 +1657,7 @@ export function placeGLBWildlifeAndHarbor(scene: THREE.Object3D, wildlifeRoot: K
       fish.rotation.y = Math.atan2(width * Math.cos(angle), depth * 2 * Math.cos(2 * angle)) + .085 * Math.sin(seconds * 7 + index)
     }
     boats.forEach((boat, index) => {
-      const swell = archipelago.smooth(2.5, 6, distance(player, boat.position))
+      const swell = archipelago.smooth(2.5, 6, distance(player ?? songAt, boat.position))
       boat.position.y = swell * .055 * Math.sin(seconds * 1.41 + index * 2.7)
       boat.rotation.x = swell * .024 * Math.cos(seconds * 1.18 + index)
       boat.rotation.z = swell * .067 * air.gust * Math.sin(seconds * 1.7 + index)

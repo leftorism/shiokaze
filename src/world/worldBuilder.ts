@@ -1,6 +1,6 @@
 import * as THREE from 'three'
 import { seaBreeze } from './breeze'
-import { breeze, gouache, mist, noiseGLSL, time } from '../render/pixelRenderer'
+import { breeze, configureOccluder, gouache, mist, noiseGLSL, time } from '../render/pixelRenderer'
 import { joint, model } from '../render/models'
 import type { PlayerPhysics } from '../player/playerPhysics'
 import { atmosphere } from './atmosphere'
@@ -14,6 +14,11 @@ import { nightLights } from './nightLights'
 import { billowingMist, camp, placeExpansion } from './expansionScene'
 import { CLOUD_LINE, FOG_LINE, distance, islands, smooth, terrainHeight, validateGrounding, waterfallTiers } from './islandTerrain'
 import type { Point, Position } from './islandTerrain'
+import { CLOUD_THERMAL_ORBITS, LOTUS_BOUNCE_SITES, SOUND_POSTCARDS,
+  type GuidingWindTarget, type MotionCueEvent } from '../game/v25Contracts'
+import { inThermalExclusionLane } from '../game/v26Contracts'
+import { bambooCreek, bridgeDeck, channel, creekWaterAt, effectiveWaterAt, mapleCreek, walkingSurface, waterSurfaceAt, westEstuary } from './archipelagoV2'
+import { setAnglingView } from '../game/anglingAndGyotaku'
 import { finds } from '../game/expedition'
 
 function halo(color: number) {
@@ -29,14 +34,15 @@ function windStreams(capacity: number) {
   const stream = new THREE.InstancedBufferAttribute(new Float32Array(capacity * 3), 3).setUsage(THREE.DynamicDrawUsage)
   strip.setAttribute('stream', stream)
   const material = new THREE.ShaderMaterial({
-    uniforms: { time, breeze }, transparent: true, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true,
+    uniforms: { time, breeze, starAlpha: daylight.uniforms.starAlpha }, transparent: true, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true,
     vertexShader: `
       uniform float time; uniform vec2 breeze; attribute vec3 stream;
-      varying vec2 ribbon; varying vec3 style;
+      varying vec2 ribbon; varying vec3 style; varying float visibility;
       void main(){
         float u = uv.y, edge = position.x, phase = stream.y, age = stream.z;
         ribbon = vec2(u, edge);
         style = stream;
+        visibility = 1.;
         vec3 p;
         if (stream.x < .5) {
           float h = u * instanceMatrix[1][1];
@@ -46,8 +52,13 @@ function windStreams(capacity: number) {
           p.xz += breeze * sin(u * 8. - time * 1.3) * .52 * u;
         } else if (stream.x < 1.5) {
           float wave = u * 28. - time * 2.2 + phase;
-          p = vec3(1.84 * cos(wave) + edge * .26 + sin(13. * u),
-                   1.25 * sin(wave) + .58 * sin(18. * u - time) + edge * .41, u);
+          float bow = sin(3.141593*u);
+          p = vec3(1.84 * cos(wave) + edge * .26 + sin(13. * u) + bow * 4.2 * sin(7.*u + phase - time*.28),
+                   1.25 * sin(wave) + .58 * sin(18. * u - time) + edge * .41 + 3.6 * bow, u);
+          vec3 eye = (modelViewMatrix * instanceMatrix * vec4(p,1.)).xyz;
+          vec3 axis = normalize(mat3(modelViewMatrix) * instanceMatrix[2].xyz);
+          visibility = (1. - smoothstep(78.,185.,length(eye))) *
+                       (1. - smoothstep(.87,.998,abs(dot(axis,normalize(eye)))));
         } else {
           float angle = phase + u * 4.7 + age * 3.4;
           float radius = .39 + age * (3.8 + u * 2.2) + edge * .086;
@@ -57,21 +68,24 @@ function windStreams(capacity: number) {
         gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(p, 1.);
       }`,
     fragmentShader: `
-      uniform float time; varying vec2 ribbon; varying vec3 style;
+      uniform float time, starAlpha; varying vec2 ribbon; varying vec3 style; varying float visibility;
       void main(){
         float u = ribbon.x, edge = ribbon.y;
         float repeats = style.x < .5 ? 5. : style.x < 1.5 ? 17. : 2.;
         float flow = u * repeats - time * 1.29 + style.y;
         float grain = .5 + .5 * sin(flow * 6.283 + 1.16 * sin(flow * 3.1 + edge * 2.));
         float filament = 1. - smoothstep(.018, .18, abs(edge - .33 * sin(flow * 2.6)));
-        float taper = smoothstep(0., .09, u) * (1. - smoothstep(.76, 1., u));
+        float taper = pow(max(0., sin(3.141593 * u)), 1.6);
+        if (style.x < 1.5) taper *= 1.0 - 0.75 * starAlpha;
+        if (style.x > .5 && style.x < 1.5)
+          taper *= .23 + .77 * smoothstep(.12,.86,.5+.5*cos(55.*u - 3.2*time + style.y));
         float alpha = (1. - smoothstep(.18, 1., abs(edge))) * (.11 + .26 * grain) + .37 * filament * grain;
         vec3 ink = mix(vec3(.52, .97, .89), vec3(1., .91, .54), .14 + .68 * filament);
         if (style.x > 1.5) {
           ink = vec3(1., .80 + .18 * grain, .32 + .39 * filament);
           alpha *= 1. - smoothstep(.46, 1., style.z);
         }
-        gl_FragColor = vec4(ink, alpha * taper);
+        gl_FragColor = vec4(ink, alpha * taper * visibility);
       }`,
   })
   const mesh = new THREE.InstancedMesh(strip, material, capacity)
@@ -204,9 +218,10 @@ function windEffects(scene: THREE.Scene, props: ReturnType<typeof placeGLBSceneU
       emit(1, site, length, yaw)
       for (let i = 0; i < 48; i++) {
         const t = (i / 48 + seconds * 22 / length) % 1, wave = t * 28 - seconds * 2.2 + i * turn / 3
-        const offset = 1.84 * Math.cos(wave) + Math.sin(13 * t)
-        fleck(site.x + dx * t + offset * dz / length, site.y + 3 + 1.25 * Math.sin(wave) + .58 * Math.sin(18 * t - seconds),
-          site.z + dz * t - offset * dx / length, wave, .18 * Math.sin(Math.PI * t))
+        const bow = Math.sin(Math.PI * t)
+        const offset = 1.84 * Math.cos(wave) + Math.sin(13 * t) + 4.2 * bow * Math.sin(7 * t + i * turn / 3 - seconds * .28)
+        fleck(site.x + dx * t + offset * dz / length, site.y + 3 + 3.6 * bow + 1.25 * Math.sin(wave) + .58 * Math.sin(18 * t - seconds),
+          site.z + dz * t - offset * dx / length, wave, .18 * bow * (1 - .75 * daylight.state.starAlpha))
       }
     }
     if (player.song > 0) {
@@ -247,17 +262,63 @@ function windEffects(scene: THREE.Scene, props: ReturnType<typeof placeGLBSceneU
   return { ribbons, update }
 }
 
+// nightLights owns the lamp position, animation and glow. Keep its original
+// open cone, but evaluate the soft edges per fragment instead of interpolating
+// the two end rings of the mesh over the whole sweep.
+function softenBeacon(scene: THREE.Scene) {
+  const beam = scene.getObjectByName('LighthouseBeam')
+  if (!(beam instanceof THREE.Mesh && beam.material instanceof THREE.ShaderMaterial)) return
+  beam.userData.noReflect = true
+  beam.rotation.order = 'YXZ'
+  beam.rotation.x = .29
+  beam.scale.set(1.48, 1.48, 2.12)
+  beam.material.vertexShader = `
+    varying float reach;
+    varying vec3 eye, surface, axis;
+    void main() {
+      reach = 1. - uv.y;
+      vec4 p = modelViewMatrix * vec4(position,1.);
+      eye = -p.xyz;
+      axis = normalize(modelViewMatrix[2].xyz);
+      surface = normalMatrix * normal;
+      gl_Position = projectionMatrix * p;
+    }`
+  beam.material.fragmentShader = `
+    uniform float glow;
+    varying float reach;
+    varying vec3 eye, surface, axis;
+    void main(){
+      vec3 view = normalize(eye);
+      float edge = abs(dot(normalize(surface),view));
+      float ends = smoothstep(0.,.055,reach) * (1. - smoothstep(.18,1.,reach));
+      float grazing = 1. - smoothstep(.88,.998,abs(dot(axis,view)));
+      float range = 1. - smoothstep(195.,365.,length(eye));
+      float alpha = smoothstep(.15,.25,glow) * (.41 + .59*glow);
+      gl_FragColor = vec4(1.,.69,.32, .165*alpha*ends*edge*edge*grazing*range);
+    }`
+}
+
 function lightShaft(scene: THREE.Scene, site: Position) {
   const shaft = new THREE.Mesh(new THREE.CylinderGeometry(2.32, 3.45, 26, 24, 1, true), new THREE.ShaderMaterial({
-    transparent: true, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true, uniforms: { time, beamColor: daylight.uniforms.beamColor },
+    transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true,
+    uniforms: { time, beamColor: daylight.uniforms.beamColor, starAlpha: daylight.uniforms.starAlpha },
     vertexShader: `varying vec2 coord; varying vec3 normalV,eye;
       void main(){ coord=uv;normalV=normalMatrix*normal;
         vec4 view=modelViewMatrix*vec4(position,1.);eye=-view.xyz;gl_Position=projectionMatrix*view; }`,
-    fragmentShader: `varying vec2 coord; varying vec3 normalV,eye;uniform float time;uniform vec3 beamColor;
-      void main(){float fade=abs(dot(normalize(normalV),normalize(eye)));
+    fragmentShader: `varying vec2 coord; varying vec3 normalV,eye;uniform float time, starAlpha;uniform vec3 beamColor;
+      void main(){
+        float edge = pow(clamp(abs(dot(normalize(normalV), normalize(eye))), 0.0, 1.0), 3.4);
         float ray=.72+.17*sin(75.398*coord.x+time*.46)+.11*sin(31.416*coord.x-time*.68+coord.y*4.);
-        float ends=smoothstep(0.,.23,coord.y)*(1.-smoothstep(.37,1.,coord.y));
-        gl_FragColor=vec4(beamColor,.26*ray*fade*fade*ends);}`,
+        float ends = smoothstep(0.0, 0.26, coord.y) * (1.0 - smoothstep(0.42, 1.0, coord.y));
+        float dist = length(eye);
+        float range = 1.0 - smoothstep(42.0, 105.0, dist);
+        // A low summit camera can still be within 27 m of a high shaft's foot.
+        // Keep nearby clearings lit, and suppress distant shafts over the cloud sea.
+        range *= 1.0 - smoothstep(172.0, 180.0, cameraPosition.y) * smoothstep(30.0, 46.0, dist);
+        float belowCam = 1.0 - smoothstep(15.0, 27.0, cameraPosition.y - ${site.y.toFixed(2)});
+        vec3 champagne = mix(beamColor, vec3(1.0, 0.90, 0.62), 0.45);
+        gl_FragColor = vec4(champagne, .26 * ray * edge * ends * range * belowCam * (1.0 - starAlpha * 0.85));
+      }`,
   }))
   shaft.name = 'LightShaft'
   shaft.userData.noReflect = true
@@ -303,7 +364,8 @@ function foldedLeaf(kind: 'spring' | 'maple' | 'ginkgo' | 'seed') {
 
 function particles(scene: THREE.Scene) {
   const rand = seeded(883), transform = new THREE.Object3D()
-  const effects = (['spring', 'maple', 'ginkgo'] as const).map(kind => {
+  type Effect = (seconds: number, songAt: Position, song: number, eye: Point) => void
+  const effects: Effect[] = (['spring', 'maple', 'ginkgo'] as const).map(kind => {
     const base = kind === 'spring' ? islands.spring : islands.autumn
     const box = new THREE.Box3()
     const drops = Array.from({ length: kind === 'spring' ? 560 : kind === 'maple' ? 355 : 205 }, () => {
@@ -346,6 +408,30 @@ function particles(scene: THREE.Scene) {
       })
       mesh.instanceMatrix.needsUpdate = true
     }
+  })
+  // Dust follows the tilt of the four shafts. Only nearby pools of sunlight
+  // need visible flecks, and a single draw covers all four.
+  const grains = effectBatch(scene, 'KomorebiDust', new THREE.IcosahedronGeometry(1), 0xffedaf, .72, sunbeams.length * 42)
+  const tint = new THREE.Color()
+  effects.push((seconds, _songAt, _song, eye) => {
+    grains.count = 0
+    for (const site of sunbeams) {
+      const visible = (1 - smooth(24, 72, distance(site, eye))) * (1 - daylight.state.starAlpha)
+      if (visible <= .01) continue
+      for (let i = 0; i < 42; i++) {
+        const phase = (i * .618034 + seconds * (.045 + (i % 5) * .006)) % 1
+        const angle = i * 2.4 + seconds * .23, radius = .4 + (i % 10) * .22
+        const h = .48 + phase * 13
+        transform.position.set(site.x + h * .23 + radius * Math.cos(angle), site.y + h,
+          site.z + radius * Math.sin(angle) + .26 * Math.sin(seconds + i))
+        const glint = .65 + .35 * Math.sin(seconds * 1.8 + i * 7)
+        transform.scale.setScalar((.024 + .016 * (i % 3)) * glint * Math.sin(Math.PI * phase) * visible)
+        transform.updateMatrix()
+        grains.setColorAt(grains.count, tint.setRGB(1, .84 + .16 * glint, .66 + .34 * glint))
+        grains.setMatrixAt(grains.count++, transform.matrix)
+      }
+    }
+    commitBatch(grains)
   })
   const steam = billowingMist('Particles-steam', 36, 0xfff9ec, .235)
   const sources = Array.from({ length: steam.mesh.count }, (_, i) => {
@@ -398,7 +484,13 @@ export interface WorldStoryState {
 export interface WorldOptions extends WorldStoryState {
   onOarDip?: () => void
 }
-type Journey = WorldStoryState & { worldStory?: WorldStoryState; rewards?: ReadonlySet<string> }
+type Journey = WorldStoryState & {
+  worldStory?: WorldStoryState
+  rewards?: ReadonlySet<string>
+  recordedVoices?: ReadonlySet<string>
+  bestRally?: number
+  lotusAwake?: ReadonlySet<string>
+}
 
 function animateSkiff(root: THREE.Object3D, state: { paddlePhase: number; grips: { L: THREE.Vector3; R: THREE.Vector3 } }, onOarDip?: () => void) {
   const mixer = new THREE.AnimationMixer(root)
@@ -640,6 +732,469 @@ function storyScenery(scene: THREE.Scene, sketches: THREE.Object3D[]) {
   }
 }
 
+function effectBatch(scene: THREE.Scene, name: string, shape: THREE.BufferGeometry, color: number, opacity: number, count: number) {
+  const mesh = new THREE.InstancedMesh(shape, new THREE.MeshBasicMaterial({
+    color, transparent: true, opacity, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true,
+  }), count)
+  mesh.name = name
+  mesh.frustumCulled = mesh.visible = false
+  mesh.userData.noReflect = true
+  mesh.count = 0
+  mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
+  scene.add(mesh)
+  return mesh
+}
+
+function commitBatch(mesh: THREE.InstancedMesh) {
+  mesh.visible = mesh.count > 0
+  if (!mesh.visible) return
+  mesh.instanceMatrix.needsUpdate = true
+  if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true
+}
+
+function supportHeight(x: number, z: number) {
+  return Math.max(effectiveWaterAt(x, z) ?? 0, walkingSurface(x, z))
+}
+
+function guidingWind(scene: THREE.Scene) {
+  const segments = 320, duration = 3.2
+  let nearEnd = 0
+  const strip = new THREE.PlaneGeometry(2, 1, 1, segments)
+  const loft = new THREE.BufferAttribute(new Float32Array((segments + 1) * 2), 1)
+  strip.setAttribute('loft', loft)
+  const path = Array.from({ length: segments + 1 }, () => new THREE.Vector3())
+  const progress = { value: 0 }
+  const ribbon = new THREE.Mesh(strip, new THREE.ShaderMaterial({
+    uniforms: { progress }, transparent: true, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true,
+    vertexShader: `
+      uniform float progress;
+      attribute float loft;
+      varying vec2 local;
+      void main() {
+        local = vec2(1. - uv.y, 2.*uv.x-1.);
+        vec3 p = position;
+        p.y += mix(.06, .13, loft) * (2.*sin(local.x*24.-progress*15.) + sin(local.x*49.+progress*9.));
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(p,1.);
+      }`,
+    fragmentShader: `
+      uniform float progress;
+      varying vec2 local;
+      void main() {
+        float u=local.x, edge=local.y, phase=u*34.-progress*17.;
+        float head=1.35*progress;
+        float trail=smoothstep(head-.72,head-.22,u)*(1.-smoothstep(head-.08,head,u));
+        float envelope=trail*(1.-smoothstep(.78,1.,progress))*smoothstep(0.,.04,u);
+        float stroke=1.-smoothstep(.02,.22,abs(edge-.29*sin(phase)));
+        float thread=1.-smoothstep(.0,.095,abs(edge+.53*cos(phase*.6)));
+        float mist=(1.-smoothstep(.12,1.,abs(edge)))*.19;
+        gl_FragColor=vec4(mix(vec3(1.,.69,.18),vec3(1.,.99,.83),stroke),
+          (.59*stroke+.31*thread+mist)*envelope);
+      }`,
+  }))
+  ribbon.name = 'GuidingWindRibbon'
+  ribbon.userData.noReflect = true
+  ribbon.visible = ribbon.frustumCulled = false
+  scene.add(ribbon)
+  const petals = effectBatch(scene, 'GuidingWindPetals', foldedLeaf('seed'), 0xffda6d, .92, 36)
+  const leaf = new THREE.Object3D()
+  let start = -Infinity
+  function triggerGuidingWind(from: Position, target: GuidingWindTarget, seconds = time.value) {
+    start = seconds
+    const dx = target.x - from.x, dz = target.z - from.z, length = Math.max(.01, Math.hypot(dx, dz))
+    nearEnd = Math.min(1, 30 / length)
+    const nx = -dz / length, nz = dx / length, points = strip.getAttribute('position')
+    for (let i = 0; i <= segments; i++) {
+      const u = i / segments, arch = Math.sin(Math.PI * u)
+      const bend = arch * Math.min(6.8, length * .17) * Math.sin(u * 8.2)
+      const x = from.x + dx * u + nx * bend, z = from.z + dz * u + nz * bend
+      const floor = supportHeight(x, z)
+      const rise = smooth(30, Math.max(65, length), u * length)
+      const y = floor + 1.65 + rise * (Math.max(0, target.y - floor) + 2.4 * arch)
+      path[i].set(x, y, z)
+      const width = .25 + .69 * arch
+      for (let side = 0; side < 2; side++) {
+        const w = width * (side ? 1 : -1)
+        const sx = Math.fround(x + nx * w), sz = Math.fround(z + nz * w)
+        // Reserve ±18 cm for the wave and <3 cm for cross-slope tilt over the first 22 m.
+        const lift = smooth(22, 30, Math.hypot(sx - from.x, sz - from.z))
+        const tilt = w * (.03 + .09 * lift + rise * (.4 + .26 * Math.sin(u * 21)))
+        const support = supportHeight(sx, sz)
+        const high = Math.max(support + 1.65, y + (support - floor) * (1 - rise))
+        const index = i * 2 + side
+        loft.setX(index, lift)
+        points.setXYZ(index, sx, THREE.MathUtils.lerp(support + 1.035, high, lift) + tilt, sz)
+      }
+    }
+    points.needsUpdate = loft.needsUpdate = true
+  }
+  function update(seconds: number) {
+    const t = progress.value = (seconds - start) / duration
+    ribbon.visible = t >= 0 && t < 1
+    petals.count = 0
+    if (ribbon.visible) for (let i = 0; i < 36; i++) {
+      const u = 1.35 * t - .012 * i
+      if (u < 0 || u >= 1) continue
+      const k = Math.floor(segments * u), a = t * 18 + i * 2.4
+      leaf.position.lerpVectors(path[k], path[k + 1], u * segments - k)
+      leaf.position.x += Math.cos(a) * .72
+      leaf.position.z += Math.sin(a) * .72
+      if (u <= nearEnd) leaf.position.y = supportHeight(leaf.position.x, leaf.position.z) + 1.68
+      leaf.position.y += Math.sin(a * 1.38) * .36
+      leaf.rotation.set(a, i + t * 12, a * .59)
+      leaf.scale.setScalar((.065 + .017 * (i % 4)) * (1 - smooth(.83, 1, t)))
+      leaf.updateMatrix()
+      petals.setMatrixAt(petals.count++, leaf.matrix)
+    }
+    commitBatch(petals)
+    return ribbon.visible
+  }
+  return { triggerGuidingWind, update }
+}
+
+// A pleated, notched canopy with pale radial veins. The bud folds upward by
+// reducing its horizontal span while retaining the dewdrops on the rim.
+function mountainLotus(scene: THREE.Scene) {
+  const p: number[] = [0, 0, 0], triangles: number[] = [], colors = [.61, .87, .17]
+  const steps = 48
+  for (let i = 0; i <= steps; i++) {
+    const angle = .105 + i / steps * (turn - .21)
+    const rib = i % 4 === 0
+    for (let layer = 1; layer <= 2; layer++) {
+      const r = layer * .6 * (1 - .048 * Math.cos(angle * 12))
+      p.push(Math.cos(angle) * r, layer * .14 + .045 * Math.cos(12 * angle) + .065 * Math.cos(3 * angle), Math.sin(angle) * r)
+      colors.push(rib ? .26 : .027, rib ? .72 : .43 - layer * .055, rib ? .18 : .125)
+    }
+    if (i) {
+      const a = i * 2 - 1
+      triangles.push(0, a + 2, a, a, a + 2, a + 3, a, a + 3, a + 1)
+    }
+  }
+  const blade = new THREE.BufferGeometry()
+  blade.setAttribute('position', new THREE.Float32BufferAttribute(p, 3))
+  blade.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3))
+  blade.setIndex(triangles)
+  blade.computeVertexNormals()
+  const material = gouache(0xffffff, 'painted')
+  const sites = LOTUS_BOUNCE_SITES.map(site => {
+    const y = Math.max(0, walkingSurface(site.x, site.z))
+    const root = group(scene, site.x, y, site.z)
+    root.name = site.id
+    root.userData.noReflect = true
+    const stalk = group(root)
+    pole(stalk, 0x6f9939, 0, .08, 0, .087, .85, .78)
+    for (let i = 0; i < 5; i++) {
+      const a = i * turn / 5
+      const leaf = oval(stalk, i % 2 ? 0x207457 : 0x399b54, .39 * Math.cos(a), .17, .39 * Math.sin(a), .46, .085, .26)
+      leaf.rotation.set(0, -a, .33, 'YXZ')
+    }
+    batch(stalk, true)
+    const crown = group(root, 0, .47, 0)
+    const canopy = new THREE.Mesh(blade, material)
+    canopy.name = 'FukiCanopy'
+    canopy.layers.enable(1)
+    crown.add(canopy)
+    const dew = group(crown)
+    for (let i = 0; i < 5; i++) {
+      const k = (i * 9 + 1) * 6
+      oval(dew, 0xc4f6ce, p[k], p[k + 1] + .025, p[k + 2], .045, .038, .045)
+    }
+    batch(dew)
+    crown.scale.set(.17, 2.8, .17)
+    return { site, crown, open: false, changed: -Infinity, bounce: -Infinity }
+  })
+  function bounce(at: Point, seconds: number) {
+    for (const pad of sites) if (distance(at, pad.site) < 2) pad.bounce = seconds
+  }
+  function update(player: PlayerPhysics & { lotusAwake?: ReadonlySet<string> }, seconds: number, journey: Journey) {
+    for (const pad of sites) {
+      const { site, crown } = pad
+      const awake = player.awake.has(site.id) || !!player.lotusAwake?.has(site.id) || !!journey.lotusAwake?.has(site.id)
+      if (awake !== pad.open) {
+        pad.open = awake
+        pad.changed = seconds
+      }
+      const age = seconds - pad.bounce
+      const squash = age >= 0 && age < .86 ? Math.sin(age * 19) * Math.exp(-5 * age) : 0
+      const spread = awake ? smooth(0, .59, seconds - pad.changed) : 0
+      const radius = (.17 + .83 * spread) * (1 + .19 * squash)
+      crown.scale.set(radius, 2.8 - 1.8 * spread - .65 * squash, radius)
+      crown.position.y = .47 - .25 * squash
+      crown.rotation.z = .048 * Math.sin(1.65 * seconds + site.x)
+    }
+  }
+  return { update, bounce }
+}
+
+// Fixed storage for three helical strokes per orbit. Index only contiguous
+// valid pairs: a missing section must never draw a chord across a safe lane.
+function cloudThermals(scene: THREE.Scene, bead: THREE.BufferGeometry) {
+  const perColumn = 72, steps = 48, strands = CLOUD_THERMAL_ORBITS.length * 3
+  const motes = effectBatch(scene, 'CloudThermalMotes', bead, 0xffedaa, .84, CLOUD_THERMAL_ORBITS.length * perColumn)
+  const stroke = new THREE.Object3D()
+  const shape = new THREE.BufferGeometry()
+  const positions = new THREE.BufferAttribute(new Float32Array(strands * (steps + 1) * 6), 3).setUsage(THREE.DynamicDrawUsage)
+  const wisps = new THREE.BufferAttribute(new Float32Array(positions.array.length), 3).setUsage(THREE.DynamicDrawUsage)
+  const triangles = new THREE.BufferAttribute(new Uint16Array(strands * steps * 6), 1).setUsage(THREE.DynamicDrawUsage)
+  shape.setIndex(triangles)
+  shape.setAttribute('position', positions)
+  shape.setAttribute('wisp', wisps)
+  const ribbons = new THREE.Mesh(shape, new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true,
+    uniforms: { time, starAlpha: daylight.uniforms.starAlpha },
+    vertexShader: `
+      attribute vec3 wisp;
+      varying vec3 brush;
+      void main(){
+        brush = wisp;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.);
+      }`,
+    fragmentShader: `
+      varying vec3 brush;
+      uniform float time, starAlpha;
+      void main(){
+        float u = brush.x, edge = brush.y;
+        float plume = .5 + .5*sin(u*25. - time*1.64 + .76*sin(u*47. - time));
+        float core = 1. - smoothstep(.04,.55,abs(edge - .2*sin(19.*u - time)));
+        float taper = pow(max(0.,sin(3.141593*u)),1.6);
+        float soft = 1. - smoothstep(.15,1.,abs(edge));
+        float alpha = (.33*soft + .39*core) * (.32 + .68*plume) * taper * brush.z;
+        gl_FragColor = vec4(mix(vec3(.62,.94,1.),vec3(1.,.92,.63),core), alpha*(1. - .75*starAlpha));
+      }`,
+  }))
+  ribbons.name = 'CloudThermalRibbons'
+  ribbons.userData.noReflect = true
+  ribbons.frustumCulled = ribbons.visible = false
+  scene.add(ribbons)
+  return (player: Point, seconds: number) => {
+    motes.count = 0
+    let vertex = 0, index = 0
+    const centers = daylight.updateThermalCenters(seconds)
+    for (let column = 0; column < centers.length; column++) {
+      const orbit = CLOUD_THERMAL_ORBITS[column], { x: cx, y: cz } = centers[column]
+      const visibility = 1 - smooth(190, 255, Math.hypot(cx - player.x, cz - player.z))
+      if (!visibility) continue
+      for (let i = 0; i < perColumn; i++) {
+        const phase = (seconds * .056 + i * .618034) % 1
+        const a = phase * turn + i * 2.4, r = orbit.radius * (.15 + .7 * ((i * .73) % 1))
+        // These disjoint orbits generate only inside 85% radius and below the
+        // ceiling, where sampleCloudThermal always has lift. Check the lane and
+        // support at the actual Float32 coordinates without resampling all five orbits.
+        const x = Math.fround(cx + Math.sin(a) * r), z = Math.fround(cz + Math.cos(a) * r)
+        if (inThermalExclusionLane(x, z)) continue
+        const supportY = supportHeight(x, z)
+        const base = Math.max(1.2, supportY + .61)
+        if (base >= orbit.ceiling) continue
+        const y = base + phase * (orbit.ceiling - base)
+        const scale = (.16 + .08 * (i % 3)) * visibility * smooth(0, .055, phase) * (1 - smooth(.89, 1, phase))
+        // The whole seed, including its bright rim, stays outside the protected lane.
+        if (inThermalExclusionLane(x - Math.sign(x) * scale, z + scale)) continue
+        stroke.position.set(x, y, z)
+        stroke.scale.set(scale, scale * 1.42, scale)
+        stroke.updateMatrix()
+        motes.setMatrixAt(motes.count++, stroke.matrix)
+      }
+      const base = Math.max(1.2, supportHeight(cx, cz) + .61)
+      if (base >= orbit.ceiling) continue
+      for (let strand = 0; strand < 3; strand++) {
+        let join = false
+        for (let k = 0; k <= steps; k++) {
+          const u = k / steps, y = base + u * (orbit.ceiling - base)
+          const a = turn * (2.16*u + strand/3) - seconds*.83 + orbit.phase
+          const radius = orbit.radius * (.34 + .24*u + .05*Math.sin(13*u - seconds))
+          const dx = Math.cos(a), dz = Math.sin(a)
+          const x = cx + radius * dx, z = cz + radius * dz
+          const half = 1.03 + .52 * u
+          const x0 = Math.fround(x - half*dx), x1 = Math.fround(x + half*dx)
+          const z0 = Math.fround(z - half*dz), z1 = Math.fround(z + half*dz)
+          // Break the strip at a bank or roof, including either edge of the brush.
+          if (inThermalExclusionLane(x0, z0) || inThermalExclusionLane(x1, z1) ||
+              y < supportHeight(x, z) + .61 || y < supportHeight(x0, z0) + .61 ||
+              y < supportHeight(x1, z1) + .61) { join = false; continue }
+          positions.setXYZ(vertex, x0, y, z0)
+          positions.setXYZ(vertex + 1, x1, y, z1)
+          wisps.setXYZ(vertex, u, -1, visibility)
+          wisps.setXYZ(vertex + 1, u, 1, visibility)
+          if (join) {
+            triangles.setXYZ(index, vertex - 2, vertex - 1, vertex)
+            triangles.setXYZ(index + 3, vertex, vertex - 1, vertex + 1)
+            index += 6
+          }
+          join = true
+          vertex += 2
+        }
+      }
+    }
+    commitBatch(motes)
+    shape.setDrawRange(0, index)
+    ribbons.visible = index > 0
+    if (index) positions.needsUpdate = wisps.needsUpdate = triangles.needsUpdate = true
+  }
+}
+
+export function livingWorldEffects(scene: THREE.Scene) {
+  const wind = guidingWind(scene), lotus = mountainLotus(scene)
+  const bead = new THREE.IcosahedronGeometry(1)
+  const ring = new THREE.RingGeometry(.947, 1, 32).rotateX(-Math.PI / 2)
+  const thermals = cloudThermals(scene, bead)
+  const echoes = effectBatch(scene, 'SoundPostcardRipples', ring, 0xfff3b1, .37, SOUND_POSTCARDS.length * 2)
+  const dust = effectBatch(scene, 'MotionPuffs', bead, 0xffffff, .68, 128)
+  const rings = effectBatch(scene, 'MotionRippleRings', ring.clone(), 0xffffff, .55, 24)
+  const strength = new THREE.InstancedBufferAttribute(new Float32Array(24), 1).setUsage(THREE.DynamicDrawUsage)
+  rings.geometry.setAttribute('strength', strength)
+  // Share the impact queue and draw call. Fade each wave independently, even
+  // when a water landing and two notes overlap.
+  rings.material.onBeforeCompile = shader => {
+    shader.vertexShader = 'attribute float strength; varying float waveAlpha;\n' +
+      shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n waveAlpha = strength;')
+    shader.fragmentShader = 'varying float waveAlpha;\n' +
+      shader.fragmentShader.replace('#include <opaque_fragment>', 'diffuseColor.a *= waveAlpha;\n #include <opaque_fragment>')
+  }
+  const sites = SOUND_POSTCARDS.map(site => ({
+    ...site, y: Math.max(0, walkingSurface(site.x, site.z)), recorded: undefined as boolean | undefined,
+  }))
+  const stroke = new THREE.Object3D(), pigment = new THREE.Color()
+  // Fixed-size event queue. One slot owns at most ten grains and two rings.
+  const pool = Array.from({ length: 12 }, () => ({
+    x: 0, y: 0, z: 0, slopeX: 0, slopeZ: 0, size: 0, at: -Infinity, note: undefined as number | undefined,
+    water: false, spores: false, sand: false, burst: false,
+  }))
+  let cursor = 0, now = 0, lastStep = -Infinity, lastSong = 0, footstepContacts = false
+  function useFootstepContacts() {
+    footstepContacts = true
+  }
+  function recentNote(center: Point, radius: number) {
+    return pool.some(cue => cue.note !== undefined && now >= cue.at && now - cue.at < .1 && distance(cue, center) <= radius)
+  }
+  function triggerSoundRipple(center: Position, color = 0xffe69b) {
+    const cue = pool[cursor++ % pool.length]
+    cue.x = center.x
+    cue.y = Math.max(center.y, effectiveWaterAt(center.x, center.z) ?? 0)
+    cue.z = center.z
+    cue.at = now
+    cue.note = color
+    cue.slopeX = cue.slopeZ = 0
+    cue.water = cue.spores = cue.sand = false
+    cue.burst = true
+    cue.size = 1
+  }
+  function renderPool(seconds: number) {
+    dust.count = rings.count = 0
+    for (const cue of pool) {
+      const note = cue.note !== undefined
+      const age = (seconds - cue.at) / (note ? 1.8 : cue.spores ? 1.05 : cue.burst ? .79 : .58)
+      if (age < 0 || age >= 1) continue
+      const size = cue.size, spread = note ? .25 + 6.2 * age * (1.6 - .6 * age) : size * (.18 + age * (cue.burst ? 1.72 : 1.08))
+      if (note || cue.water || cue.spores) {
+        pigment.setHex(cue.note ?? (cue.spores ? 0xffe271 : 0xc1faff))
+        for (let i = 0; i < 2; i++) {
+          const radius = spread * (1 - i * .29)
+          stroke.position.set(cue.x, cue.y + .042 + (note ? .18 + age*.42 : cue.spores ? .39 + age : 0), cue.z)
+          const fade = cue.water && !cue.burst ? (1 - smooth(.35, 1, age)) * (1 - .28 * i) : 1
+          strength.setX(rings.count, note ? (1 - smooth(.24, 1, age)) * (1 - .34 * i) : fade)
+          stroke.scale.setScalar(radius)
+          stroke.updateMatrix()
+          stroke.matrix.elements[1] = radius * cue.slopeX
+          stroke.matrix.elements[9] = radius * cue.slopeZ
+          rings.setColorAt(rings.count, pigment)
+          rings.setMatrixAt(rings.count++, stroke.matrix)
+        }
+      }
+      const count = cue.burst ? 10 : 4
+      for (let j = 0; j < count; j++) {
+        const a = j * turn / count + cue.at, r = spread * (.6 + .35 * Math.sin(j * 7.8))
+        const lift = note ? age * (.72 + .28 * (j % 4)) : cue.spores ? age * (1.4 + .22 * (j % 4)) : 4 * age * (1 - age) * size * (.23 + (j % 4) * .17)
+        stroke.position.set(cue.x + Math.cos(a) * r, cue.y + .07 + lift, cue.z + Math.sin(a) * r)
+        const width = (.045 + (j % 3) * .025) * (1 - age) * size
+        stroke.scale.set(width, width * (cue.water ? 1.86 : .87), width)
+        stroke.updateMatrix()
+        pigment.setHex(cue.note ?? (cue.spores ? 0xffed89 : cue.water ? 0xe2ffff : cue.sand ? 0xffdc9f : 0xe2efc8))
+        dust.setColorAt(dust.count, pigment)
+        dust.setMatrixAt(dust.count++, stroke.matrix)
+      }
+    }
+    commitBatch(dust)
+    if (rings.count) strength.needsUpdate = true
+    commitBatch(rings)
+  }
+  function emitMotionCue(event: MotionCueEvent) {
+    const cue = pool[cursor++ % pool.length]
+    cue.note = undefined
+    cue.slopeX = cue.slopeZ = 0
+    cue.x = event.x
+    cue.y = event.y
+    cue.z = event.z
+    cue.at = now
+    cue.size = .25 + .75 * THREE.MathUtils.clamp(event.intensity, 0, 1)
+    cue.spores = event.kind === 'lotus_bounce'
+    cue.water = event.surface === 'water' || event.kind === 'water_splash' || event.kind === 'sea_skim'
+    cue.sand = event.surface === 'sand' || (!event.surface && event.y < 2.4)
+    cue.burst = event.kind === 'land_heavy' || event.kind === 'water_splash' || cue.spores
+    if (event.kind === 'land_soft' && (cue.water || cue.sand)) lastStep = now
+    if (cue.spores) lotus.bounce(event, now)
+    if (cue.water) {
+      const { x, z } = event
+      const still = waterSurfaceAt(x, z)
+      const creek = bridgeDeck(x, z) === undefined ? creekWaterAt(x, z) : undefined
+      const onCreek = creek !== undefined && (still === undefined || creek > still)
+      cue.y = onCreek ? creek : (still ?? Math.max(0, event.y))
+      if (onCreek && event.kind === 'land_soft') {
+        // Tilt both rings with the local water sheet so the uphill arc stays visible.
+        const course = x < 0 ? (x < -113 ? westEstuary : bambooCreek) : mapleCreek
+        cue.slopeX = channel(x + .5, z, course).level - channel(x - .5, z, course).level
+        cue.slopeZ = channel(x, z + .5, course).level - channel(x, z - .5, course).level
+      }
+    }
+    renderPool(now)
+  }
+  function update(player: PlayerPhysics, seconds: number, journey: Journey = {}) {
+    now = seconds
+    // The first sample may be a loaded save. Only a new local recording
+    // should ring, and an explicit ceremony cue takes precedence over this fallback.
+    for (const site of sites) {
+      const recorded = journey.recordedVoices?.has(site.id)
+      if (recorded && site.recorded === false && distance(player, site) <= site.radius &&
+          !recentNote(player, site.radius)) triggerSoundRipple(player)
+      site.recorded = recorded
+    }
+    if (player.song > lastSong && !recentNote(player.songAt, 1)) triggerSoundRipple(player.songAt, 0xb8fff0)
+    lastSong = player.song
+    const guidingWindActive = wind.update(seconds)
+    lotus.update(player, seconds, journey)
+    const stride = Math.hypot(player.vx, player.vz)
+    if (!footstepContacts && player.mode === 'walk' && stride > .95 && seconds - lastStep > Math.max(.19, 1.33 / stride)) {
+      const { x, y, z } = player
+      const still = waterSurfaceAt(x, z)
+      const creek = bridgeDeck(x, z) === undefined ? creekWaterAt(x, z) : undefined
+      const onCreek = creek !== undefined && (still === undefined || creek > still)
+      const water = onCreek ? creek : still
+      const wet = onCreek ? creek > y && creek - y < .54 : still !== undefined && still > y - .14 && still - y < .54
+      if (wet || (y > 0 && y < 2.4 && Math.abs(terrainHeight(x, z) - y) < .1)) {
+        lastStep = seconds
+        emitMotionCue({ kind: 'land_soft', surface: wet ? 'water' : 'sand', intensity: Math.min(.46, stride / 16),
+          x, y: wet ? water! : y, z })
+      }
+    }
+    renderPool(seconds)
+    thermals(player, seconds)
+    echoes.count = 0
+    for (const site of sites) {
+      if (site.recorded || distance(site, player) > site.radius + 38) continue
+      for (let i = 0; i < 2; i++) {
+        const phase = (seconds * .53 + i * .5) % 1
+        stroke.position.set(site.x, site.y + 1.21 + .58 * phase, site.z)
+        stroke.scale.setScalar(.16 + .84 * phase)
+        stroke.updateMatrix()
+        pigment.setScalar(.21 + .79 * Math.sin(phase * Math.PI))
+        echoes.setColorAt(echoes.count, pigment)
+        echoes.setMatrixAt(echoes.count++, stroke.matrix)
+      }
+    }
+    commitBatch(echoes)
+    return guidingWindActive
+  }
+  return { triggerGuidingWind: wind.triggerGuidingWind, triggerSoundRipple, emitMotionCue, useFootstepContacts, update }
+}
+
 export function buildWorld(options: WorldOptions = {}) {
   const scene = new THREE.Scene()
   // Direct light only affects transparent glTF glass. Opaque models use gouache.
@@ -666,15 +1221,33 @@ export function buildWorld(options: WorldOptions = {}) {
   const storySceneryUpdate = storyScenery(scene, upgrade.props.sketches)
   storySceneryUpdate(0, options)
   const expansion = placeExpansion(scene)
-  const lights = nightLights(scene, camp)
+  const living = livingWorldEffects(scene)
+  const lights = nightLights(scene, camp, skiff)
+  softenBeacon(scene)
   const wind = windEffects(scene, upgrade.props)
   const drifting = particles(scene)
   sunbeams.forEach(site => lightShaft(scene, site))
+  // Only the main world uses a multisampled colour target. Leave unbound
+  // library materials and the depth pass on their ordinary coverage path.
+  const carpet = new Set(['GrassTuftSoft', 'MeadowGrass', 'CloverPatch', 'DuneGrass',
+    'FallenLeaves', 'SusukiPlume', 'WatersideReeds'])
+  scene.traverse(node => {
+    if (node instanceof THREE.Mesh) {
+      if (Array.isArray(node.material)) node.material.forEach(configureOccluder)
+      else configureOccluder(node.material)
+    }
+    // The custom depth renderer selects layers independently of castShadow.
+    if (!(node instanceof THREE.InstancedMesh) || !carpet.has(node.name)) return
+    node.castShadow = false
+    node.layers.disable(1)
+    node.layers.disable(2)
+    node.userData.noReflect = true
+  })
   function update(player: PlayerPhysics, seconds: number, camera: THREE.Camera, focus: Point, journey: Journey = {}) {
+    setAnglingView(scene, camera)
     storySceneryUpdate(seconds, { ...options, ...(journey.worldStory ?? journey) }, player)
     pennant(seconds)
     time.value = seconds
-    lights(seconds)
     glint.position.copy(daylight.state.sunDirection)
     const air = seaBreeze(seconds)
     breeze.value.set(air.x, air.z)
@@ -683,16 +1256,19 @@ export function buildWorld(options: WorldOptions = {}) {
     upgrade.update(seconds, player.songAt, player.song, {
       awake: player.awake, player, focus, eye: camera.position, rewards: journey.rewards,
     })
-    expansion.update(seconds, focus)
+    const guidingWindActive = living.update(player, seconds, journey)
+    expansion.update(seconds, focus, player, guidingWindActive, journey.bestRally)
     const boat = player.boat
     syncMooredSkiff(boat.x, boat.z, boat.yaw, !player.riding)
     const swell = player.riding ? 1 : smooth(3, 6, distance(player, boat))
     skiff.position.set(boat.x, player.riding ? 0 : swell * .048 * Math.sin(seconds * 2), boat.z)
     skiff.rotation.set(0, -boat.yaw, swell * Math.sin(seconds * 1.6) * .029, 'YXZ')
     row(seconds, boat.speed, boat.sailing, boat.rowing)
+    lights(seconds, player)
     wind.update(player, seconds)
     ocean(boat, camera)
-    for (const update of drifting) update(seconds, player.songAt, player.song)
+    for (const update of drifting) update(seconds, player.songAt, player.song, camera.position)
   }
-  return { scene, skiff, skiffState, props: upgrade.props, factory: upgrade.factory, liveSightings: expansion.liveSightings, ringGallery: expansion.ringGallery, windRings: wind.ribbons, update }
+  return { scene, skiff, skiffState, props: upgrade.props, factory: upgrade.factory, liveSightings: expansion.liveSightings, ringGallery: expansion.ringGallery, windRings: wind.ribbons,
+    triggerGuidingWind: living.triggerGuidingWind, triggerSoundRipple: living.triggerSoundRipple, emitMotionCue: living.emitMotionCue, useFootstepContacts: living.useFootstepContacts, update }
 }

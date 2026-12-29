@@ -631,9 +631,8 @@ describe('水粉图集、接地与材质兼容性', () => {
       'clamp((lambert + 0.44) / 1.44', 'mix(wet, wrapped, .16)',
       'smoothstep(.18, .28, wrapped)', 'smoothstep(.46, .57, wrapped)', 'smoothstep(.78, .88, wrapped)',
       'dot(-view, sun)', '0.16 * warmTint * sunlightFactor', 'reflectionClip > 0.5 && world.y < -0.12',
-      'if (reflectionClip < 0.5)', '.62 + min(1.05, along * .13)', 'smoothstep(radius, radius + .58, gap)',
-      'smoothstep(2.05, 3.8, dist)', 'keep *= nearFade * nearFade', 'color += vec3(.096, .048, .062)',
-      'fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715))))',
+      'if (reflectionClip < 0.5 && occluderEnabled > 0.5)', '0.42 + min(0.52, along * 0.075)', 'smoothstep(radius - .05, radius + .12, gap)',
+      'if (dist < 0.85) discard;', 'if (keep < 0.18) discard;', 'color += vec3(.096, .048, .062)',
       'outlineWeight = 0.03', 'mix(color, hazeColor', 'warmTint * tips * sunlightFactor',
       'vCrownShade.x', 'vCrownShade.y', 'sampleBrush(FOLIAGE_DAB, clusterUV', 'sampleBrush(FOLIAGE_DAB, tipUV',
       'wash(clusterUV)', 'wash(tipUV)', 'lambert += foliageDetail * clamp(leafDab, -.52, .52)',
@@ -993,6 +992,7 @@ describe('水粉图集、接地与材质兼容性', () => {
           const post = (world.children[0] as THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial>).material
           expect(post.fragmentShader).toContain('edge *= outlineWeight')
           expect(post.fragmentShader).toContain('min(left,right)')
+          expect(post.uniforms.styleMode.value).toBe(pixels.style)
           expect(post.fragmentShader).toContain('halfPixel = .5 * texel')
           expect(post.fragmentShader).toContain('gl_FragColor=vec4(color,1.)')
           expect(target).toBeNull()
@@ -1012,7 +1012,7 @@ describe('水粉图集、接地与材质兼容性', () => {
         reflectionCalls: 3, reflectionTriangles: 6, mainCalls: 5, mainTriangles: 10, postCalls: 1, postTriangles: 2 })
       pixels.resize(1)
       draw()
-      expect(mirrorTarget).toMatchObject({ width: 480, height: 270 })
+      expect(mirrorTarget).toMatchObject({ width: 960, height: 540 })
       const sea = new THREE.Mesh(new THREE.PlaneGeometry(10, 10))
       sea.userData.isSeaSurface = sea.userData.noReflect = true
       sea.position.set(0, 0, 100)

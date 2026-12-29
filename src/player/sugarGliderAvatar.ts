@@ -1,12 +1,15 @@
 import * as THREE from 'three'
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
+import { KEEPSAKE_OUTFITS, type GazeTarget, type OutfitId } from '../game/v25Contracts'
+import type { PhotoAvatarPose } from '../game/v26Contracts'
 import { clone } from 'three/addons/utils/SkeletonUtils.js'
 import { joint, model } from '../render/models'
 import { gouache } from '../render/pixelRenderer'
 import { seaBreeze } from '../world/breeze'
-import { wrist as rallyGrip } from '../game/activities'
+import { islandSessions, wrist as rallyGrip } from '../game/activities'
 import { CLIMB_STRIDE, type PlayerPhysics } from './playerPhysics'
 
-export type Outfit = 'hat'
+export type Outfit = OutfitId
 type Side = 'L' | 'R'
 type Contact = (side: Side, speed: number) => void
 export interface SugarGliderOptions {
@@ -16,6 +19,12 @@ export interface SugarGliderOptions {
 }
 export interface GliderPose {
   seated?: boolean
+  listening?: number
+  photoPose?: PhotoAvatarPose
+  cameraPosition?: Pick<THREE.Vector3, 'x' | 'z'>
+  cameraYaw?: number
+  runStop?: number
+  wetShake?: number
   wallNormal?: { nx: number; nz: number }
   wallContactOffset?: number
   wallRun?: number
@@ -33,7 +42,7 @@ export interface GliderPose {
 }
 type Motion = Pick<PlayerPhysics, 'x' | 'y' | 'z' | 'yaw' | 'vy' | 'mode'> &
   Partial<Pick<PlayerPhysics, 'vx' | 'vz' | 'speed' | 'spin' | 'song' | 'shadowY' | 'waterY' | 'floor' | 'riding' |
-    'wallNormal' | 'wallContactOffset' | 'wallRun' | 'climbPhase' | 'mantleRemaining' | 'mantleContact'>> &
+    'wallNormal' | 'wallContactOffset' | 'wallRun' | 'climbPhase' | 'mantleRemaining' | 'mantleContact' | 'dew' | 'fluff' | 'seaSkimming' | 'inThermal' | 'flaring'>> &
   { boat?: { speed: number; sailing?: boolean; rowing?: boolean } }
 
 const { sin, cos, PI, exp, hypot, sqrt, min, max, abs } = Math
@@ -51,10 +60,10 @@ const up = new V(0, 1, 0)
 const idleCurl = [-.093, .085, .314, .34, .35, .34, .35]
 const trotStep = .68, hopLength = .98
 const cycle = (x: number) => x - Math.floor(x)
-// Absolute headings describe a curl around the seated haunch. Small negative
-// proximal pitches lower the brush to the floor before the tip turns forward.
-const seatYaw = [1.10, 1.64, 2.17, 2.63, 3.11, 3.58, 3.95]
-const seatPitch = [-.218, -.133, .005, .018, .026, .055, .144]
+// Bench-space tangents. Leave the hip toward -X (Hefeng's right), turn
+// forward along the cushion, then lift the last two links over the knees.
+const seatYaw = [1.67, 1.79, 2.32, 3.22, 4.08, 4.68, 5.07]
+const seatPitch = [-.25, -.108, -.022, .19, .52, .43, -.075]
 
 // Exact critically damped step, including velocity. Changing the target halfway
 // through a transition (notably a cancelled glide) never resets the spring.
@@ -173,7 +182,8 @@ function ribbon(parent: THREE.Group, sign: number) {
   mesh.name = 'Wingtip' + (sign > 0 ? 'L' : 'R')
   parent.add(mesh)
   const axis = new V(), local = new V(), inverse = new THREE.Matrix4()
-  return (wrist: THREE.Bone, t: number, opacity: number, reset: boolean) => {
+  const tint = new THREE.Color(), frost = new THREE.Color(0xd6e4ff)
+  return (wrist: THREE.Bone, t: number, opacity: number, reset: boolean, speed = 0, motion?: Motion) => {
     if (reset || opacity < .003 || t - last > lifetime) {
       for (const p of points) p.time = -Infinity
       mesh.visible = false
@@ -188,6 +198,10 @@ function ribbon(parent: THREE.Group, sign: number) {
     head.p.set(0, 0, -.035).applyMatrix4(wrist.matrixWorld)
     head.time = t
     inverse.copy(parent.matrixWorld).invert()
+    const span = mix(.018, .048, smooth(speed, 12, 24))
+    const dew = smooth(motion?.dew ?? 0, .15, 1)
+    tint.setHex(motion?.inThermal ? 0xffd68a : motion?.seaSkimming ? 0x9afff6 : 0xf2fffd)
+    tint.lerp(frost, dew * (.46 + .12 * sin(t * 7 + sign)))
     axis.set(sign, .28, 0).transformDirection(wrist.matrixWorld).transformDirection(inverse)
     let used = 0
     for (; used < count; used++) {
@@ -195,11 +209,12 @@ function ribbon(parent: THREE.Group, sign: number) {
       const age = (t - sample.time) / lifetime
       if (age > 1) break
       local.copy(sample.p).applyMatrix4(inverse)
-      const width = .012 * (1 - age) * (.53 + .47 * sin(PI * age))
+      const width = span * (1 - age) * (.53 + .47 * sin(PI * age))
       for (let j = 0; j < 2; j++) {
         const i = used * 2 + j, w = (j * 2 - 1) * width
         positions.setXYZ(i, local.x + w * axis.x, local.y + w * axis.y, local.z + w * axis.z)
-        colors.setXYZW(i, .89, 1, .98, opacity * (1 - age) ** 1.65 * (j ? .82 : .4))
+        const glint = dew * max(0, cos(26 * age - t * 8)) ** 8
+        colors.setXYZW(i, tint.r, tint.g, tint.b, opacity * (1 - age) ** 1.65 * ((j ? .82 : .4) + .3 * glint))
       }
     }
     geometry.setDrawRange(0, max(0, used - 1) * 6)
@@ -290,11 +305,87 @@ function swimFoam(parent: THREE.Group) {
   }
 }
 
-function accessories(hat: THREE.Object3D) {
-  hat.visible = false
-  return function setOutfits(worn: ReadonlySet<Outfit> | boolean) {
-    hat.visible = typeof worn === 'boolean' ? worn : worn.has('hat')
+function accessories(hat: THREE.Object3D, bones: Record<string, THREE.Bone>) {
+  const geometry = new Set<THREE.BufferGeometry>()
+  function add(parent: THREE.Object3D, shape: THREE.BufferGeometry, color: number, x = 0, y = 0, z = 0) {
+    geometry.add(shape)
+    const mesh = new THREE.Mesh(shape, gouache(color))
+    mesh.position.set(x, y, z)
+    parent.add(mesh)
+    return mesh
   }
+  function attach(parent: THREE.Object3D, name: string) {
+    const item = new THREE.Group()
+    item.name = name
+    parent.add(item)
+    return item
+  }
+  function piping(parent: THREE.Object3D, curve: THREE.Vector3[], radius: number, color: number) {
+    return add(parent, new THREE.TubeGeometry(new THREE.CatmullRomCurve3(curve), curve.length * 2, radius, 5), color)
+  }
+  const cream = 0xfff9ec, indigo = 0x244a73, brass = 0xf2cf74
+  const towel = attach(bones.Head, 'OnsenTowel')
+  add(towel, new RoundedBoxGeometry(.46, .067, .283, 2, .03), cream)
+  add(towel, new RoundedBoxGeometry(.44, .044, .261, 2, .02), 0xffedd0, 0, -.038, -.005)
+  const wave = Array.from({ length: 25 }, (_, i) => new V((i - 12) * .017, .009 * sin(i * PI / 3), .142))
+  piping(towel, wave, .007, 0x2d5a88)
+  for (const x of [-.158, .158]) add(towel, new RoundedBoxGeometry(.016, .006, .242, 1, .002), 0x2d5a88, x, .034)
+
+  // Follow the sewn-in collar's elliptical cross section and slant.
+  const scarf = attach(bones.Chest, 'WindScarf')
+  scarf.position.set(0, .086, .016)
+  scarf.rotation.set(-.066, 0, .037)
+  const collar = (r: number, thickness: number, tint: number, height: number) => {
+    const mesh = add(scarf, new THREE.TorusGeometry(r, thickness, 8, 32), tint, 0, height)
+    mesh.rotation.x = PI / 2
+    mesh.scale.y = .9
+  }
+  collar(.28, .067, indigo, 0)
+  collar(.328, .009, cream, -.043)
+  add(scarf, new THREE.SphereGeometry(.079, 10, 7), indigo, -.245, -.041, -.205)
+  const tails = [0, 1].map(i => {
+    const length = .36 - i * .082
+    const tail = attach(scarf, 'ScarfTail' + (i + 1))
+    tail.position.set(-.245, -.036, -.214)
+    add(tail, new RoundedBoxGeometry(.087, length, .027, 1, .012), indigo, 0, -length / 2)
+    add(tail, new RoundedBoxGeometry(.089, .018, .03, 1, .006), cream, 0, .043 - length)
+    return tail
+  })
+  const brooch = attach(bones.Chest, 'ConchBrooch')
+  brooch.position.set(-.017, -.094, .268)
+  brooch.rotation.z = -.28
+  add(brooch, new THREE.SphereGeometry(.065, 16, 10), 0xf4a988).scale.z = .53
+  add(brooch, new THREE.TorusGeometry(.064, .007, 6, 24), brass)
+  piping(brooch, Array.from({ length: 30 }, (_, i) => {
+    const r = .004 + i * .00172, a = i * .34
+    return new V(r * cos(a), r * sin(a), .035 * sqrt(1 - (r / .066) ** 2))
+  }), .006, cream)
+  add(brooch, new THREE.SphereGeometry(.021, 8, 6), brass, 0, -.081, .006).scale.y = 1.27
+
+  const items = { hat, towel, scarf, brooch }
+  function setOutfits(worn: ReadonlySet<Outfit> | boolean) {
+    for (const { id } of KEEPSAKE_OUTFITS)
+      items[id].visible = typeof worn === 'boolean' ? id === 'hat' && worn : worn.has(id)
+    if (hat.visible) {
+      towel.position.set(0, .568, .333)
+      towel.scale.set(1.07, .92, .51)
+    } else {
+      towel.position.set(0, .764, .044)
+      towel.scale.setScalar(1)
+    }
+  }
+  setOutfits(false)
+  function flutter(time: number, speed: number, gust: number, wing: number) {
+    if (!scarf.visible) return
+    const flow = smooth(speed, 1, 22)
+    tails.forEach((tail, i) => {
+      const wave = sin(time * (6 + i) + i * 1.7)
+      tail.rotation.set(.37 + .78 * flow - wing * 1.36 + (.07 + .11 * gust) * wave,
+        -.32 + .21 * cos(time * 5 + i), -.58 + .41 * i + (.09 + .11 * flow) * wave, 'ZXY')
+    })
+  }
+  // Paint is cached across the world. Only the accessory geometry belongs to this rig.
+  return { ...items, setOutfits, flutter, dispose: () => geometry.forEach(g => g.dispose()) }
 }
 
 // A flexible bamboo rod in socket coordinates. The tip can also anchor a line.
@@ -401,7 +492,10 @@ export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOpt
   const pelvis = b.Pelvis, spine = b.Spine, chest = b.Chest, head = b.Head
   const tail = Array.from({ length: 7 }, (_, i) => b['Tail' + (i + 1)])
   const hat = joint(animal, 'Hat'), flute = joint(animal, 'Flute')
-  const setOutfits = accessories(hat)
+  const wardrobe = accessories(hat, b)
+  const { setOutfits, towel, scarf, brooch } = wardrobe
+  let gaze: GazeTarget | null = null
+  function setGazeTarget(target: GazeTarget | null) { gaze = target }
   const toolSocket = b.HandToolR, rod = fishingRod(toolSocket)
   const bodyShadow = contactShadow(root, false)
   const foam = swimFoam(root)
@@ -437,6 +531,10 @@ export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOpt
   let prev: { t: number; x: number; y: number; z: number; yaw: number; vy: number; mode: string; speed: number; seated: boolean } | undefined
   let heading = 0, opening = 0, climbPhase = 0, paddle = 0, spinAngle = 0
   let takeoff = Infinity, landing = Infinity, strength = 0, coast = false, summit = Infinity
+  let shakeAge = Infinity, brakeAge = Infinity, lastSprint = -Infinity, soaked = false
+  let photoHidden = false, waveClock = 0
+  let lastPhotoMs: number | undefined
+  let recordings = 0, listenedAt = -Infinity
   let blinkAt = 2.31, blinkIndex = 0, started = 0
   const normal = up.clone(), groundPoint = new V(), sample = new V()
   const target = new V(), pole = new V(), aux = new V(), pivot = new V()
@@ -444,12 +542,21 @@ export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOpt
   const parentTail = new Q(), seatedTail = new Q(), tailFrame = new Q(), tailGoal = new Q()
   const groundFrame = new Q()
   const tailBase = tail[0].position.clone()
+  const chimeHome = b.Chime.position.clone()
   const rotation = new THREE.Euler()
   const angles = (x: number, y: number, z: number) => orientation.setFromEuler(rotation.set(x, y, z, 'YXZ'))
   const contacts: Side[] = []
   flute.visible = false
 
   function reset() {
+    gaze = null
+    if (photoHidden) root.visible = true
+    photoHidden = soaked = false
+    shakeAge = brakeAge = Infinity
+    lastSprint = -Infinity
+    waveClock = 0
+    lastPhotoMs = undefined
+    listenedAt = -Infinity
     prev = undefined
     springs.clear()
     Object.assign(state, initialState)
@@ -470,6 +577,30 @@ export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOpt
     const seated = typeof seat === 'boolean' ? seat || pose.seated : pose.seated
     const elapsed = prev ? seconds - prev.t : 0
     dt = prev ? clamp(elapsed, 0, .1) : 1 / 60
+    const session = islandSessions.get(scene)
+    const count = session?.journey.recordedVoices.size ?? 0
+    if (prev && count > recordings) listenedAt = seconds
+    if (count < recordings) listenedAt = -Infinity
+    recordings = count
+    const listening = pose.listening ?? (seconds - listenedAt < 1.28 ? 1 : 0)
+    const photoPose = pose.photoPose ?? (!elapsed ? session?.photoPose : undefined)
+    const waving = photoPose === 'wave'
+    if (photoHidden || photoPose === 'hidden') root.visible = photoPose !== 'hidden'
+    photoHidden = photoPose === 'hidden'
+    // The viewfinder suspends simulation time. Drop the gap on entry or
+    // reset, and cap a resumed background frame before advancing the pose.
+    if (photoPose) {
+      const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now()
+      const photoDt = lastPhotoMs === undefined ? 0 : clamp((nowMs - lastPhotoMs) / 1000, .001, .05)
+      lastPhotoMs = nowMs
+      if (!elapsed) dt = photoDt
+      waveClock = waving ? waveClock + photoDt : 0
+    } else {
+      lastPhotoMs = undefined
+      waveClock = 0
+    }
+    const wave = damp('wave', waving ? 1 : 0, 18)
+    const listen = damp('listen', clamp(listening), 19) * (1 - wave)
     const wind = seaBreeze(seconds)
     if (!prev) { heading = p.yaw; started = seconds }
     const time = seconds - started
@@ -485,12 +616,38 @@ export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOpt
       elapsed > 0 && !discontinuity ? distance / elapsed : 0)
     const yawRate = elapsed > 0 && !discontinuity && prev ? wrap(p.yaw - prev.yaw) / elapsed : 0
     const wall = pose.wallNormal ?? p.wallNormal
-    const facing = climbing && wall && hypot(wall.nx, wall.nz) > .001 ? Math.atan2(-wall.nx, wall.nz) : p.yaw
+    const lens = pose.cameraPosition ?? (pose.cameraYaw === undefined ? session?.lens : undefined)
+    // The bench sets the hips' frame immediately, even if we approached
+    // from behind or turned the camera around for a seated portrait.
+    if (seated) heading = p.yaw
+    const facing = waving && !seated ? (lens ? Math.atan2(lens.x - p.x, p.z - lens.z) : (pose.cameraYaw ?? p.yaw) + PI)
+      : climbing && wall && hypot(wall.nx, wall.nz) > .001 ? Math.atan2(-wall.nx, wall.nz) : p.yaw
     heading += wrap(facing - heading) * (1 - exp(-dt * (glide ? 34 : 15)))
     const look = damp('look', clamp(wrap(facing - heading) + yawRate * .09, -.62, .62), 37)
     const turn = damp('turn', clamp(yawRate / 1.85, -1, 1), 21)
     const inWater = p.mode === 'swim'
     const surfY = p.waterY ?? 0
+    if (boat || glide || climbing || discontinuity) {
+      soaked = false
+      shakeAge = brakeAge = Infinity
+      lastSprint = -Infinity
+    }
+    if (inWater) soaked = true
+    if (walk && soaked && (p.y > surfY + .015 || (p.floor?.(p.x, p.z) ?? 0) >= surfY)) {
+      soaked = false
+      shakeAge = -.45
+    }
+    if (walk && speed >= 7.2) lastSprint = seconds
+    if (walk && speed < 2 && seconds - lastSprint < .19 && !discontinuity) {
+      lastSprint = -Infinity
+      brakeAge = 0
+    }
+    brakeAge += dt
+    shakeAge += dt
+    const stop = walk ? clamp(pose.runStop ?? sin(PI * clamp(brakeAge / .32))) : 0
+    const shake = walk && (shakeAge < .45 || pose.wetShake !== undefined)
+      ? clamp(pose.wetShake ?? sin(PI * clamp(shakeAge / .45))) * (1 - max(wave, listen)) : 0
+    const shiver = shake * sin(49 * time)
     if (inWater && prev?.mode !== 'swim') {
       opening = 0
       for (const key of ['wings', 'shoulders', 'hind', 'pressure', 'dive', 'flare', 'bank', 'trail']) springs.delete(key)
@@ -574,8 +731,8 @@ export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOpt
     const stroke = pose.paddlePhase ?? paddle
     const canHoldFlute = !glide && !boat && !inWater && !climbing && !pose.rally && !pose.fishing
     const playing = damp('flute', canHoldFlute && (pose.flute ?? ((p.song ?? 0) > .78)) ? 1 : 0, 32)
-    const song = canHoldFlute ? playing : 0
-    const smile = damp('smile', clamp(pose.smile ?? song * .7))
+    const song = canHoldFlute ? playing * (1 - max(listen, wave)) : 0
+    const smile = max(wave, damp('smile', clamp(pose.smile ?? song * .7)))
     const swing = damp('swing', clamp(pose.swing ?? 0), 42)
     const fish = damp('fish', pose.fishing ? 1 : 0)
     const cast = damp('cast', clamp(pose.fishing?.cast ?? 0), 38)
@@ -590,25 +747,27 @@ export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOpt
     opening = inWater ? 0 : clamp(opening + (glide ? dt : -dt) / .24)
     const shoulders = damp('shoulders', smooth(opening, 0, .65), 65) * (1 - swim)
     const wing = damp('wings', smooth(opening, .06, .83), 65) * (1 - swim)
-    for (const membrane of rig.wings) membrane.visible = wing > .02 || opening > .02
+    for (const membrane of rig.wings) membrane.visible = wing > .02 || opening > .02 || shake > .06
     const spread = damp('hind', smooth(opening, .22, .92), 65) * (1 - swim)
     const pressure = damp('pressure', smooth(opening, .37, 1), 65) * (1 - swim)
-    const diving = damp('dive', glide && !pose.flare ? clamp(pose.dive ?? smooth(-p.vy, 3.4, 9.5)) : 0, 21)
-    const dive = pose.flare ? 0 : diving
-    const flare = damp('flare', glide ? clamp(pose.flare ?? smooth(p.vy, -.55, 3.2)) : 0, 21)
+    const pull = p.flaring ? 1 : pose.flare
+    const diving = damp('dive', glide && !pull ? clamp(pose.dive ?? smooth(-p.vy, 3.4, 9.5)) : 0, 21)
+    const dive = pull ? 0 : diving
+    const flare = damp('flare', glide ? clamp(pull ?? smooth(p.vy, -.55, 3.2)) : 0, 21)
     const bank = damp('bank', glide ? clamp(yawRate * .32, -34 * rad, 34 * rad) : 0, 18)
     state.wing = wing
     state.pressure = pressure
     state.bank = bank
 
-    const ground = p.shadowY ?? p.floor?.(p.x, p.z) ?? p.y
-    const surface = (x: number, z: number) => boat || !p.floor ? ground : max(0, p.floor(x, z))
+    const ground = p.shadowY ?? p.floor?.(p.x, p.z, p.y) ?? p.y
+    const surface = (x: number, z: number) => boat || !p.floor ? ground : max(0, p.floor(x, z, p.y))
     const slopeX = (surface(p.x + .15, p.z) - surface(p.x - .15, p.z)) / .3
     const slopeZ = (surface(p.x, p.z + .15) - surface(p.x, p.z - .15)) / .3
     if (hypot(slopeX, slopeZ) < 1.4) normal.set(-slopeX, 1, -slopeZ).normalize()
     else normal.copy(up)
     const hill = damp('hill', walk ? clamp(normal.z * cos(heading) - normal.x * sin(heading), -.75, .75) : 0)
-    const breath = sin(2.83 * time)
+    const tired = climb * (1 - smooth(p.fluff ?? 1, 0, .35))
+    const breath = sin(2.83 * time) + 1.16 * tired * sin(10.8 * time)
     const strideWave = cos(gait)
     const flight = .5 + .5 * cos(gait - tau * .924)
     const compress = .5 + .5 * cos(gait - tau * .32)
@@ -618,7 +777,7 @@ export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOpt
     const height = .495 + bob + .012 * trot - (.114 - .06 * gather) * bound - .239 * sit - .117 * ride - .17 * shock
       - .082 * coil + .07 * kick + .082 * wing - .066 * abs(hill) - .058 * spin
     let landPitch = .37 * trot + (1.235 + .118 * sin(gait + .38)) * bound - hill * (.36 + .56 * bound)
-      + (incline - .055) * climb + (.88 - .44 * overLip) * mantle
+      - .22 * stop + (incline - .012) * climb + (.88 - .44 * overLip) * mantle
       + 1.375 * shoulders + .245 * dive - 18 * rad * flare + .25 * jump + .17 * spin
       + .16 * shock + .18 * rollOut * (1 - bound) + .135 * row * cos(stroke)
       - .215 * lift - .143 * tension + .13 * cast
@@ -644,7 +803,7 @@ export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOpt
     const wet = damp('foam', inWater ? 1 : shallow ? .62 : 0, 22)
     foam(time, inWater || shallow ? wet : 0,
       damp('wake', inWater && !discontinuity && elapsed > 0 ? smooth(distance / elapsed, .1, 3.5) : 0, 13), surfY)
-    const clearance = .501 - .026 * sin(2 * tau * climbPhase)
+    const clearance = .426 - .022 * sin(2 * tau * climbPhase)
     pelvis.position.set(.018 * trot * strideWave, height, .126 * sit + .095 * mantle)
       .lerp(aux.set(.041 * handOver, .49 * alongY + clearance * alongZ, wallZ + .49 * alongZ - clearance * alongY), climb)
       .lerp(aux.set(0, .335 + .32 * lipHeight, lipZ - .22 + (climbing ? 0 : .19 * overLip)), vault)
@@ -657,17 +816,32 @@ export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOpt
       (-.13 * turn + .21 * sin(spinAngle) * spin - .73 * twist) * (1 - swim), -.69 * rock)
     chest.position.y = .21 + .008 * breath + .014 * shoulders
     chest.scale.set(1 + .015 * breath, 1 + .009 * breath, 1 + .024 * breath)
-    chest.rotation.set(-.071 * flare * (1 - swim) - .55 * arch - .13 * bound - .025 * swim,
-      -.18 * look * (1 - swim) + .35 * spin + .36 * sail + .23 * row * sin(stroke)
+    chest.rotation.set(.052 * climb - .071 * flare * (1 - swim) - .55 * arch - .13 * bound - .025 * swim,
+      .21 * shiver - .18 * look * (1 - swim) + .35 * spin + .36 * sail + .23 * row * sin(stroke)
       - .53 * swing - .22 * cast - .22 * twist, .056 * bank - .18 * rock)
     // The scarf is skinned to Chest. Extend the neck along the chest axis
     // and dorsally so the back of the head clears the collar in a tuck.
     head.position.y = rest.Head.y - rest.Chest.y + .055 * bound + .09 * swim
     head.position.z = rest.Head.z - rest.Chest.z - .046 * bound - .17 * swim
-    head.rotation.set(-.82 * pitch - .45 * arch + .075 * bound - .215 * swim + .024 * sin(time * 2.17)
+    // The rig faces local +Z, with the left ear on +X. Measure from the
+    // head joint after torso motion, so bowing does not move the interest point.
+    let yawGoal = 0, pitchGoal = 0
+    if (gaze && !waving && (walk || seated || glide) && !climbing && !inWater && !pose.rally && airspeed < 15.5 && dive < .12) {
+      head.getWorldPosition(sample)
+      const east = gaze.x - sample.x, south = gaze.z - sample.z
+      const yaw = wrap(heading - Math.atan2(east, -south))
+      const range = hypot(east, south)
+      if (abs(yaw) <= 125 * rad && range > .01) {
+        yawGoal = clamp(yaw, -.58, .58)
+        pitchGoal = clamp(Math.atan2(sample.y + .28 - gaze.y, range), -.32, .36)
+      }
+    }
+    const gazeYaw = damp('gazeYaw', yawGoal, 12), gazePitch = damp('gazePitch', pitchGoal, 12)
+    const idleLook = .079 * sin(time * 1.64) * (1 - max(moving, wing, song))
+    head.rotation.set(-.82 * pitch - .45 * arch + .075 * bound - .215 * swim + clamp(.024 * sin(time * 2.17) + gazePitch, -.32, .36)
       + (climb * (.82 * incline - .73) + .117 * dive + .085 * song) * (1 - swim),
-      -.76 * look - .27 * sail + .079 * sin(time * 1.64) * (1 - max(moving, wing, song)),
-      -.42 * (lean - rock) - .13 * rock - .084 * smile)
+      -.76 * look - .27 * sail + clamp(idleLook + gazeYaw, -.58, .58),
+      -.42 * (lean - rock) - .13 * rock - .084 * smile - .13 * wave + .26 * listen + .105 * shiver)
     b.Satchel.rotation.set(.04 * breath + .065 * moving * sin(2 * gait), 0, -.086 * turn)
     b.Chime.rotation.set(.086 * sin(time * 5.7) + .16 * moving * cos(2 * gait) + .28 * wing, 0, -.37 * bank + .12 * sin(time * 4))
     rod(fish, cast, lift, tension)
@@ -677,12 +851,16 @@ export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOpt
       blinkAt = time + 2.47 + 1.29 * sin(++blinkIndex * 2.399)
     }
     const blink = smooth(time - blinkAt, 0, .052) * (1 - smooth(time - blinkAt, .065, .157))
-    parentTail.identity()
+    // Sitting teleports the hips onto the seat. Wrap immediately so even
+    // the first frame clears the slat, then unfurl with the rising hips.
+    const wrapSeat = seated ? 1 : sit
+    parentTail.copy(pelvis.quaternion)
     tailFrame.copy(pelvis.quaternion)
     // Wet fur flattens once at the root. A level frame on the first link
     // keeps the remaining six yaw bends horizontal even as the torso bobs.
     tail[0].position.copy(tailBase).lerp(aux.set(0, .024 + waterline, -.19)
       .sub(pelvis.position).applyQuaternion(invBody), swim)
+    if (wrapSeat) tail[0].position.lerp(aux.set(-.075, -.01, .024 - pelvis.position.z).applyQuaternion(invBody), wrapSeat)
     tail[0].scale.y = mix(1, .35, swim)
     for (let i = 0; i < 7; i++) {
       const w = i / 6, wave = time * 3.55 - i * .865
@@ -696,24 +874,25 @@ export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOpt
           - bank * (.237 - .135 * w) + (.038 + .041 * w) * cos(wave) * (1 - .8 * dive)
           + .232 * spin * cos(whip),
         .064 * sin(wave) * w + .225 * spin * sin(whip + 1.5), 'XYZ')
-      seatedTail.copy(angles(seatPitch[i] + .044 * w * sin(wave), seatYaw[i] + .07 * w * cos(wave), 0))
-      tail[i].quaternion.slerp(parentTail.invert().multiply(seatedTail), sit)
+      seatedTail.copy(angles(seatPitch[i] + .03 * w * sin(wave), seatYaw[i] + .048 * w * cos(wave), -.18 * w))
+      tail[i].quaternion.slerp(parentTail.invert().multiply(seatedTail), wrapSeat)
       parentTail.copy(seatedTail)
       // Specify absolute tangents so a turn or a high-frequency whip cannot
       // accumulate into another hook by the end of the seven-link brush.
       const beat = gait - i * .57
-      const balance = max(trot + bound, climb, swim) * (1 - max(sit, wing))
+      const balance = max(trot + bound, climb, swim, stop) * (1 - max(wrapSeat, wing))
       if (balance > .0001) {
         const vertical = -.24 + .42 * w ** 2 + .075 * sin(beat * 2) - min(hill, 0)
           + bound * (.158 * cos(beat + 1.3) + .015 * w)
         const lateral = -.64 * turn * (.28 + w) + (.09 + .092 * w) * sin(beat)
         const sweep = mix(lateral, (.28 + .24 * w) * sin(time * 5.2 - i * .85) - .3 * turn, swim)
-        tailGoal.copy(angles(vertical * (1 - swim), sweep, 0))
+        tailGoal.copy(angles(vertical * (1 - swim) + .58 * stop * w, sweep + stop * (.3 + w) * sin(14 * time - 2.3 * w), 0))
         if (climb > .0001) {
           // Swing about the wall normal. World yaw has almost no leverage
           // on a hanging tail, especially on a vertical face.
           const down = -PI / 2 + .10 + .38 * w * w + .095 * sin(2 * tau * climbPhase - i * .55)
-          const sway = (.24 + .22 * w) * sin(tau * climbPhase - i * .52)
+          // Counter the planted paw at the root, then pass the bend down the brush.
+          const sway = -.19 * handOver * (1 - w) + (.26 + .27 * w) * sin(tau * climbPhase - i * .63)
           relative.setFromEuler(rotation.set(incline, 0, sway, 'XYZ')).multiply(angles(down, 0, 0))
           tailGoal.slerp(relative, climb * (1 - swim))
         }
@@ -723,12 +902,15 @@ export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOpt
       tailFrame.multiply(tail[i].quaternion)
     }
 
+    wardrobe.flutter(time, airspeed, wind.gust, wing)
     const flutter = wind.gust * .005 + smooth(airspeed, 6, 21) * .008
     const opacity = damp('trail', glide ? smooth(airspeed, 7, 19) * .61 + abs(bank) * .46 : 0, 20)
     for (const { side, s, shoulder } of limbs) {
       const earTwitch = sin(15 * time + s) * smooth(sin(2.52 * time + 1.5 * s), .78, 1)
-      b['Ear' + side].rotation.set(-.51 * wing - .61 * dive - .32 * coil - .24 * jump - .18 * bound
-        + .065 * sin(4 * time + s) + sail * .13 * sin(8 * time + s), .046 * s * breath, s * (.067 * wind.gust + .113 * earTwitch))
+      const perk = max(0, s * gazeYaw) / .58 + (s * gazeYaw >= 0 && (gazeYaw !== 0 || s > 0) ? 1.55 : .16) * listen
+      b['Ear' + side].rotation.set(.16 * perk - .51 * wing - .61 * dive - .32 * coil - .24 * jump - .18 * bound
+        + .065 * sin(4 * time + s) + sail * .13 * sin(8 * time + s), .046 * s * breath + s * .1 * perk,
+        s * (.067 * wind.gust + .113 * earTwitch + .12 * perk - .34 * tired + .19 * shiver))
       const closed = max(blink, smile)
       const lid = b['Eyelid' + side], lower = b['LowerLid' + side]
       lid.scale.y = 1 - .982 * max(closed, .58 * dive)
@@ -741,7 +923,7 @@ export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOpt
       // Let the scapula reach ventrally on descents so the planted palm
       // stays within the two-link reach even at the start of stance.
       shoulder.position.z = rest[shoulder.name].z - rest.Chest.z + .105 * swim - .32 * min(0, hill) * bound
-      shoulder.rotation.z = s * (.112 * shoulders - .09 * wing - .27 * swim) + .105 * bank
+      shoulder.rotation.z = s * (.32 * climb + .112 * shoulders - .09 * wing - .27 * swim) + .105 * bank
     }
     root.updateMatrixWorld(true)
     if (walk || glide) {
@@ -750,6 +932,15 @@ export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOpt
         pelvis.position.y += liftHead
         pelvis.updateMatrixWorld(true)
       }
+    }
+    // The little brass bell is a rigid island of the satchel skin. Bring
+    // it around the right flank into the cupped palms, then hang it back.
+    b.Chime.position.copy(chimeHome)
+    if (listen > .0001) {
+      aux.set(.037, .997 + .012 * breath, .418).applyMatrix4(root.matrixWorld)
+      b.Satchel.worldToLocal(aux)
+      b.Chime.position.lerp(aux, listen)
+      b.Chime.position.x -= .365 * sin(PI * listen)
     }
     for (const limb of limbs) {
       const { side, s, thigh, shoulder, upper, wrist, mid, edge } = limb
@@ -778,7 +969,7 @@ export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOpt
       target.lerp(aux.set(s * .097, -.257, .14), ride)
       if (climb > .0001) {
         const reach = .46 + toe.along, gap = .105 + toe.lift
-        target.lerp(aux.set(s * (.144 + .32 * toe.lift), reach * alongY + gap * alongZ,
+        target.lerp(aux.set(s * (.368 + .55 * toe.lift), reach * alongY + gap * alongZ,
           wallZ + reach * alongZ - gap * alongY).sub(pelvis.position).applyQuaternion(invBody).sub(thigh.position), climb)
         end.slerp(relative.copy(invBody).multiply(angles(incline - PI / 2, 0, 0)), climb)
       }
@@ -799,7 +990,7 @@ export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOpt
       end.slerp(angles(.68 + .38 * dive, s * .089, 0), spread)
       end.slerp(angles(.42 - .61 * spin, 0, 0), jump)
       pole.set(s * .205, .07, 1).lerp(aux.set(s * .347, .082, 1).applyQuaternion(invBody), bound)
-      pole.lerp(aux.set(s * .86, .82, .27), climb).lerp(aux.set(s * .45, -1, .1).applyQuaternion(invBody), swim)
+      pole.lerp(aux.set(s * 1.38, .69, .21), climb).lerp(aux.set(s * .45, -1, .1).applyQuaternion(invBody), swim)
       limb.legIK(target, pole, end)
       limb.foot.rotation.x = .138 * footLift * (1 - climb) + .12 * swim
 
@@ -830,7 +1021,7 @@ export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOpt
       target.lerp(aux.set(s * .055, -.352, .262), sit)
       if (climb > .0001) {
         const reach = 1.007 + hand.along, gap = .068 + hand.lift
-        target.lerp(armSpace(s * (.35 + .38 * hand.lift), reach * alongY + gap * alongZ,
+        target.lerp(armSpace(s * (.546 + .63 * hand.lift), reach * alongY + gap * alongZ,
           wallZ + reach * alongZ - gap * alongY), climb)
         end.slerp(palm(incline, PI / 2), climb)
       }
@@ -876,7 +1067,17 @@ export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOpt
       const reach = .712 - .262 * dive - .096 * inside + .007 * outside
       target.lerp(aux.set(s * reach, .054 - .514 * dive + .107 * flare, -.035 - .112 * flare + .073 * inside), wing)
       end.slerp(angles(.038, .02 * s, s * (.056 - .72 * dive + .175 * flare)), wing)
-      if ((pose.rally && side === 'R') || (rowing && pose.grips)) {
+      if (shake > 0) target.lerp(armSpace(s * (.49 + .1 * shiver), .72 + .09 * s * shiver, .18), shake)
+      if (listen > 0) {
+        target.lerp(armSpace(s * .155, .847 + .012 * breath, .369), listen)
+        end.slerp(relative.copy(shoulderFrame).multiply(angles(.09, -s * 2.39, .34 * s)), listen)
+      }
+      if (wave > 0 && side === 'R') {
+        const hello = sin(waveClock * 8.7)
+        target.lerp(armSpace(-.635 + .102 * hello, 1.35 + .046 * cos(waveClock * 8.7), .24), wave)
+        end.slerp(palm(.15, 1.36 + .38 * hello), wave)
+      }
+      if (!waving && ((pose.rally && side === 'R') || (rowing && pose.grips))) {
         // Work in shoulder space and account for the offset from wrist to palm.
         aux.copy(pose.rally ? rallyGrip(p) : pose.grips![side])
         shoulder.worldToLocal(aux).sub(upper.position)
@@ -900,7 +1101,7 @@ export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOpt
       pole.set(s * (.289 - .33 * wing), -.408 + .26 * wing, -1)
       pole.lerp(aux.set(s * .84, -.88, -.28).applyQuaternion(shoulderFrame), trot)
       pole.lerp(aux.set(s * 1.1, -.35, -.5 + .48 * compress).applyQuaternion(shoulderFrame), bound)
-      pole.lerp(aux.set(s * (.57 + 3 * hand.lift), -.72, -.47), climb)
+      pole.lerp(aux.set(s * (1.18 + 3 * hand.lift), -.58, -.32), climb)
       pole.lerp(aux.set(s * .64, -1, -.46).applyQuaternion(shoulderFrame), swim)
       if (beaching) {
         // Clamp the blended stroke in world space before solving the elbow.
@@ -915,7 +1116,8 @@ export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOpt
       const flutterPhase = tau * (s > 0 ? 7.13 : 8.31) * time + s * wind.x
       const ripple = flutter * sin(flutterPhase) * pressure
       const bulge = pressure * (1 - .69 * dive + .27 * flare + .35 * outside - .29 * inside)
-      const width = wing * (1 - .22 * dive)
+      const unfurl = max(wing, shake * (.34 + .1 * sin(flutterPhase)))
+      const width = unfurl * (1 - .22 * dive)
       // Keep the last fold medial to the shin during the recovery stroke.
       // At full spread the same patch continues the dorsal camber.
       const fold = b['PatagiumFold' + side]
@@ -928,9 +1130,9 @@ export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOpt
         const home = rest[control.name]
         const foldY = (rim ? .481 : .552) + .054 * moving * s * strideWave + .046 * sit
         control.position.set(
-          mix(s * .145, home.x - s * (.132 * dive + .036 * inside), wing),
+          mix(s * .145, home.x - s * (.132 * dive + .036 * inside), unfurl),
           mix(foldY, home.y + .024 - .255 * dive + .053 * flare, wing) - rest.Spine.y,
-          mix(rim ? -.125 : -.112, home.z, wing) - (rim ? .045 : .097) * bulge
+          mix(rim ? -.125 : -.112, home.z, unfurl) + .058 * shiver - (rim ? .045 : .097) * bulge
             + (rim ? ripple : .52 * flutter * pressure * cos(flutterPhase + .39)))
         control.scale.set(.06 + .94 * width, .72 + .28 * wing - .25 * dive, 1)
       }
@@ -953,7 +1155,7 @@ export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOpt
     groundPoint.set(p.x, ground, p.z)
     bodyShadow(groundPoint, ground, normal, dt, max(0, p.y - ground), 1 - .68 * swim)
     for (const limb of limbs) {
-      limb.trail(limb.wrist, seconds, opacity, discontinuity)
+      limb.trail(limb.wrist, seconds, opacity, discontinuity, airspeed, p)
       sample.setFromMatrixPosition(limb.foot.matrixWorld)
       const level = clamp(surface(sample.x, sample.z), ground - .25, ground + .25)
       limb.shadow(sample, level, normal, dt, max(0, sample.y - level - .066), 1 - max(climb, swim))
@@ -987,6 +1189,7 @@ export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOpt
 
   function dispose() {
     root.removeFromParent()
+    wardrobe.dispose()
     skeleton.dispose()
     for (const [source, material] of paints) if (source !== material) material.dispose()
     for (const node of [...root.children, ...toolSocket.children]) {
@@ -997,7 +1200,7 @@ export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOpt
       }
     }
   }
-  return { root, rig, hat, animal, toolSocket, state, setOutfits, update, reset, dispose }
+  return { root, rig, hat, towel, scarf, brooch, animal, toolSocket, state, setOutfits, setGazeTarget, update, reset, dispose }
 }
 
 export const createSugarGliderAvatar = sugarGliderAvatar

@@ -4,9 +4,9 @@ import { gouache } from '../render/pixelRenderer'
 import { heading } from '../player/boatController'
 import type { Mode } from '../player/playerPhysics'
 import { arch, docks, onPier, fishingPlatform, onFishingPlatform, seaGate, seaArchPillars, clamp, distance, islandIds, LIMIT,
-  buildings, inlandPools, islandAt, mix, shore, smooth, terrainHeight, waterSurfaceAt, type Island, type Point, type Position } from '../world/archipelagoV2'
+  buildings, ground, inlandPools, islandAt, mix, obstructed, shore, smooth, terrainHeight, waterSurfaceAt, type Island, type Point, type Position } from '../world/archipelagoV2'
 
-export type AnglingMood = 'day' | 'sunset' | 'night'
+export type AnglingMood = 'day' | 'sunset' | 'night' | 'dawn'
 /** Pass PlayerPhysics directly, or supply a small snapshot. Yaw zero faces north (−Z). */
 export interface Angler extends Position {
   yaw: number
@@ -144,24 +144,64 @@ const aboard = (player: Angler) => player.mode ? player.mode === 'boat' : !!play
 const stopped = (player: Angler) => Math.abs(player.boat?.speed ?? player.boatSpeed ?? 0) <= .12
 const canStand = (player: Angler) => aboard(player) ? stopped(player) : !player.mode || player.mode === 'walk'
 
-export function findCastTarget(player: Angler, mood: AnglingMood = 'day'): AnglingTarget | null {
-  if (player.tools?.fishingRod === false || !canStand(player)) return null
-  const castingFromPier = onFishingPlatform(player.x, player.z) && !aboard(player)
-  const forward = castingFromPier ? { x: 1, z: 0 } : heading(player.yaw)
-  let pool: AnglingTarget | null = null, nearest = Infinity
-  // A long cast from the dedicated stand clears the end of the deck
-  // even at its landward entrance. Ordinary shore and boat casts stay short.
-  const reach = castingFromPier ? Math.max(7.5, fishingPlatform.x + fishingPlatform.halfLength + 3 - player.x) : 7.5
-  for (let range = reach; range >= 2.5; range -= .25) {
-    const point = { x: player.x + forward.x * range, z: player.z + forward.z * range }
-    const target = anglingWaterAt(point, aboard(player), mood)
-    if (!target || Math.abs(target.y - player.y) > 5) continue
-    if (target.area !== 'pool') return castingFromPier ? { ...target, fromPlatform: true } : target
-    // Aim inside the little pool rather than placing the float on the far lip.
-    const d = Math.min(...inlandPools.map(p => distance(target, p)))
-    if (d < nearest) { nearest = d; pool = target }
+// Use the same camera as the world, including free-look. Standalone callers only
+// need an angler. A weak key also keeps a discarded preview scene collectible.
+const views = new WeakMap<THREE.Scene, THREE.Camera>()
+export function setAnglingView(scene: THREE.Scene, camera: THREE.Camera) {
+  views.set(scene, camera)
+}
+
+export function clearBobberSightline(eye: Position, target: Position, floatHeight = .065) {
+  const steps = Math.max(1, Math.ceil(distance(eye, target) / .14))
+  for (let i = steps; i > 0; --i) {
+    const t = i / steps
+    const x = mix(eye.x, target.x, t), z = mix(eye.z, target.z, t)
+    const y = mix(eye.y, target.y + floatHeight, t)
+    // ground includes elevated boards, which obstructed() deliberately omits.
+    if (ground(x, z) + .025 >= y || obstructed(x, y, z)) return false
   }
-  return pool
+  return true
+}
+
+export function findCastTarget(player: Angler, mood: AnglingMood = 'day', camera?: THREE.Camera): AnglingTarget | null {
+  if (player.tools?.fishingRod === false || !canStand(player)) return null
+  const onBoat = aboard(player), platform = onFishingPlatform(player.x, player.z) && !onBoat
+  const yaw = platform ? Math.PI / 2 : player.yaw
+  const eye = { x: player.x, y: player.y + 1.72, z: player.z }
+  const lens = camera?.getWorldPosition(new THREE.Vector3())
+  const ndc = new THREE.Vector3()
+  let partlyVisible: AnglingTarget | null = null
+  // At the inland end the sightline must still clear the last plank on its
+  // descent to sea level. Send the float farther out over the deep shelf.
+  const deck = fishingPlatform.x + fishingPlatform.halfLength - player.x
+  const reach = platform ? Math.max(7.5, deck * 2 + 1.5) : 7.5
+  for (const turn of [0, .16, -.16, .32, -.32, .52, -.52]) {
+    const forward = heading(yaw + turn)
+    let pool: AnglingTarget | null = null, nearest = Infinity
+    for (let range = reach; range >= 2.5; range -= .25) {
+      const point = { x: player.x + forward.x * range, z: player.z + forward.z * range }
+      const target = anglingWaterAt(point, onBoat, mood)
+      if (!target || Math.abs(target.y - player.y) > 5) continue
+      if (!clearBobberSightline(eye, target)) continue
+      if (platform) target.fromPlatform = true
+      if (camera && lens) {
+        ndc.copy(target).project(camera)
+        if (Math.abs(ndc.x) > .94 || Math.abs(ndc.y) > .92 || Math.abs(ndc.z) > 1) continue
+        if (!clearBobberSightline(lens, target)) {
+          // A low rope can cover the waterline while the red hemisphere
+          // is still visible. Prefer every fully clear candidate first.
+          if (!partlyVisible && clearBobberSightline(lens, target, .061 + .14 * bobberScale))
+            partlyVisible = target
+          continue
+        }
+      }
+      if (target.area !== 'pool') return target
+      const d = Math.min(...inlandPools.map(p => distance(target, p)))
+      if (d < nearest) { nearest = d; pool = target }
+    }
+    if (pool) return pool
+  }
+  return partlyVisible
 }
 
 export function eligibleGyotakuSpecies(spot: AnglingSpot, records: GyotakuRecords = {}): GyotakuSpecies[] {
@@ -181,7 +221,7 @@ export function eligibleGyotakuSpecies(spot: AnglingSpot, records: GyotakuRecord
     else ids.push('aji')
     if (mood === 'sunset' && outer) ids.push('seahorse')
     if (mood === 'night') ids.push('jelly')
-    if (mood === 'day' && (area === 'torii' || ((area === 'reef' || pierFishing) && deep)) && gyotakuCount(records) >= 6) ids.push('dragon')
+    if ((mood === 'day' || mood === 'dawn') && (area === 'torii' || ((area === 'reef' || pierFishing) && deep)) && gyotakuCount(records) >= 6) ids.push('dragon')
   }
   return GYOTAKU_SPECIES.filter(species => ids.includes(species.id))
 }
@@ -206,6 +246,7 @@ export type AnglingEvent =
   | { type: 'catch'; message: string; catch: GyotakuCatch }
 
 export interface AnglingOptions {
+  camera?: () => THREE.Camera | undefined
   records?: unknown
   random?: Random
   onEvent?: (event: AnglingEvent) => void
@@ -223,12 +264,14 @@ export interface AnglingCast {
 export class AnglingController {
   readonly records: GyotakuRecords
   private readonly random: Random
+  private readonly camera?: AnglingOptions['camera']
   private readonly emit: (event: AnglingEvent) => void
   private current: AnglingCast | null = null
 
   constructor(options: AnglingOptions = {}) {
     this.records = restoreGyotakuRecords(options.records)
     this.random = options.random ?? Math.random
+    this.camera = options.camera
     this.emit = options.onEvent ?? (() => {})
   }
 
@@ -248,7 +291,7 @@ export class AnglingController {
 
   cast(player: Angler, mood: AnglingMood = 'day') {
     if (this.current || player.tools?.fishingRod === false) return false
-    const target = findCastTarget(player, mood)
+    const target = findCastTarget(player, mood, this.camera?.())
     if (!target) {
       this.emit({ type: 'blocked', message: aboard(player) && !stopped(player)
         ? '等小帆船停稳，再把浮标送出去吧。' : '站稳脚，朝着开阔的水面试试吧。' })
@@ -798,6 +841,7 @@ export function createAnglingSystem(scene: THREE.Scene, options: AnglingOptions 
   effectsBus?: AudioNode; trackCue?: TrackCue; rodTip?: THREE.Object3D
 } = {}) {
   const controller = new AnglingController({
+    camera: () => views.get(scene),
     ...options,
     onEvent(event) {
       options.onEvent?.(event)

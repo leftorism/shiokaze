@@ -1,4 +1,7 @@
 /** Terrain, paths and layout share one coordinate system. +X east, +Z south, metres. */
+import { LOTUS_BOUNCE_SITES } from '../game/v25Contracts'
+import { BACKCOUNTRY_NOTES } from '../game/v26Contracts'
+
 export interface Point { x: number; z: number }
 export interface Position extends Point { y: number }
 export const LIMIT = 550
@@ -40,9 +43,14 @@ function radialDepth(id: Island, x: number, z: number) {
     // southern shoulder of the estuary. Retain the headlands at the mouth.
     const coves = 31 * smooth(.33, 0, Math.abs(a + 2.34)) + 21 * smooth(.38, 0, Math.abs(a - 2.24)) +
       24 * smooth(.37, 0, Math.abs(a + 1.04))
-    offset = beach + capes - bay - coves + site.radius * folds * smooth(.03, .25, s)
+    // Put Bobo's sightline (18, 60) in open water, retaining the dry crab beach.
+    const shallows = 2.52 * smooth(.084, .10, a) * smooth(.151, .11, a)
+    offset = beach + capes - bay - coves - shallows + site.radius * folds * smooth(.03, .25, s)
   } else if (id === 'reef') {
-    offset = site.radius * folds
+    // Flare the two headlands inside the surveyed 27 m island's mesh.
+    // The north-west slot remains open for the bottle beach and skiffs.
+    const flare = smooth(.58, .95, s) * (dx < 0 ? 1 : .78)
+    offset = mix(site.radius * folds, 1.68 + .4 * Math.sin(7 * a + .8), flare)
   } else if (id === 'east') {
     const bay = dx < 0 ? 14 * smooth(.58, .08, Math.abs(c)) : 0
     offset = site.radius * folds * smooth(.16, .55, Math.abs(c)) - bay
@@ -60,7 +68,22 @@ export function shore(id: Island, x: number, z: number) {
   const depth = radialDepth(id, x, z)
   if (Math.abs(depth) >= gridStride(id)) return depth
   const measured = terrainHeight(x, z) / beachGrade(id, x, z)
-  return mix(measured, depth, smooth(.1, gridStride(id), Math.abs(depth)))
+  // Tight coves can move the mesh crossing more than 10 cm from the
+  // analytic shore on a metre grid. Keep that entire band mesh-accurate.
+  const stride = gridStride(id)
+  return mix(measured, depth, smooth(Math.max(.1, .2 * stride), stride, Math.abs(depth)))
+}
+
+// Reserve wide runs of uninterrupted sand. On these shores both the damp
+// skerries and the low scrub follow the same projecting capes.
+export const rockyCapes = {
+  main: [-27, 17, 93], spring: [-94, 28, 138], east: [-127, -49, 72],
+} as const
+export function onRockyCape(id: Island, x: number, z: number) {
+  if (id !== 'main' && id !== 'spring' && id !== 'east') return true
+  const site = islands[id], a = Math.atan2(x - site.x, z - site.z)
+  const reach = 13 + 4 * Math.sin(x * .42 + z * .19)
+  return rockyCapes[id].some(b => Math.abs(a - b * Math.PI / 180) * site.radius < reach)
 }
 
 export function islandAt(x: number, z: number): Island | null {
@@ -303,11 +326,20 @@ const flatPad = (p: Position, r: number): Pad => [p.x, p.z, p.y, r, r]
 const rockShelves: Pad[] = [
   [84, -97, 53, 2.5, 1.8], [-82, -139, 96, 1.6, 1.6],
   [-66, -199, 118, 2, 2], [-60, -201, 126, 2, 1.6],
-  [32, -152, 166, 3, 3], [32, -162, 174, 3, 4],
+  [32, -152, 166, 3, 3], [32, -161, 174, 3, 5],
   [246, 174, 45, 2.5, 2.5], ...cliffLedges.map(p => flatPad(p, 2)),
+  [246, 199, 65.6, 1.35, 1.2], // shallow spur above the fourth torii
 ]
 const fork = { x: 152, z: -148.5, y: 55 }
+// Small dry seats at the existing elevations. The waterfall pad is lifted
+// onto the bank above the pool, leaving the adjacent channel untouched.
+const lotusLevels = {
+  'lotus-1': 16.86, 'lotus-2': 54.4, 'lotus-3': 82.3,
+  'lotus-4': 30.4, 'lotus-5': 33.1, 'lotus-6': 38.41,
+}
 const pads: Pad[] = [
+  // Reading shelves at the existing grades of the two steep back slopes.
+  [-146, -194, 54.23, 1.8, 1.8], [288, 228, 58.92, 1.55, 1.55],
   ...Object.values(terraces), [-274, 98, 3, 1.75, 1],
   [-261, 96, 2, 2.1, 2], [280, 106, 5, 2.25, 2], [301, -122, 2, 2.25, 2],
   [290, -117, 2, 1.75, 1], [153, -152, 55, 1.8, 1.8], // level apron for the western chime
@@ -393,12 +425,349 @@ export function channel(x: number, z: number, course: Position[]) {
   }
   return { distance: Math.sqrt(nearest), level }
 }
+const allVerticalTiers = [...waterfallTiers, ...estuaryTiers]
+const isVerticalFall = (a: Position, b: Position) =>
+  allVerticalTiers.some(tier => tier.lip === a && tier.foot === b)
+
+type StreamTri = {
+  ax: number; ay: number; az: number
+  bx: number; by: number; bz: number
+  cx: number; cy: number; cz: number
+  invDet: number
+}
+let streamSurfaceQuery: ((x: number, z: number) => number | undefined) | undefined
+
+function buildStreamSurface() {
+  const widths = [2.18, 1.95, 2.26]
+  const joints = new Map<Position, { angle: number; width: number; foot: boolean }>()
+  for (const [i, { lip, foot }] of allVerticalTiers.entries()) {
+    const angle = Math.atan2(foot.x - lip.x, foot.z - lip.z), width = widths[i] ?? 2.16
+    joints.set(lip, { angle, width: i === 0 ? 2.26 : width, foot: false })
+    joints.set(foot, { angle, width: width * 1.11, foot: true })
+  }
+  const inFlume = (p: Point) => p.x <= -95 && p.z < -111
+  function bisectCrossing(p: Position, dx: number, dz: number, lo: number, hi: number, tolerance: number) {
+    while (hi - lo > tolerance) {
+      const mid = (lo + hi) * .5
+      if (terrainHeight(p.x + mid * dx, p.z + mid * dz) < p.y) lo = mid
+      else hi = mid
+    }
+    return (lo + hi) * .5
+  }
+  function bankAt(p: Position, dx: number, dz: number, halfWidth: number) {
+    const lo = halfWidth * .72, hi = halfWidth * 1.45
+    const height = (w: number) => terrainHeight(p.x + dx * w, p.z + dz * w) - p.y
+    let width = lo
+    if (height(lo) < 0) {
+      width = hi
+      for (let i = 1; i <= 8; i++) {
+        const end = mix(lo, hi, i / 8)
+        if (height(end) < 0) continue
+        width = bisectCrossing(p, dx, dz, mix(lo, hi, (i - 1) / 8), end, .00001)
+        break
+      }
+    }
+    return { x: p.x + width * dx, y: p.y, z: p.z + width * dz }
+  }
+  function sectionRows(course: Position[], nominalHalfWidth: number) {
+    return course.map((center, i) => {
+      const a = course[Math.max(0, i - 1)], b = course[Math.min(course.length - 1, i + 1)]
+      const dx = b.z - a.z, dz = a.x - b.x, len = Math.hypot(dx, dz)
+      const normal = len ? { x: dx / len, z: dz / len } : { x: 1, z: 0 }
+      return {
+        normal,
+        left: bankAt(center, normal.x, normal.z, nominalHalfWidth),
+        right: bankAt(center, -normal.x, -normal.z, nominalHalfWidth),
+      }
+    })
+  }
+  function subdivide(a: Position, b: Position, count: number) {
+    return Array.from({ length: count + 1 }, (_, i) => {
+      if (i === 0 || i === count) return i === 0 ? a : b
+      const t = i / count
+      return { x: mix(a.x, b.x, t), z: mix(a.z, b.z, t), y: mix(a.y, b.y, t) }
+    })
+  }
+  function refineCourse(course: Position[]) {
+    const rows = [course[0]]
+    for (let i = 1; i < course.length; i++) {
+      const a = course[i - 1], b = course[i]
+      if (joints.get(b)?.foot) { rows.push(b); continue }
+      const length = Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z)
+      const middle = terrainHeight((a.x + b.x) / 2, (a.z + b.z) / 2)
+      const bend = Math.abs(middle - .5 * (terrainHeight(a.x, a.z) + terrainHeight(b.x, b.z)))
+      const step = bend > .04 || Math.abs(a.y - b.y) > .24 * length ? .36 : .72
+      const count = Math.ceil(length / step)
+      for (let j = 1; j < count; j++) {
+        const t = j / count
+        rows.push({ x: mix(a.x, b.x, t), y: mix(a.y, b.y, t), z: mix(a.z, b.z, t) })
+      }
+      rows.push(b)
+    }
+    if (course !== westEstuary) return rows
+    const fixed = (p: Position) => joints.has(p) || allVerticalTiers.some(t => t.pool === p)
+    return rows.map((p, i) => {
+      if (!i || i === rows.length - 1 || fixed(p)) return p
+      let span = 1
+      while (i > span && i + span + 1 < rows.length && !fixed(rows[i - span]) && !fixed(rows[i + span]) &&
+        distance(p, rows[i - span]) < 1) span++
+      const a = rows[i - span], b = rows[i + span]
+      return { x: p.x * .6 + (a.x + b.x) * .2, y: p.y * .6 + (a.y + b.y) * .2, z: p.z * .6 + (a.z + b.z) * .2 }
+    })
+  }
+  function wetSpan(p: Position, dx: number, dz: number, span: number) {
+    const bed = (r: number) => terrainHeight(p.x + dx * r, p.z + dz * r)
+    if (bed(span) <= p.y + .0001) return span
+    let low = 0, high = span
+    for (let k = 0; k < 18; k++) {
+      const mid = (low + high) * .5
+      if (bed(mid) < p.y) low = mid
+      else high = mid
+    }
+    return low
+  }
+  type Row = {
+    p: Position; dx: number; dz: number; drop: boolean; lined: boolean
+    joint: { angle: number; width: number; foot: boolean } | undefined
+    left: number; right: number; leftFall: number; rightFall: number
+  }
+  function fitBanks(rows: Row[], size: number, grid: number) {
+    for (const side of ['left', 'right'] as const) {
+      const sign = side === 'left' ? 1 : -1
+      const fall = side === 'left' ? 'leftFall' : 'rightFall'
+      const excess = (a: Row, b: Row) => {
+        const fixedA = joints.has(a.p), fixedB = joints.has(b.p)
+        const ax = a.p.x + sign * a.dx * a[side], az = a.p.z + sign * a.dz * a[side]
+        const bx = b.p.x + sign * b.dx * b[side], bz = b.p.z + sign * b.dz * b[side]
+        let correction = 0
+        const check = (t: number) => {
+          const weight = fixedA ? t : fixedB ? 1 - t : 1
+          if (!weight) return
+          const y = mix(a.p.y - a[fall], b.p.y - b[fall], t)
+          const gap = y - terrainHeight(mix(ax, bx, t), mix(az, bz, t))
+          correction = Math.max(correction, (gap - .42) / weight)
+        }
+        const crossings = (start: number, end: number) => {
+          const lo = Math.min(start, end), hi = Math.max(start, end)
+          for (let q = (Math.floor(lo / grid) + 1) * grid; q < hi; q += grid) check((q - start) / (end - start))
+        }
+        check(0); check(.5); check(1)
+        crossings(ax, bx); crossings(az, bz); crossings(ax - az, bx - bz)
+        return correction
+      }
+      for (let i = 1; i < rows.length; i++) {
+        const a = rows[i - 1], b = rows[i]
+        if (b.drop) continue
+        let error = excess(a, b)
+        for (let j = 0; error > 0 && j < 36; j++) {
+          const wa = a[side], wb = b[side]
+          for (const row of [a, b]) {
+            if (!joints.has(row.p) && !row.lined && row[side] > size * .72 + .025) row[side] -= .025
+          }
+          const next = excess(a, b)
+          if (next >= error) { a[side] = wa; b[side] = wb; break }
+          error = next
+        }
+      }
+      for (const row of rows) {
+        if (joints.has(row.p)) continue
+        const r = sign * row[side]
+        row[fall] = Math.max(0, row.p.y - terrainHeight(row.p.x + row.dx * r, row.p.z + row.dz * r) - .42)
+      }
+      for (let i = 1; i < rows.length; i++) {
+        const a = rows[i - 1], b = rows[i]
+        if (b.drop) continue
+        const correction = excess(a, b)
+        if (!joints.has(a.p)) a[fall] += correction
+        if (!joints.has(b.p)) b[fall] += correction
+      }
+    }
+  }
+  const buckets = new Map<number, StreamTri[]>()
+  const cellSize = 2
+  const keyOf = (cx: number, cz: number) => cx * 8192 + cz
+  function addTri(ax: number, ay: number, az: number, bx: number, by: number, bz: number, cx: number, cy: number, cz: number) {
+    const f = Math.fround
+    ax = f(ax); ay = f(ay); az = f(az)
+    bx = f(bx); by = f(by); bz = f(bz)
+    cx = f(cx); cy = f(cy); cz = f(cz)
+    const det = (bz - cz) * (ax - cx) + (cx - bx) * (az - cz)
+    if (Math.abs(det) < 1e-9) return
+    const tri: StreamTri = { ax, ay, az, bx, by, bz, cx, cy, cz, invDet: 1 / det }
+    const x0 = Math.floor(Math.min(ax, bx, cx) / cellSize), x1 = Math.floor(Math.max(ax, bx, cx) / cellSize)
+    const z0 = Math.floor(Math.min(az, bz, cz) / cellSize), z1 = Math.floor(Math.max(az, bz, cz) / cellSize)
+    for (let gx = x0; gx <= x1; gx++) for (let gz = z0; gz <= z1; gz++) {
+      const k = keyOf(gx, gz)
+      let list = buckets.get(k)
+      if (!list) { list = []; buckets.set(k, list) }
+      list.push(tri)
+    }
+  }
+  function addRibbon(name: string, course: Position[], size: number) {
+    const path = refineCourse(course)
+    const sections = sectionRows(path, size)
+    const segments = 16, stride = segments + 1
+    const rows: Row[] = path.map((p, i) => {
+      const a = path[Math.max(0, i - 1)], b = path[Math.min(path.length - 1, i + 1)]
+      const joint = joints.get(p)
+      const drop = !!joint?.foot
+      const lined = name === 'Aqueduct' && inFlume(p)
+      let angle = Math.atan2(b.x - a.x, b.z - a.z)
+      let left = size, right = size
+      if (lined) left = right = .6
+      else if (!joint) {
+        const row = sections[i]
+        angle = Math.atan2(-row.normal.z, row.normal.x)
+        left = distance(p, row.left)
+        right = distance(p, row.right)
+        for (const [anchor, end] of joints) {
+          const d = distance(p, anchor)
+          if (d >= 2.7 || Math.abs(p.y - anchor.y) > 3) continue
+          const blend = 1 - smooth(0, 2.7, d)
+          angle += Math.atan2(Math.sin(end.angle - angle), Math.cos(end.angle - angle)) * blend
+          left = mix(left, end.width, blend)
+          right = mix(right, end.width, blend)
+        }
+      }
+      if (joint) { angle = joint.angle; left = right = joint.width }
+      const dx = Math.cos(angle), dz = -Math.sin(angle)
+      if (!joint && !lined) {
+        left = wetSpan(p, dx, dz, left)
+        right = wetSpan(p, -dx, -dz, right)
+      }
+      return { p, dx, dz, drop, lined, joint, left, right, leftFall: 0, rightFall: 0 }
+    })
+    fitBanks(rows, size, gridStride(course === mapleCreek ? 'autumn' : 'main'))
+    const xyz: number[] = []
+    for (const [i, row] of rows.entries()) {
+      const { p, dx, dz, drop, joint, left, right } = row
+      for (let j = 0; j <= segments; j++) {
+        const u = j * 2 / segments - 1, width = u < 0 ? right : left
+        const shelf = !joint && width > 1.25 * size
+        const reach = shelf ? Math.sign(u) * (Math.abs(u) <= .75
+          ? size * Math.abs(u) / .75 : mix(size, width, (Math.abs(u) - .75) * 4)) : width * u
+        const k = xyz.length / 3
+        const fall = j === 0 ? row.rightFall : j === segments ? row.leftFall : 0
+        xyz.push(p.x + dx * reach, p.y - fall, p.z + dz * reach)
+        if (i && j && !drop) {
+          for (const [i0, i1, i2] of [[k - stride - 1, k - 1, k], [k, k - stride, k - stride - 1]] as const) {
+            addTri(xyz[3 * i0], xyz[3 * i0 + 1], xyz[3 * i0 + 2],
+              xyz[3 * i1], xyz[3 * i1 + 1], xyz[3 * i1 + 2],
+              xyz[3 * i2], xyz[3 * i2 + 1], xyz[3 * i2 + 2])
+          }
+        }
+      }
+    }
+  }
+  function addImpactFoam(foot: Position, width: number, depth: number) {
+    const cx = foot.x, cy = foot.y, cz = foot.z
+    const ring: [number, number, number][] = []
+    for (let i = 0; i < 48; i++) {
+      const a = i * Math.PI / 24, dx = Math.cos(a), dz = Math.sin(a)
+      const r = 1 + .035 * Math.cos(5 * a) + .038 * Math.sin(9 * a)
+      ring.push([cx + dx * width * r, cy, cz + dz * depth * r])
+    }
+    for (let i = 0; i < 48; i++) {
+      const p1 = ring[i], p2 = ring[(i + 1) % 48]
+      addTri(cx, cy, cz, p2[0], p2[1], p2[2], p1[0], p1[1], p1[2])
+    }
+  }
+  let upstream: Position = springSource
+  for (const { lip, foot, pool: basin } of waterfallTiers) {
+    addRibbon('BambooCreek', subdivide(upstream, lip, 12), 2.16)
+    addRibbon('Runout', subdivide(foot, basin, 7), 2.1)
+    addImpactFoam(foot, 2.56, 2.28)
+    upstream = basin
+  }
+  addRibbon('Aqueduct', aqueductPath, 2.12)
+  addRibbon('MapleCreek', mapleCreek, 2.14)
+  if (westEstuary.length > 1) {
+    addRibbon('WestEstuary', westEstuary, 2.16)
+    for (const { foot } of estuaryTiers) addImpactFoam(foot, 2.7, 2.3)
+  }
+  return (x: number, z: number) => {
+    const list = buckets.get(keyOf(Math.floor(x / cellSize), Math.floor(z / cellSize)))
+    if (!list) return
+    let best: number | undefined
+    for (let i = 0; i < list.length; i++) {
+      const t = list[i]
+      const u = ((t.bz - t.cz) * (x - t.cx) + (t.cx - t.bx) * (z - t.cz)) * t.invDet
+      if (u < -1e-6 || u > 1 + 1e-6) continue
+      const v = ((t.cz - t.az) * (x - t.cx) + (t.ax - t.cx) * (z - t.cz)) * t.invDet
+      if (v < -1e-6 || u + v > 1 + 1e-6) continue
+      const y = u * t.ay + v * t.by + (1 - u - v) * t.cy
+      if (best === undefined || y > best) best = y
+    }
+    return best !== undefined && best > terrainHeight(x, z) + 1e-4 ? best : undefined
+  }
+}
+
+// Unified creek sampler for physics water level, drift current, footsteps and
+// ripples. Queries the exact triangulated stream & splash surface rendered by
+// propBuilders (adaptive wet banks + 0.6m mill flume narrowing, excluding the
+// vertical free-fall waterfall curtains).
+export function creekFlowAt(x: number, z: number): { velocity?: Point; level?: number } | undefined {
+  const main = x >= -195 && x <= -47 && z >= -171 && z <= -87
+  if (!main && !(x >= 251 && x <= 270 && z >= 89 && z <= 180)) return
+  streamSurfaceQuery ??= buildStreamSurface()
+  const level = streamSurfaceQuery(x, z)
+  const course = main ? westCreek : mapleCreek
+  let velNearest = 3.4 ** 2, velocity: Point | undefined
+  for (let i = 1; i < course.length; i++) {
+    const a = course[i - 1], b = course[i]
+    if (isVerticalFall(a, b)) continue
+    const dx = b.x - a.x, dz = b.z - a.z
+    const l2 = dx * dx + dz * dz
+    if (!l2) continue
+    const t = clamp(((x - a.x) * dx + (z - a.z) * dz) / l2, 0, 1)
+    const d2 = (x - a.x - t * dx) ** 2 + (z - a.z - t * dz) ** 2
+    if (d2 <= velNearest) {
+      velNearest = d2
+      const speed = .75 / Math.sqrt(l2)
+      velocity = { x: dx * speed, z: dz * speed }
+    }
+  }
+  if (velocity) {
+    const point = { x, z }
+    for (const { lip } of allVerticalTiers) {
+      const ease = smooth(6, 9, distance(point, lip))
+      velocity.x *= ease
+      velocity.z *= ease
+    }
+    // The deck and side rails are solid. Ease an idle swimmer to a stop
+    // upstream rather than pushing them under a bridge on every tick.
+    for (const bridge of bridges) {
+      if (Math.abs(x - bridge.x) > bridge.span / 2 || (bridge.z - z) * velocity.z <= 0) continue
+      const ease = smooth(1.36, 2.2, Math.abs(z - bridge.z))
+      velocity.x *= ease
+      velocity.z *= ease
+    }
+  }
+  if (!velocity && level === undefined) return
+  return { velocity, level }
+}
+
+// Sample flowing water independently of the swimming surface and bridge decks.
+export function creekWaterAt(x: number, z: number): number | undefined {
+  return creekFlowAt(x, z)?.level
+}
+export function effectiveWaterAt(x: number, z: number): number | undefined {
+  if (bridgeDeck(x, z) !== undefined) return
+  const still = waterSurfaceAt(x, z)
+  const creek = creekWaterAt(x, z)
+  if (still === undefined) return creek
+  if (creek === undefined) return still
+  return Math.max(still, creek)
+}
 function springBowl(h: number, x: number, z: number, source: typeof springSource) {
   const dx = x - source.x, dz = z - source.z, r = Math.hypot(dx, dz)
   if (r > 13) return h
   const back = -dx * Math.sin(source.grottoYaw) - dz * Math.cos(source.grottoYaw)
   const wall = smooth(source.radius - .3, source.radius + 1.8, back) * (1 - smooth(8, 13, r))
-  const bank = mix(source.y + .46, h, smooth(source.radius, source.radius + 3, r))
+  // Widen the western fishing ledge below the torii gorge. Keep the
+  // angler's line above the bank as it descends to the spring.
+  const ledge = source === mapleSpring ? 2 * smooth(-2, -4, dx) * smooth(3.5, 1, Math.abs(dz)) : 0
+  const bank = mix(source.y + .46, h, smooth(source.radius + ledge, source.radius + ledge + 3, r))
   const bottom = source.y - mix(1.3, .36, smooth(.9, 2.1, r))
   const bowl = mix(bottom, bank, smooth(source.radius * .75, source.radius + .24, r))
   return Math.max(bowl, mix(bowl, source.y + 13, wall))
@@ -468,6 +837,14 @@ function cutStream(id: Island, x: number, z: number, h: number) {
       const apron = .42 * smooth(-120, -117, z) * smooth(-96, -93, x)
       const blend = Math.max(smooth(-95, -97, x), smooth(3.1 + apron, 3.55 + apron, runoff.distance))
       h = mix(Math.min(h, shelf), h, blend)
+    }
+    // Smooth the dry east shoulder of the mill falls. The nearest-channel
+    // bends used to alternate between a vertical lip and a backwards grade
+    // on adjacent triangles. Leave the bed and the wet banks untouched.
+    if (x >= -85 && x <= -79 && z <= -117 && z >= -125 && d > 3.1) {
+      const rib = 75.3 + Math.min(4, -117 - z) * 1.78 + .18 * clamp(-121 - z, 0, 2)
+      const mask = smooth(3.1, 3.5, d) * smooth(-79, -81, x) * smooth(-125, -123, z)
+      h = mix(h, rib, mask)
     }
     for (const { pool } of westPools) {
       const r = Math.hypot(x - pool.x, z - pool.z)
@@ -545,6 +922,74 @@ function harbor(x: number, z: number, h: number) {
   return h
 }
 
+// Keep the glide fan level through z=15. A walkable apron meets a single
+// 2.59 m face, then two full metres of flat footing before the tea road.
+function meadowRise(x: number, z: number, h: number) {
+  const shelf = steps[steps.length - 1].y - .28 * smooth(38, 60, x)
+  const east = smooth(82, 74, x)
+  const path = smooth(4, 8, z) * smooth(15, 11, z)
+  h = mix(h, shelf, smooth(35, 39, x) * east * path)
+  // Ease the final step into the toe, so the 32 cm grip probe finds
+  // the wall itself before the next footfall becomes too steep to walk.
+  const apron = Math.min(shelf - 2.59, 3.8 + 1.05 * (15 - z))
+  const tea = 15 + .14 * (x - 68)
+  const rise = z > 10 ? mix(shelf, apron, Math.min(1, z - 10)) :
+    mix(shelf, tea, clamp((8 - z) / 8, 0, 1))
+  return mix(h, rise, smooth(54, 62, x) * east * smooth(0, 2, z))
+}
+
+function cedarRibs(x: number, z: number) {
+  // Work in the climber's frame. Leave a clear strip through both landings.
+  const ledge = cliffLedges[3], sx = x - ledge.x, sz = z - ledge.z
+  const across = sx * Math.cos(ledge.yaw) + sz * Math.sin(ledge.yaw)
+  const along = sx * Math.sin(ledge.yaw) - sz * Math.cos(ledge.yaw)
+  const side = Math.abs(across)
+  const mask = smooth(2.3, 4.7, side) * smooth(11, 6, side) * smooth(-4, 1, along) * smooth(16, 11, along)
+  const bed = along + .35 * across + .5 * Math.sin(.9 * across)
+  return mask * (2.1 * smooth(2.7, .6, Math.abs(bed - 2)) + 3.2 * smooth(3.3, .85, Math.abs(bed - 8)))
+}
+
+function reefRelief(x: number, z: number, depth: number, sand: number) {
+  const { t, r, y } = reefSurvey(x, z)
+  const dx = x - islands.reef.x, dz = z - islands.reef.z
+  const warp = .57 * Math.sin(.52 * dx + .24 * dz) + .34 * Math.cos(.64 * dz)
+  const bed = depth + warp * smooth(0, 4, depth)
+  const lower = mix(sand, 1.85, smooth(.45, 1.85, bed))
+  const shelves = mix(lower, 5.7 + warp, smooth(2.3, 4.4, bed))
+  // Two tapering spurs break the skyline at different heights. The inner
+  // plateau still supports the lookout, telescope and keeper's hut.
+  const west = smooth(10, 0, Math.abs(dz + 4 + .48 * (dx + 21))) * smooth(-9, -21, dx)
+  const south = smooth(8, 0, Math.abs(dx + 7 - .26 * (dz - 20))) * smooth(11, 20, dz)
+  const shoulder = 4.8 * west + 3.2 * south
+  // Basalt joints fan out from the cap. Vary both the bearing and the
+  // reach of each rib, so the two wave benches never form concentric rings.
+  const a = Math.atan2(dx, dz)
+  const fold = Math.sin(7 * a + .18 * r) + .61 * Math.sin(11 * a - .09 * r) + .28 * Math.cos(19 * a)
+  const rib = 2.8 * smooth(-.8, 1.35, fold) - 1.65 * smooth(-.4, -1.5, fold)
+  const rock = bed + (shoulder + rib * smooth(0, 4, Math.abs(dx) + Math.max(0, -dz))) * smooth(2, 6, bed)
+  const bench = 16.7 + 2.7 * Math.sin(3 * a + .7) + warp
+  const middle = mix(shelves, bench, smooth(5.35, 8.65, rock))
+  const crest = mix(middle, 35, smooth(9.35, 13.6, rock))
+  // The intact inner cap carries the scope, watch hut and upper landing.
+  // Recess the rock between the rooted stacks. Keep the inner cap intact,
+  // with an uneven descending shoulder instead of a continuous drum.
+  const taper = mix(35, shelves, smooth(13.7, 23.65 + .73 * rib + .43 * shoulder, r))
+  const shoulderHeight = mix(35, crest, smooth(13.4, 16.85, r))
+  let cliff = mix(Math.min(taper, shoulderHeight), shoulderHeight, .83 * west)
+  // Buttress the stairs on the inside. Taper the rock away seaward of
+  // the knee braces, rising to meet the last plank on the south-east spur.
+  const boardwalk = smooth(.55, 2.45, depth) * smooth(-.1, 0, t) * smooth(1.19, 1.045, t)
+  const support = y * smooth(25.1 + .44 * rib, 21.3, r)
+  cliff = mix(cliff, Math.max(cliff, support), boardwalk)
+  const exit = smooth(.55, 2.45, depth) * smooth(.94, .99, t) * smooth(1.16, 1.04, t) * smooth(26.4, 23.3, r)
+  cliff = mix(cliff, 35, exit)
+  const landing = smooth(-.2, -.095, t) * smooth(.06, 0, t) * smooth(16, 20, r)
+  const beach = mix(cliff, Math.min(.64, sand), landing)
+  const cut = smooth(-.025, -.01, t) * smooth(1.085, 1.04, t) * smooth(20, 21.45, r)
+  const under = Math.min(beach, y - .32 * smooth(-.025, -.01, t))
+  return mix(beach, mix(under, 35, smooth(1, 1.027, t) * smooth(25.5, 24.5, r)), cut * smooth(.05, 1.1, depth))
+}
+
 // A single sand gradient through sea level on both sides of each mesh edge.
 // The two outlets have a gentler submerged sill under the last few centimetres
 // of flowing water. A zero-height clamp here would create a false tidal flat.
@@ -564,30 +1009,38 @@ function sample(id: Island, x: number, z: number) {
   const grade = beachGrade(id, x, z)
   if (depth < 0) return seaFloor(depth, grade)
   const sand = depth * grade
-  if (id === 'reef') {
-    const lip = 5 + 1.4 * Math.sin(x * .61 + z * .34) + .85 * Math.cos(z * .81)
-    const cliff = mix(sand, islands.reef.peak, smooth(.5, lip, depth))
-    const { t, r, y } = reefSurvey(x, z)
-    // Cut a bench below the boards, retaining the cliffs on both sides.
-    const landing = smooth(-.2, -.095, t) * smooth(.06, 0, t) * smooth(16, 20, r)
-    const beach = mix(cliff, Math.min(.64, sand), landing)
-    const cut = smooth(-.025, -.01, t) * smooth(1.085, 1.04, t) * smooth(20, 21.45, r)
-    const bed = Math.min(beach, y - .32 * smooth(-.025, -.01, t))
-    return mix(beach, mix(bed, 35, smooth(1, 1.027, t) * smooth(25.5, 24.5, r)), cut * smooth(.05, 1.1, depth))
-  }
+  if (id === 'reef') return reefRelief(x, z, depth, sand)
   if (depth <= 1.5) return sand
   let h = relief(id, x, z, depth)
   if (id === 'main' && z > -40) h = harbor(x, z, h)
   const lane = road(x, z)
   h = mix(lane.height, h, smooth(2.25, shoulder, lane.distance))
+  if (id === 'main' && x > 35 && x < 82 && z > 0 && z <= 15) h = meadowRise(x, z, h)
+  if (id === 'main' && x > -80 && x < -54 && z > -214 && z < -186)
+    h += cedarRibs(x, z) * smooth(2.25, 5, lane.distance)
   const shoulderWidth = mix(2, 6, smooth(2.25, 5, lane.distance))
   for (const pad of padBuckets.get(roadCellKey(cell(x), cell(z))) ?? []) {
     const [cx, cz, y, halfX, halfZ] = pad
-    const margin = Math.max(Math.abs(x - cx) - halfX, Math.abs(z - cz) - halfZ)
+    const isSummit = pad === terraces.summit
+    const isHighShelf = cx === 32 && (cz === -161 || cz === -152)
+    const isCamp = cx === 22 && cz === -139
+    const margin = isSummit
+      ? Math.hypot(Math.max(0, Math.abs(x - cx) - (halfX - 3.2)), Math.max(0, Math.abs(z - cz) - (halfZ - 2.8))) - 2.8
+      : isHighShelf || isCamp
+        ? Math.hypot(Math.max(0, Math.abs(x - cx) - (halfX - 1.8)), Math.max(0, Math.abs(z - cz) - (halfZ - 1.8))) - 1.8
+        : Math.max(Math.abs(x - cx) - halfX, Math.abs(z - cz) - halfZ)
     if (margin >= shoulderWidth) continue
-    // Rock faces must be steep enough to grip, without softening the shelf below.
-    const apron = rockShelves.includes(pad) ? 1.45 : shoulderWidth
+    // Feather the uphill backs of the eagle crag shelves into the mountain,
+    // leaving their south-facing climbing edges steep.
+    const apron = isHighShelf ? mix(1.45, 5.8, smooth(0, 2, cx - x)) :
+      rockShelves.includes(pad) ? 1.45 : isSummit ? Math.max(shoulderWidth, 4.8) : shoulderWidth
     if (margin < apron) h = mix(y, h, smooth(.25, apron, margin))
+  }
+  // The summit's southwest spur leans west towards the Jizo, rolling
+  // away to meet the lower cedar trail beyond its rounded rim.
+  if (id === 'main' && x > -7 && x < 20 && z > -163 && z < -136) {
+    const v = z + 151, u = x - 7 + .28 * v
+    h = mix(180, h, smooth(.74, 1.98, Math.hypot(u / 5.7, v / 5)))
   }
   if (id === 'main' && x >= 35 && x <= 52 && Math.abs(z - flagZ) < 9) {
     const ramp = mix(7.5, 3.8, smooth(35, 46, x))
@@ -595,6 +1048,12 @@ function sample(id: Island, x: number, z: number) {
   }
   if (id === 'autumn' && x >= 339 && x <= 357 && Math.abs(z - 170) < 2.5)
     h = Math.min(h, mix(1.6, 1.32, smooth(339, 340, x)))
+  if (id === 'autumn' && x > 283 && x < 319 && z < 126) {
+    // Round the projecting corner of the gallery with a single foreshore
+    // grade, instead of intersecting a square terrace and a diagonal road.
+    const bay = smooth(18, 7, Math.abs(x - 301)) * smooth(17, 6, Math.abs(z - 109))
+    h = mix(h, mix(Math.min(2, depth * .34), terraces.gallery[2], smooth(4, 16, depth)), bay)
+  }
   if (id === 'spring') {
     const r = Math.hypot(x - onsenSource.x, z - onsenSource.z)
     h = mix(onsenSource.y, h, smooth(.9, 1.8, r))
@@ -603,6 +1062,13 @@ function sample(id: Island, x: number, z: number) {
   // so the forest's neighbouring slope and seeded clearings stay unchanged.
   if (Math.abs(x - fork.x) <= 1 && Math.abs(z - fork.z) <= .5) h = fork.y
   h = cutStream(id, x, z, h)
+  for (const site of LOTUS_BOUNCE_SITES) {
+    if (site.island !== id || Math.abs(x - site.x) >= 2.5 || Math.abs(z - site.z) >= 2.5) continue
+    const d = Math.hypot(x - site.x, z - site.z)
+    // At the maple bridge the shallow stream bank starts a metre away.
+    const weight = site.id === 'lotus-5' ? smooth(1.01, 1.4, d) : smooth(1.42, 2.5, d)
+    h = mix(lotusLevels[site.id], h, weight)
+  }
   if (id === 'autumn' && Math.abs(x - 267) <= 2 && Math.abs(z - 105) <= 1) h = 3.4
   if (id === 'autumn' && Math.abs(x - 275) <= 3 && Math.abs(z - 155) <= 2.5) h = 34
   return mix(sand, clamp(h, .08, islands[id].peak), smooth(1.5, 3.5, depth))
@@ -688,6 +1154,9 @@ export const fishingBerths = [
 ]
 export const seaGate = { x: 67, z: 127 }
 export const seaArch = { x: -72, z: 125, clearance: 9 }
+// The one-way upper landing used by PlayerPhysics. A two-coordinate floor
+// query must still see open water for a boat or a low glide through the arch.
+const crownY = 13.21
 export const arch = seaArch
 export const seaArchPillars = [-1, 1].map(side => ({ x: seaArch.x + side * 7, z: seaArch.z, radius: 2.4 }))
 export function onPier(dock: Dock, x: number, z: number, extra = 0) {
@@ -733,10 +1202,13 @@ export const songbo = { ...anchor(spawn.x + Math.sin(spawnYaw) * 4.8, spawn.z - 
 // A wide clockwise arc over the eastern cliffs, the bay and the white arch.
 export const homewardRings: Position[] = [
   { x: lookout.x, y: 160, z: -115 }, { x: 246, y: 126.5, z: 80 },
-  { x: 60, y: 80, z: 311 }, { x: -174.5, y: 42, z: 250 }, { ...seaArch, y: 16 },
+  // Start banking over open water before the western turn, keeping the
+  // final beacon over the actual opening and in line with the pier.
+  { x: 78, y: 80, z: 327 }, { x: -166, y: 38.2, z: 224 }, { ...seaArch, y: 16 },
 ]
 export const flightHill = { ...anchor(35, flagZ), yaw: Math.PI / 2 }
 export const sunflowerMeadow = { ...anchor(74, flagZ), halfWidth: 23, halfDepth: 8 }
+export const meadowClimbAnchor = anchor(68, 9)
 export const tutorial = { spawn, songbo, berth: docks[0].berth, flag: flightHill, meadow: sunflowerMeadow, steps }
 
 // The dialogue system and the scenery generator must use exactly the same sites.
@@ -807,7 +1279,8 @@ function roofLevel(site: typeof blockers[number], x: number, z: number) {
 }
 
 export const breakwater = anchor(-9, 52)
-export function walkingSurface(x: number, z: number) {
+export function walkingSurface(x: number, z: number, footY?: number) {
+  if (footY !== undefined && footY >= crownY - .08 && overArch(x, z)) return crownY
   for (const b of blockers) {
     const inside = b === tower ? Math.hypot(x - b.x, z - b.z) <= 1.84 :
       Math.abs(x - b.x) <= b.width / 2 && Math.abs(z - b.z) <= b.depth / 2
@@ -911,6 +1384,7 @@ function intersects(b: Obstacle, a: Point, dx: number, dz: number) {
 }
 function clearOfRoutes(b: Obstacle) {
   if (protectedSites.some(p => relative(b, p.x, p.z) <= 1) || relative(b, spawn.x, spawn.z) <= 1) return false
+  if (intersects(b, steps[steps.length - 1], 33, 0) || intersects(b, { x: 68, z: 0 }, 0, 18)) return false
   for (const { start, dx, dz } of climbs) if (intersects(b, start, dx, dz)) return false
   const nearby = buckets.get(roadCellKey(cell(b.x), cell(b.z)))
   return !nearby?.some(seg => intersects(b, seg, seg.dx, seg.dz))
@@ -930,11 +1404,14 @@ export interface Trunk extends Position {
   scale: number; name?: string
   sections?: readonly (Point & { low: number; high: number; radius: number })[]
 }
+// Leave shoulder room when sliding under the wind-bent forks of coastal
+// pines. Use the same clearance for planting and for live collision.
+const trunkClearance = (tree: Trunk) => tree.name === 'CoastalPine' ? .5 : .34
 // Reject a sapling if a low fork would need to lose its collision to keep
 // a trail, climbing line or resident accessible.
 export function trunkFits(tree: Trunk) {
   return tree.sections?.every(s => s.low > tree.y + 1.55 ||
-    clearOfRoutes(volume(s, s.low - 1.55, s.high - .08, s.radius + .34))) ?? true
+    clearOfRoutes(volume(s, s.low - 1.55, s.high - .08, s.radius + trunkClearance(tree)))) ?? true
 }
 export function registerTrunks(trees: readonly Trunk[]) {
   trunks.clear()
@@ -949,7 +1426,7 @@ export function registerTrunks(trees: readonly Trunk[]) {
   for (const tree of trees) {
     if (tree.sections) {
       for (const section of tree.sections) {
-        const r = Math.min(section.radius + .34, road(section.x, section.z).distance - .15)
+        const r = Math.min(section.radius + trunkClearance(tree), road(section.x, section.z).distance - .15)
         if (r <= 0) continue
         const b = volume(section, section.low - 1.55, section.high - .08, r)
         if (clearOfRoutes(b)) insert(trunks, b)
@@ -973,10 +1450,18 @@ export function registerRock(site: Point, rx: number, rz: number, yaw: number, s
   const b = volume(site, stone.low - 1.55, stone.high - .08, rx + .26, rz + .26, yaw)
   b.round = !tea
   if (!clearOfRoutes(b) || deckMargin(b.x, b.z) <= Math.max(b.w, b.d)) return false
+  // The stairs are a winding deck, so check the full boulder footprint
+  // against a continuous strip instead of only filtering its origin.
+  if (Math.abs(b.x - islands.reef.x) < 34 && Math.abs(b.z - islands.reef.z) < 34) {
+    // A tall inward-leaning stack can underpin the deck. Test the actual
+    // stone above the planks through a continuous strip of overlapping discs.
+    if (Math.abs(distance(b, islands.reef) - reefRadius) < 1.65 + Math.hypot(b.w, b.d) &&
+        reefStairs.some(p => stone.high >= p.y - .26 && stone.contact(p.x, p.z, p.y - .26, stone.high, 1.65))) return false
+  }
   // A shelf may extend metres beyond its origin. Keep its full horizontal
   // projection clear of the walk-through pavilions, including their eaves.
   if (pavilionPosts.some(({ site, half, depth }) =>
-    Math.abs(b.x - site.x) <= half + .66 + Math.abs(b.c) * rx + Math.abs(b.s) * rz &&
+    stone.high > site.y - .2 && Math.abs(b.x - site.x) <= half + .66 + Math.abs(b.c) * rx + Math.abs(b.s) * rz &&
     Math.abs(b.z - site.z) <= depth + .64 + Math.abs(b.s) * rx + Math.abs(b.c) * rz)) return false
   // The beach path from the ball court reaches the port west of the inn.
   // It isn't part of the summit trail, but is a playable homecoming approach.
@@ -1018,13 +1503,13 @@ export function atTeaRest(at: Position) {
 export function safeFooting(x: number, y: number, z: number) {
   if (activeFirstBuds && atTeaRest({ x, y, z })) return false
   if (postalHull && onHull(postalHull, x, z)) return false
-  if (y <= 0 || (waterSurfaceAt(x, z) ?? -Infinity) - y >= .35 || obstructed(x, y, z)) return false
+  if (y <= 0 || (effectiveWaterAt(x, z) ?? -Infinity) - y >= .35 || obstructed(x, y, z)) return false
   const hit = stoneColumn(x, z), rock = hit.top === y
   if (rock ? hit.normalY < .8 : y === terrainHeight(x, z) && terrainNormalY(x, z) < .72) return false
   // Reject tips, unsupported lips and narrow gaps, even on flat triangles.
   for (const [u, v] of rim) {
     const px = x + .34 * u, pz = z + .34 * v
-    const floor = walkingSurface(px, pz)
+    const floor = walkingSurface(px, pz, y)
     if (Math.abs(floor - y) > (rock ? .21 : .34)) return false
   }
   return true
@@ -1178,12 +1663,31 @@ export function navigable(x: number, z: number, yaw = 0) {
 }
 
 export const board = anchor(-3, 52)
-export const trialSigns = { regatta: anchor(4, 54), skyglide: anchor(21, -156) }
+export const trialSigns = { regatta: anchor(14.5, 56.8), skyglide: anchor(21, -156) }
 export const easels = [
   { name: '汐见夏港', ...anchor(9, 53) }, { name: '紫阳花崖', ...originalEasel },
   { name: '竹林水车', ...anchor(-117, -103) }, { name: '樱见汤岛', ...anchor(-250, 210) },
   { name: '红叶岚岛', ...anchor(250.5, 192.2) }, { name: '云顶神乐台', ...anchor(7, -156) },
+  { name: '白鸥灯台', ...anchor(-6, 284) }, { name: '鸣砂风车', ...anchor(330, -83) },
 ]
+export const lotusPads = LOTUS_BOUNCE_SITES.map(site => ({ ...site, ...anchor(site.x, site.z) }))
+
+// Publish pickup centres (not sole heights). Preserve the three original
+// offsets, including the authored top step rather than the sampled triangle.
+function fruitAt<T extends string>(id: T, p: Position, height = 1) {
+  return { id, x: p.x, y: p.y + height, z: p.z }
+}
+export const worldFruitSites = [
+  fruitAt('fruit-1', steps[steps.length - 1], .94),
+  fruitAt('fruit-8', buildings.cave, 1.1),
+  fruitAt('fruit-9', anchor(298, -82)),
+  fruitAt('fruit-10', anchor(-84, -137)),
+  fruitAt('fruit-11', { x: seaArch.x + 4, z: seaArch.z, y: crownY }),
+  fruitAt('fruit-12', anchor(-26, 275)),
+  fruitAt('fruit-13', anchor(346, -87)),
+  fruitAt('fruit-14', anchor(-261, 202)),
+  fruitAt('fruit-15', anchor(246, 199)),
+] as const
 export const sunbeams = [anchor(-53, -205), anchor(76, -226), anchor(27, -135), anchor(40, -209)]
 export const lanterns = [anchor(-67, -184), anchor(0, -229), anchor(81, -187), anchor(-17, -154), anchor(42, -212)]
 export const sources = [
@@ -1224,6 +1728,7 @@ export const waystones = [
   { ...anchor(-291, 121.5), text: '一片小小的樱花瓣，坐着溪水，先我到了海边。' },
   { ...anchor(93, -53), text: '沿石垣往西走，过紫阳花坡再折向东，就能到见晴台。' },
   { ...anchor(-67, -179), text: '雾里跟着石灯笼走。金色的木漏日能晒干翅尖的露水。' },
+  ...BACKCOUNTRY_NOTES.map(n => ({ ...anchor(n.x, n.z), text: n.text })),
 ]
 export const trailMarkers = [buildings.post, buildings.tea, lookout, buildings.mill, buildings.cave,
   sunbeams[1], buildings.tower, buildings.bath, buildings.glass, buildings.court]
@@ -1264,6 +1769,7 @@ export const islandStops = {
   organ: anchor(292, -84), windsock: anchor(298, -89),
 }
 export const watchHut = anchor(-14, 265)
+export const summitJizo = anchor(5, -149)
 export const gullPerch = anchor(-24, 257)
 export const sketchMat = anchor(298, -80.75)
 export const prayerLamps = [anchor(-301, 126.5), anchor(-291, 126.5)]
@@ -1274,15 +1780,16 @@ export const pavilionPosts = [
   { site: islandStops.chimes, half: 4.1, depth: 1.3 },
 ]
 function outerClearing(x: number, z: number) {
+  if ((x >= 61 && x <= 77 && z >= 0 && z <= 17) || (x >= 35 && x <= 69 && Math.abs(z - 10) < 2.4)) return true
   if (Math.abs(x - islands.reef.x) < 32 && Math.abs(z - islands.reef.z) < 32) {
     const { t, r } = reefSurvey(x, z)
-    if (r >= 19 && t >= -.19 && t <= 1.09) return true
+    if (r >= 19 && r < 26 && t >= -.19 && t <= 1.09) return true
   }
   return onFishingPlatform(x, z, 2) || pavilionPosts.some(p => Math.abs(p.site.x - x) < p.half + 1 &&
     Math.abs(p.site.z - z) < p.depth + 1) || Math.hypot(x - windmill.x, z - windmill.z) < 4
 }
-const protectedSites = [...Object.values(residentSites), braveMomo, teaRest]
-const scatterExclusions = [sketchMat, ...Object.values(islandStops), ...prayerLamps, ...organPipes, ...winds, ...signs, ...Object.values(trialSigns), ...easels, originalEasel, railEasel]
+const protectedSites = [...Object.values(residentSites), braveMomo, teaRest, ...lotusPads, ...worldFruitSites]
+const scatterExclusions = [...BACKCOUNTRY_NOTES, summitJizo, sketchMat, ...Object.values(islandStops), ...prayerLamps, ...organPipes, ...winds, ...signs, ...Object.values(trialSigns), ...easels, originalEasel, railEasel]
 export function clearOfProps(x: number, z: number) {
   return !outerClearing(x, z) && !scatterExclusions.some(p => (p.x - x) ** 2 + (p.z - z) ** 2 < 2.5 ** 2)
 }
@@ -1433,7 +1940,6 @@ for (let i = 0; i < reefStairs.length - 1; i += 5) {
 }
 for (const side of [-1, 1]) solid(offset(fishingPlatform, 0, side * 1.65), .92, 9, .32)
 solid(offset(fishingPlatform, 6.8, 1.02), .85, .93, .5)
-for (const p of waystones) solid(p, 1.48, .61)
 solid(flightHill, 4.27, .36)
 solid(camp, 1.36, .94)
 for (const rack of [fisheryRack, ...harbors.map(h => h.rack)])
@@ -1472,6 +1978,15 @@ export function syncStoryFixtures(brave: boolean, teaVisible: boolean, firstBuds
   if (teaVisible) parasol(teaSeat, .84, -.6, story)
 }
 syncStoryFixtures(false, true, false)
+
+for (const p of waystones) {
+  // Check before inserting the statue's own collision. fixture() also checks
+  // its entire footprint against trails, climbs and residents.
+  if (BACKCOUNTRY_NOTES.some(n => n.text === p.text) &&
+      (!validateGrounding(p.x, p.z, .55, .22).ok || !safeFooting(p.x, p.y, p.z)))
+    throw new Error(`Unsafe reading shelf at ${p.x}, ${p.z}`)
+  solid(p, 1.48, .61)
+}
 
 export function reserved(point: Point, id: Island) {
   const { x, z } = point

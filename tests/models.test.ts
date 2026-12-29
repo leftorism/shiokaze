@@ -168,11 +168,11 @@ describe('Blender GLB → 水粉着色器', () => {
     expect(cloud.geometry.getAttribute('normal').array).toEqual(positions.array)
   })
 
-  it('1× 在 1080p 以下不降采样，高 DPI 和超宽屏保比例限幅且像素档继续缩放', () => {
+  it('三种画风均为 1×，高 DPI 和超宽屏保比例限幅', () => {
     expect(renderSize(1280, 720, 1, 0)).toEqual({ width: 1280, height: 720 })
     for (const [width, height, density] of [[1920, 1080, 1], [2560, 1440, 1], [1920, 1080, 2], [3840, 2160, 2]]) {
       expect(renderSize(width, height, density, 0)).toEqual({ width: 1920, height: 1080 })
-      expect(renderSize(width, height, density, 1)).toEqual({ width: 960, height: 540 })
+      for (const style of [1, 2]) expect(renderSize(width, height, density, style)).toEqual({ width: 1920, height: 1080 })
     }
     for (const [width, height] of [[3440, 1440], [1440, 3120], [2657, 1639]]) {
       const result = renderSize(width, height, 2.5, 0)
@@ -279,12 +279,12 @@ describe('Blender GLB → 水粉着色器', () => {
     batch(root, true, true)
     const leaves = (root.children[0] as THREE.Mesh).material as THREE.ShaderMaterial
     expect(leaves.defines.CAMERA_OCCLUDER).toBe(1)
-    expect(leaves.fragmentShader).toContain('gl_FragCoord')
+    expect(leaves.fragmentShader).not.toContain('gl_FragCoord')
     expect(leaves.fragmentShader).toContain('world.y > playerFootY + 0.48')
     expect(leaves.fragmentShader).not.toContain('if(dist<3.4) discard;')
-    expect(leaves.fragmentShader).toContain('fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy)')
-    expect(leaves.fragmentShader).toContain('if (noise >= keep) discard;')
-    expect(leaves.fragmentShader).toContain('along > 0.35 ? smoothstep(radius, radius + .58, gap) : 1.0')
+    expect(leaves.fragmentShader).toContain('if (reflectionClip < 0.5 && occluderEnabled > 0.5)')
+    expect(leaves.fragmentShader).toContain('if (dist < 0.85) discard;')
+    expect(leaves.fragmentShader).toContain('if (keep < 0.18) discard;')
     expect(leaves.fragmentShader).not.toContain('USE_INSTANCING')
     expect(gouache(0xffffff, 'leaves', false)).not.toBe(leaves)
     expect(gouache(0xffffff).defines.CAMERA_OCCLUDER).toBeUndefined()

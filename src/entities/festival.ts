@@ -1,8 +1,11 @@
 import * as THREE from 'three'
-import { buildings, islandIds, islands, smooth } from '../world/archipelagoV2'
+import type { PlayerPhysics } from '../player/playerPhysics'
+import { buildings, homewardRings, islandIds, islands, smooth } from '../world/archipelagoV2'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { beam, group, oval, seeded } from '../world/model'
 import { gouache, noiseGLSL } from '../render/pixelRenderer'
+import { islandSessions } from '../game/activities'
+import { SUMMIT_VOICE_PHASES } from '../game/v26Contracts'
 import { daylight } from '../world/daylightMoods'
 
 // Keep the live light/shadow uniforms. A clone of the cached paint would freeze
@@ -51,15 +54,20 @@ export function washRing(color: number, highlight: number, width: number) {
   const material = new THREE.ShaderMaterial({
     transparent: true, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true,
     uniforms: { ink: { value: new THREE.Color(color) }, light: { value: new THREE.Color(highlight) },
-      flow: { value: 0 }, strength: { value: 1 }, foamTint: daylight.uniforms.foamTint },
+      flow: { value: 0 }, strength: { value: 1 }, grazingFade: { value: 0 }, foamTint: daylight.uniforms.foamTint },
     vertexShader: `varying vec2 brush;
+      varying float vGrazing;
       void main() {
         brush = uv;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.);
+        vec4 mv = modelViewMatrix * vec4(position, 1.);
+        vec3 n = normalize(normalMatrix * vec3(0., 0., 1.));
+        vGrazing = abs(dot(n, normalize(-mv.xyz)));
+        gl_Position = projectionMatrix * mv;
       }`,
     fragmentShader: `varying vec2 brush;
+      varying float vGrazing;
       uniform vec3 ink, light, foamTint;
-      uniform float flow, strength;
+      uniform float flow, strength, grazingFade;
       ${noiseGLSL}
       void main() {
         float a = brush.x, across = brush.y;
@@ -74,6 +82,7 @@ export function washRing(color: number, highlight: number, width: number) {
         float pulse = .5 + .5 * curl;
         float alpha = (.37 * wet + .64 * ridge + .34 * echo * pulse) * (.74 + .26 * fibre);
         alpha *= (1. - smoothstep(.72, 1., abs(across))) * strength;
+        if (grazingFade > .5) alpha *= smoothstep(.10, .38, vGrazing);
         vec3 tint = mix(ink, light, ridge * (.55 + .45 * pulse));
         gl_FragColor = vec4(tint * mix(vec3(1.), foamTint, .34), min(1., alpha));
       }`,
@@ -118,7 +127,140 @@ export function aura(color: number, radius: number) {
   return halo
 }
 
-export interface Performance { full: boolean; voices?: number; time: number; duration: number }
+/** The world owns beacon visibility and placement. Keep progress local to this
+ * scene and use one travelling wash plus one instanced stream for all five. */
+export function homewardGuidance(scene: THREE.Scene) {
+  const beacons = homewardRings.map((_, i) => scene.getObjectByName('HomewardRing' + (i + 1)))
+  const halo = washRing(0xffb634, 0xfff6b4, .21)
+  halo.name = 'HomewardAura'
+  halo.userData.noReflect = true
+  halo.material.blending = THREE.AdditiveBlending
+  const petals = new THREE.InstancedMesh(petalGeometry(), gouache(0xffffff, 'painted'), 64)
+  petals.name = 'HomewardPetals'
+  petals.visible = halo.visible = false
+  petals.userData.noReflect = true
+  petals.frustumCulled = false
+  petals.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
+  for (let i = 0; i < petals.count; i++)
+    petals.setColorAt(i, new THREE.Color([0xffcc56, 0xfff9b6, 0xffb485, 0xffecac][i % 4]))
+  scene.add(petals)
+  const pose = new THREE.Object3D(), to = new THREE.Vector3(), from = new THREE.Vector3()
+  let next = 0, burstAt = -Infinity
+  const update = (player: PlayerPhysics, seconds: number, onHomewardRing?: (index: number) => void, inTrial = false) => {
+    halo.visible = petals.visible = false
+    if (!beacons[0]?.visible) { next = 0; burstAt = -Infinity; return }
+    if (inTrial) return
+    const gliding = player.mode === 'glide'
+    const ring = homewardRings[next]
+    if (gliding && ring && Math.hypot(player.x - ring.x, player.y + .8 - ring.y, player.z - ring.z) <= 8.5) {
+      burstAt = seconds
+      onHomewardRing?.(next)
+      next++
+    }
+    const active = beacons[next]
+    if (active?.visible && (gliding || player.y >= 168)) {
+      if (halo.parent !== active) active.add(halo)
+      halo.visible = true
+      halo.material.uniforms.flow.value = seconds * 3.4
+      halo.material.uniforms.strength.value = 1.15 + .28 * Math.sin(seconds * 4.6)
+      halo.scale.setScalar(1.04 + .042 * Math.sin(seconds * 3))
+    }
+    const age = (seconds - burstAt) / 1.15
+    let count = 0
+    const put = (i: number, size: number) => {
+      pose.rotation.set(.84 * Math.sin(seconds * 4 + i), i + seconds * 2, i * 2.4 + seconds * 3)
+      pose.scale.set(size * .65, size, size)
+      pose.updateMatrix()
+      petals.setMatrixAt(count++, pose.matrix)
+    }
+    if (gliding && active?.visible) {
+      from.set(player.x, player.y + .8, player.z)
+      to.copy(homewardRings[next])
+      const fraction = Math.min(1, 43 / Math.max(1, from.distanceTo(to)))
+      for (let i = 0; i < 20; i++) {
+        const t = (i / 20 + seconds * .38) % 1, a = i * 2.4 + seconds * 1.8
+        pose.position.lerpVectors(from, to, t * fraction)
+        pose.position.x += Math.cos(a) * 1.35
+        pose.position.y += Math.sin(a) * .86
+        pose.position.z += Math.sin(a) * 1.35
+        put(i, .135 * Math.sin(t * Math.PI))
+      }
+    }
+    if (age >= 0 && age < 1) {
+      const crossed = beacons[next - 1]!
+      for (let i = 0; i < 44; i++) {
+        const a = i * 2.4 + age * .45, r = crossed.scale.x * .8 + (1 - (1 - age) ** 3) * (2 + i % 5)
+        pose.position.set(r * Math.cos(a), r * Math.sin(a) - age * age, age * (i % 7 - 3))
+          .applyQuaternion(crossed.quaternion).add(crossed.position)
+        put(i, (.21 + .04 * (i % 4)) * (1 - smooth(.35, 1, age)))
+      }
+    }
+    petals.count = count
+    petals.visible = count > 0
+    if (count) petals.instanceMatrix.needsUpdate = true
+  }
+  update.reset = () => {
+    next = 0
+    burstAt = -Infinity
+    halo.visible = petals.visible = false
+  }
+  return update
+}
+
+export interface Performance {
+  full: boolean
+  voices?: number
+  recordedCount?: number
+  recordedVoices?: ReadonlySet<string>
+  time: number
+  duration: number
+}
+
+// Separate from the rain of petals: the recordings spiral UP to the bell,
+// with a new colour and a new attack for each phrase of the ensemble.
+function memoryMotes(scene: THREE.Scene) {
+  const colors = [0x72e2ff, 0xffd774, 0x91ffc7, 0xd2b2ff].map(hex => new THREE.Color(hex))
+  const dust = new THREE.InstancedMesh(new THREE.OctahedronGeometry(1), new THREE.MeshBasicMaterial({
+    transparent: true, opacity: .77, depthWrite: false, blending: THREE.AdditiveBlending,
+  }), 12 * 8)
+  dust.name = 'SummitVoiceMotes'
+  dust.userData.noReflect = true
+  dust.position.copy(buildings.tower)
+  dust.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
+  dust.visible = false
+  dust.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 4, 1.57), 7)
+  scene.add(dust)
+  const pose = new THREE.Object3D()
+  return (show?: Performance) => {
+    dust.visible = false
+    dust.count = 0
+    if (!show?.full) return
+    const album = islandSessions.get(scene)?.journey.recordedVoices
+    const recorded = show.recordedVoices ??
+      (show.recordedCount === undefined || album?.size === show.recordedCount ? album : undefined)
+    const count = recorded?.size ?? show.recordedCount ?? 0
+    if (!count) return
+    SUMMIT_VOICE_PHASES.forEach(({ startSec, voiceIds }, phase) => {
+      const n = recorded ? voiceIds.filter(id => recorded.has(id)).length : Math.min(3, Math.ceil(count / 4))
+      for (let part = 0; part < n; part++) for (let i = 0; i < 8; i++) {
+        const age = (show.time - startSec - .24 * part - i * .073) / 2.35
+        if (age <= 0 || age >= 1) continue
+        const a = phase * 1.83 + part * 2.09 + i * .32 + 4.7 * age
+        const radius = (2.8 + i * .21) * (1 - age) + .22
+        pose.position.set(radius * Math.cos(a), 1 + 5.45 * age, 1.57 + radius * Math.sin(a))
+        pose.rotation.set(.3, a, .47 * Math.sin(a))
+        const size = (.045 + .012 * (i % 4)) * Math.sin(Math.PI * age)
+        pose.scale.set(size, 1.86 * size, size)
+        pose.updateMatrix()
+        dust.setColorAt(dust.count, colors[phase])
+        dust.setMatrixAt(dust.count++, pose.matrix)
+      }
+    })
+    if (!dust.count) return
+    dust.visible = dust.instanceMatrix.needsUpdate = true
+    dust.instanceColor!.needsUpdate = true
+  }
+}
 
 function paperTag() {
   const geometry = new THREE.BufferGeometry()
@@ -159,6 +301,7 @@ function paperTag() {
 
 export function festival(scene: THREE.Scene) {
   const { x, y, z } = buildings.tower
+  const memories = memoryMotes(scene)
   const pennants = Array.from({ length: 12 }, (_, index) => {
     const banner = group(scene, x + (index % 6 - 2.5) * 1.25, y + 8.5, z + (index < 6 ? 3.32 : -3.32))
     const ribbon = new THREE.Mesh(new THREE.PlaneGeometry(.34, 3.64, 1, 12),
@@ -187,7 +330,8 @@ export function festival(scene: THREE.Scene) {
   bell.add(aura(0xffbe4e, 1.7))
   const circles = islandIds.map((id, index) => {
     const island = islands[id]
-    const ring = washRing([0xffcb58, 0xff92b9, 0xff814f, 0x87e2d5][index], 0xfff6cd, .087)
+    const ring = washRing([0xffcb58, 0xff92b9, 0xff814f, 0x87e2d5, 0xffe082][index % 5], 0xfff6cd, .087)
+    ring.material.uniforms.grazingFade.value = 1
     ring.position.set(island.x, island.peak + 5, island.z)
     ring.rotation.x = -Math.PI / 2
     scene.add(ring)
@@ -244,6 +388,7 @@ export function festival(scene: THREE.Scene) {
   scene.add(seeds, halos)
   return (seconds: number, installed: boolean, show?: Performance) => {
     const time = show?.time ?? 0
+    memories(show)
     chime.visible = installed && (!show || time > 1.28)
     const voices = show?.voices ?? 1
     chime.rotation.z = Math.sin(seconds * 2.1) * (show ? .15 + voices * .025 : .06)

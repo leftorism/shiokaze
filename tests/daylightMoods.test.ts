@@ -21,8 +21,8 @@ function advance(controller: DaylightController, seconds: number) {
 
 describe('DaylightController', () => {
   it('starts in the original linear-RGB summer daylight and stays fixed', () => {
-    expect(MOODS).toEqual(['day', 'sunset', 'night'])
-    expect(MOODS.map(mood => MOOD_NAMES[mood])).toEqual(['盛夏晴昼', '琥珀晚霞', '夏祭星宵'])
+    expect(MOODS).toEqual(['day', 'sunset', 'night', 'dawn'])
+    expect(MOODS.map(mood => MOOD_NAMES[mood])).toEqual(['盛夏晴昼', '琥珀晚霞', '夏祭星宵', '朝雾清晓'])
     const clock = new DaylightController()
     const day = clock.state
     expect(clock.mood).toBe('day')
@@ -30,11 +30,72 @@ describe('DaylightController', () => {
     expect(day.sunDirection.distanceTo(new Vector3(.55, .83, .36).normalize())).toBeLessThan(1e-12)
     expect(day.warmTint.toArray()).toEqual([1.11, 1.035, .895])
     expect(day.coolShadowTint.toArray()).toEqual([.36, .60, .79])
+    expect(day.hazeColor.toArray()).toEqual([.44, .79, .96])
+    expect(day.dawnMist).toBe(0)
     expect(day.beamColor.toArray()).toEqual([1, .83, .29])
     expect([day.lanternGlow, day.fireflyGlow, day.starAlpha, day.moonGlow]).toEqual([0, 0, 0, 0])
     const initial = snapshot(day)
     advance(clock, 20)
     expect(snapshot(clock.state)).toEqual(initial)
+  })
+
+  it('binds a low eastern sunrise, rose highlights and a live valley fog weight', () => {
+    const clock = new DaylightController('night')
+    const mist = clock.uniforms.dawnMist
+    clock.setMood('dawn')
+    advance(clock, TRANSITION_SECONDS / 2)
+    expect(mist.value).toBe(.5)
+    advance(clock, TRANSITION_SECONDS / 2)
+    const { sunDirection, coolShadowTint, warmTint, skyTop, skyMid, skyHorizon } = clock.state
+    expect(Math.atan2(sunDirection.x, sunDirection.z)).toBeCloseTo(1.18, 10)
+    expect(sunDirection.y).toBeCloseTo(.31, 10)
+    expect(coolShadowTint.toArray()).toEqual([.42, .64, .84])
+    expect(warmTint.toArray()).toEqual([1.16, .98, .86])
+    expect(skyTop.toArray()).toEqual([.12, .34, .74])
+    expect(skyMid.toArray()).toEqual([.42, .68, .92])
+    expect(skyHorizon.toArray()).toEqual([.98, .84, .76])
+    expect(mist.value).toBe(1)
+    expect(clock.state.starAlpha).toBe(0)
+    expect(daylightSkyGLSL).toContain('milkyWay')
+    expect(daylightSkyGLSL).toContain('summerStar(')
+  })
+
+  it('restores a paused three-channel save at its original pace, then starts four-channel legs', () => {
+    const clock = new DaylightController('dawn'), copy = new DaylightController()
+    const old = { from: [0, 1, 0], target: 'night', mode: 'paused', elapsed: 180, duration: CYCLE_SECONDS / 3 }
+    expect(clock.restore(old)).toBe(true)
+    expect(old.from).toHaveLength(3)
+    expect(clock.snapshot().from).toEqual([0, 1, 0, 0])
+    expect(clock.state.dawnMist).toBe(0)
+    const paused = snapshot(clock.state)
+    advance(clock, 2)
+    expect(snapshot(clock.state)).toEqual(paused)
+    expect(copy.restore(clock.snapshot())).toBe(true)
+    expect(snapshot(copy.state)).toEqual(paused)
+    copy.setAuto(true)
+    advance(copy, 180)
+    expect(snapshot(copy.state)).toEqual(snapshot(new DaylightController('night').state))
+    copy.step(.0625)
+    expect(copy.snapshot()).toMatchObject({ duration: CYCLE_SECONDS / 4, target: 'dawn' })
+  })
+
+  it('round-trips interrupted dawn mixes and rejects invalid saves without mutating the live state', () => {
+    const clock = new DaylightController('dawn'), copy = new DaylightController()
+    clock.setMood('day')
+    advance(clock, 2)
+    clock.setMood('sunset')
+    advance(clock, 1)
+    const save = clock.snapshot()
+    expect(save.from[3]).toBeGreaterThan(0)
+    expect(copy.restore(save)).toBe(true)
+    expect(snapshot(copy.state)).toEqual(snapshot(clock.state))
+    for (const from of [[1, 0], [1, 0, 0, 0, 0], [0, 0, 0, .5], [1, 0, 0, NaN], [1, 0, 0, -1]]) {
+      expect(copy.restore({ ...save, from })).toBe(false)
+      expect(copy.snapshot()).toEqual(save)
+    }
+    advance(clock, 2)
+    advance(copy, 2)
+    expect(snapshot(copy.state)).toEqual(snapshot(clock.state))
   })
 
   for (const from of MOODS) for (const to of MOODS) {
@@ -76,6 +137,8 @@ describe('DaylightController', () => {
     expect(snapshot(clock.state)).toEqual(amber)
     advance(clock, 1)
     const interrupted = snapshot(clock.state)
+    expect(clock.nextMood()).toBe('dawn')
+    expect(snapshot(clock.state)).toEqual(interrupted)
     expect(clock.nextMood()).toBe('day')
     expect(snapshot(clock.state)).toEqual(interrupted)
     advance(clock, 1)
@@ -84,13 +147,13 @@ describe('DaylightController', () => {
     expect(snapshot(clock.state)).toEqual(snapshot(new DaylightController().state))
   })
 
-  it('keeps the shadow camera safe through the whole cycle, including night to day', () => {
+  it('keeps the shadow camera safe through the whole cycle, including the return through dawn', () => {
     const clock = new DaylightController()
     clock.setAuto(true)
     let minY = 1, maxY = 0, normError = 0, maxTurn = 0
     const previous = clock.state.sunDirection.clone()
-    for (const target of ['sunset', 'night', 'day'] as const) {
-      for (let i = 0; i < CYCLE_SECONDS / 3 * 16; i++) {
+    for (const target of ['sunset', 'night', 'dawn', 'day'] as const) {
+      for (let i = 0; i < CYCLE_SECONDS / MOODS.length * 16; i++) {
         const { sunDirection: sun } = clock.step(1 / 16)
         normError = Math.max(normError, Math.abs(sun.length() - 1))
         minY = Math.min(minY, sun.y)
@@ -110,7 +173,7 @@ describe('DaylightController', () => {
   it('pauses the exact automatic blend, resumes it and lets manual selection take over', () => {
     const clock = new DaylightController()
     clock.setAuto(true)
-    advance(clock, CYCLE_SECONDS / 6)
+    advance(clock, CYCLE_SECONDS / (2 * MOODS.length))
     const halfway = snapshot(clock.state)
     clock.setAuto(false)
     advance(clock, 1)

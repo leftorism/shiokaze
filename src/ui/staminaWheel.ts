@@ -13,7 +13,7 @@ const point = (angle: number) => `${36 + 28 * Math.sin(angle)} ${36 - 28 * Math.
 function segment(index: number, capacity: number) {
   const start = index * turn / capacity + gap / 2, end = (index + 1) * turn / capacity - gap / 2
   const arc = `M${point(start)} A28 28 0 ${end - start > Math.PI ? 1 : 0} 1 ${point(end)}`
-  // A normalized path keeps the same fill calculation for a single long arc and nine short ones.
+  // A normalized path keeps the same fill calculation for a single long arc and sixteen short ones.
   return `<g class="wheel-segment">
     <path class="wheel-track" d="${arc}"/>
     <path class="wheel-trail" d="${arc}" pathLength="100" stroke-dasharray="100 100"/>
@@ -103,9 +103,17 @@ export class StaminaWheel {
     else p.set(0, 0, 0)
     const insetX = Math.min(width / 2, Math.max(38, width * .07))
     const insetY = Math.min(height / 2, Math.max(38, height * .07))
-    const x = MathUtils.clamp(Math.round((1 + p.x) * width / 2 + 58), insetX, width - insetX)
-    const y = MathUtils.clamp(Math.round((1 - p.y) * height / 2 - 20), insetY, height - insetY)
+    const sx = (1 + p.x) * width / 2, sy = (1 - p.y) * height / 2
+    const clampX = (v: number) => MathUtils.clamp(Math.round(v), insetX, width - insetX)
+    const clampY = (v: number) => MathUtils.clamp(Math.round(v), insetY, height - insetY)
+    // Preserve the HUD's layout anchor. Translate the painted wheel well past
+    // Hefeng's outer ear/hat silhouette (~85px at 1080p default zoom), flipping
+    // cleanly to the left side when close to the right edge of the viewport.
+    const x = clampX(sx + 58), y = clampY(sy - 20)
+    const offsetX = sx + 132 > width - insetX - 18 ? -132 : 132
+    const translate = `${clampX(sx + offsetX) - x}px ${clampY(sy - 42) - y}px`
     const style = this.host.style
+    if (style.translate !== translate) style.translate = translate
     if (style.left !== x + 'px') style.left = x + 'px'
     if (style.top !== y + 'px') style.top = y + 'px'
   }

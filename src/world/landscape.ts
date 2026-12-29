@@ -3,7 +3,7 @@ import { MarchingCubes } from 'three/addons/objects/MarchingCubes.js'
 import { gouache } from '../render/pixelRenderer'
 import { sampleEcology } from './ecologyField'
 import { plantInstances } from './propBuilders'
-import { buildings, flightHill, gridStride, islandIds, islands, mix, road, shore, smooth,
+import { buildings, flightHill, gridStride, islandIds, islands, mix, onRockyCape, road, rockyCapes, shore, smooth,
   terrainHeight, validateGrounding, type Island } from './islandTerrain'
 import { beam, group, part, pole, seeded, sheet } from './model'
 import { seaBreeze } from './breeze'
@@ -11,6 +11,8 @@ import type { Parent, XYZ } from './model'
 
 const ochre = new THREE.Color(0xe6c58a), rut = new THREE.Color(0xc98d53)
 const slate = new THREE.Color(0x74868b), limestone = new THREE.Color(0xc3a888)
+const basalt = new THREE.Color(0x53636a), salt = new THREE.Color(0x96a5a1)
+const heather = new THREE.Color(0x91a46a), moss = new THREE.Color(0x697e45), celadon = new THREE.Color(0x93a694)
 
 // Interpolate the same four pigment samples on either side of a tile seam.
 function washNoise(x: number, z: number) {
@@ -62,6 +64,21 @@ export function buildLand(scene: Parent) {
         shade.lerp(ochre, .9 * coverage)
         shade.lerp(rut, .24 * coverage * (1 - smooth(.08, .82, path.distance)))
       }
+      if (id === 'reef' && y > 1.1) {
+        const seam = Math.sin(y * 1.83 + .23 * x + .7 * Math.sin(z * .42))
+        const grain = washNoise(x / 2.5, z / 3)
+        // Wave-cut faces can be only a metre inland but thirty metres
+        // above the water. Keep dune sand on the beach below them.
+        const face = smooth(1.1, 4.8, y) * (1 - smooth(.54, .87, slope))
+        shade.lerp(rock.copy(basalt).lerp(salt, .36 + .21 * grain + .27 * seam), Math.max(face * .94, cliff * .88))
+        shade.lerp(moss, smooth(.45, .92, slope) * smooth(3, 14, y) * .38)
+      } else if (id === 'main' && y > 173) {
+        const cap = smooth(173, 179.7, y) * smooth(.44, .88, slope)
+        const lichen = .42 + .4 * washNoise(x / 3, z / 3)
+        shade.lerp(rock.copy(heather).lerp(celadon, lichen), cap * .94)
+      } else if (x >= 37 && x <= 76 && z >= 8 && z <= 11 && id === 'main') {
+        shade.lerp(z === 11 && x >= 60 ? moss : celadon, .63 + .17 * washNoise(x, z))
+      }
       shade.toArray(colors, index * 3)
     }
     geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3))
@@ -105,29 +122,106 @@ export function vegetation(scene: Parent) {
   const reef = islands.reef, random = seeded(3097)
   const crags: THREE.Matrix4[] = [], stones: THREE.Matrix4[] = []
   const rock = new THREE.Object3D()
-  // Follow each inlet's actual waterline. A submerged shelf and occasional
-  // foreground stone break up the taller, landward bedding planes.
-  for (let i = 0; i < 46; i++) {
-    const angle = (i + random() * .55) * Math.PI / 23
-    const dx = Math.sin(angle), dz = Math.cos(angle)
-    const radius = reef.radius + shore('reef', reef.x + dx * reef.radius, reef.z + dz * reef.radius)
-    for (let j = 0; j < 2 + Number(i % 3 === 0); j++) {
-      const r = radius + [-1.7, -.35, .44][j] + random() * .55
-      const offset = (random() - .5) * 2.6
-      rock.position.set(reef.x + dx * r + dz * offset, -.52 - random() * .5, reef.z + dz * r - dx * offset)
-      rock.rotation.set((random() - .5) * .24, angle + (random() - .5) * .97, (random() - .5) * .21)
-      const height = j === 0 ? 3.5 + 4.5 * random() : j === 1 ? 1.1 + 2.2 * random() : .9 + random()
-      rock.scale.set(1.08 + random() * .82, height, .95 + random() * .58)
-      rock.updateMatrix()
-      ;(j === 2 ? stones : crags).push(rock.matrix.clone())
+  // Poisson spacing between headlands, much smaller exclusion discs within
+  // each family. Seed the west skerry first, leaving the landing cove open.
+  for (const id of ['reef', 'spring'] as const) {
+    const site = islands[id], small = id === 'reef'
+    const families: THREE.Matrix4[] = []
+    const parents: THREE.Vector2[] = []
+    for (let i = 0; i < 240 && parents.length < (small ? 12 : 6); i++) {
+      const a = i ? random() * Math.PI * 2 : -Math.PI / 2
+      const dx = Math.sin(a), dz = Math.cos(a)
+      const radius = site.radius + shore(id, site.x + dx * site.radius, site.z + dz * site.radius)
+      if (radius < site.radius - .6) continue
+      const p = new THREE.Vector2(site.x + dx * radius, site.z + dz * radius)
+      if (!onRockyCape(id, p.x, p.y)) continue
+      if (small && (Math.hypot(p.x + 26, p.y - 256) < 10 || Math.hypot(p.x + 14, p.y - 303) < 7)) continue
+      if (parents.some(q => q.distanceTo(p) < (small ? 9 : 7))) continue
+      parents.push(p)
+      const family: THREE.Vector2[] = []
+      const count = 3 + Math.floor(random() * 3)
+      for (let trial = 0; family.length < count && trial < 32; trial++) {
+        const mother = !family.length
+        const along = mother ? 0 : (random() - .5) * 7
+        const across = mother ? (small && !i ? 1.25 : -.48) : (random() - .54) * 3.5
+        const child = new THREE.Vector2(p.x + dx * across + dz * along, p.y + dz * across - dx * along)
+        if (family.some((q, j) => q.distanceTo(child) < (j ? 1.15 : 1.95))) continue
+        family.push(child)
+        const scale = mother ? 1.04 + random() * .43 : .59 + random() * .58
+        rock.position.set(child.x, Math.min(.28, terrainHeight(child.x, child.y)) - .19 * scale, child.y)
+        rock.rotation.set((random() - .5) * .18, a + (random() - .5) * 1.3, (random() - .5) * .2)
+        rock.scale.set(scale, scale * (mother ? 1.06 + random() * .86 : .68 + random() * .48), scale * .81)
+        rock.updateMatrix()
+        const bank = mother || family.length === 2 ? families : stones
+        bank.push(rock.matrix.clone())
+      }
     }
+    // Cull each island independently in the mirror pass.
+    plantInstances(scene, 'LayeredCliffRock', families)
+  }
+  // One submerged plinth per spur. Local +Z points out to sea, so pitching
+  // about local X leans the split summit inland. The eastern toes underpin
+  // the high boardwalk while the low northern landing stays open.
+  for (const [bearing, radius, width, rise, depth, lean] of [
+    [19, 25.35, 3.2, 12.7, 2.73, .27], [48, 30.3, 3.25, 14.35, 2.89, .28],
+    [77, 29.65, 2.98, 12.22, 2.65, .25], [108, 30.24, 2.85, 9.33, 2.41, .24],
+    [138, 31.58, 2.62, 8.64, 2.28, .24], [204, 18, 2.38, 11.7, 1.86, .22],
+    [237, 25.8, 3.47, 12.2, 3.18, .31], [279, 26.95, 3.31, 14.2, 2.99, .32],
+    [293, 24.97, 3.25, 10.7, 2.95, .23], [330, 24, 2.76, 13.6, 2.47, .29],
+  ]) {
+    const a = THREE.MathUtils.degToRad(bearing)
+    rock.position.set(reef.x + radius * Math.sin(a), -.42, reef.z + radius * Math.cos(a))
+    rock.rotation.set(-lean, a, 0, 'YXZ')
+    rock.scale.set(width, rise, depth)
+    rock.updateMatrix()
+    crags.push(rock.matrix.clone())
+  }
+  // Split toes above the bottle beach and the west inlet. The GLB plinth extends
+  // 0.55 local units below its origin, well below sea level at these scales.
+  for (const [bearing, radius, rise] of [[198, 18.42, 5.85], [214, 18.72, 6.4], [258, 24.25, 5.37]]) {
+    const a = THREE.MathUtils.degToRad(bearing)
+    rock.position.set(reef.x + radius * Math.sin(a), 2.08, reef.z + radius * Math.cos(a))
+    rock.rotation.set(-.29, a, 0, 'YXZ')
+    rock.scale.set(1.79, rise, 1.39)
+    rock.updateMatrix()
+    crags.push(rock.matrix.clone())
+  }
+  // Weathered alpine rim boulders softening the 180m summit edge and high cairn shoulder.
+  const summit = buildings.tower
+  for (const [ox, oz, sx, sy, yaw] of [
+    [-10.6, -6.4, 1.55, 1.15, .4], [-11.2, 1.8, 1.4, 1.05, 1.2], [-8.8, 7.6, 1.65, 1.2, 2.1],
+    [9.8, -7.4, 1.5, 1.1, -.7], [11.4, 2.4, 1.45, 1.1, .9], [14.8, -4.8, 1.7, 1.35, 1.7],
+    [15.6, 2.6, 1.6, 1.25, -.4], [19.4, -7.2, 1.5, 1.2, 2.5],
+    [-12.2, 9.7, 1.33, 1.1, 1.8], [-10.6, 13.6, 1.1, .83, .7], [-4, 13, 1.25, .9, .4],
+    [.4, 9.6, 1.8, 1.4, .83], [3, 8.9, 1.3, .87, -.48], [8, 7.5, 1.1, .88, 1.6],
+  ] as const) {
+    const x = summit.x + ox, z = summit.z + oz
+    const y = terrainHeight(x, z)
+    rock.position.set(x, y - .38, z)
+    rock.rotation.set(.08 * Math.sin(yaw), yaw, .08 * Math.cos(yaw))
+    rock.scale.set(sx, sy, sx * .84)
+    rock.updateMatrix()
+    stones.push(rock.matrix.clone())
+  }
+  // Bury the uphill half of each stone under the southwest Jizo shelf.
+  // The lower two overlap across the steep diagonal below the alcove.
+  for (const [x, z, width, rise, yaw] of [
+    [1.87, -149.6, 1.64, 1.55, .44], [2.1, -146.93, 2.05, 2.93, -.54],
+    [4.24, -145.05, 2.55, 4.48, .3], [7.31, -144.79, 2.31, 3.86, -.42],
+  ]) {
+    rock.position.set(x, terrainHeight(x, z) - .35 * rise, z)
+    rock.rotation.set(-.24, yaw, -.12, 'YXZ')
+    rock.scale.set(width, rise, width * .82)
+    rock.updateMatrix()
+    stones.push(rock.matrix.clone())
   }
   const beach: THREE.Matrix4[] = []
   // Bearings from the island centres keep the landing lanes free. Find the
   // wet sand on each bearing, then fan the smaller stones along the tide line.
   const coves: [Island, number, number, number][] = [
-    ['main', -3.7, 1.32, 3], ['main', 6.1, 1.05, 2], ['main', -27, 1.64, 4],
-    ['spring', 168, 1.45, 3], ['spring', -124, 1.13, 2], ['autumn', -159, 1.57, 4],
+    ...rockyCapes.main.map((a, i): [Island, number, number, number] => ['main', a, 1.64 - i * .21, 4 - i]),
+    ...rockyCapes.east.map((a, i): [Island, number, number, number] => ['east', a, .97 + i * .18, 2 + i]),
+    ['autumn', -159, 1.57, 4],
   ]
   const up = new THREE.Vector3(0, 1, 0), incline = new THREE.Vector3()
   for (const [id, bearing, size, children] of coves) {

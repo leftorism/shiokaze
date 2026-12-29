@@ -1,11 +1,20 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { BoxGeometry, CylinderGeometry, Group, Matrix4, Mesh, Scene, Vector3 } from 'three'
+import { BoxGeometry, CylinderGeometry, Group, InstancedMesh, Matrix4, Mesh, PerspectiveCamera, Scene, Vector3 } from 'three'
 import { buildProps, registerRockInstance } from '../src/world/propBuilders'
-import { skyline } from '../src/world/landscape'
+import { model } from '../src/render/models'
+import { placeGLBInstancedFlora, placeGLBWildlifeAndHarbor } from '../src/world/glbSceneUpgrade'
+import { placeExpansion } from '../src/world/expansionScene'
+import { daylight } from '../src/world/daylightMoods'
+import { islandSessions } from '../src/game/activities'
+import { Expedition } from '../src/game/expedition'
+import { inspectViewfinder } from '../src/game/photoRecognition'
+import { BACKCOUNTRY_NOTES, PHOTO_COMMISSIONS } from '../src/game/v26Contracts'
+import { skyline, vegetation } from '../src/world/landscape'
 import { PlayerPhysics, STEP, idle } from '../src/player/playerPhysics'
+import { LOTUS_BOUNCE_SITES, SOUND_POSTCARDS } from '../src/game/v25Contracts'
 import { computeRiverSections, sampleEcology } from '../src/world/ecologyField'
 import {
-  bambooCreek, channel, cliffLedges, estuaryTiers, hikerCamps, mapleCreek, mapleSpring, millFeeder, onsenSource,
+  bambooCreek, channel, cliffLedges, creekWaterAt, estuaryTiers, hikerCamps, mapleCreek, mapleSpring, millFeeder, onsenSource,
   springSource, stairsSegments, toriiAvenue, waysideSpouts, westEstuary,
   CLOUD_LINE, DECK, FOG_LINE, LIMIT, aqueductPath, benches, blockers, breakwater, bridges, buildings, distance, docks, easels,
   flightHill, ground, inWarmth, islandAt, islandIds, islands, lanterns, lookout, navigable, obstructed,
@@ -15,6 +24,7 @@ import {
   anchor, braveMomo, camp, campLogs, fisheryRack, harbors, registerTrunks, safeFooting,
   seaGate, slideAlongObstacle, stoneSurface, winds, reefStairs, fishingBerths, syncMooredSkiff,
   islandStops, pavilionPosts, windmill, fishingPlatform,
+  gullPerch, lotusPads, meadowClimbAnchor, summitJizo, watchHut, worldFruitSites,
   type Point, type Position,
 } from '../src/world/archipelagoV2'
 
@@ -24,6 +34,262 @@ function length(points: Point[]) {
 
 // Several terrain tests also assemble the creek and cave instance batches.
 afterEach(() => registerTrunks([]))
+
+describe('山海实景与取景器', () => {
+  it('拱顶读档有厘米余量，两条溪流水位与真实三维水带三角网一致且不扩到干岸', () => {
+    for (const y of [13.13, 13.2, 13.21]) expect(walkingSurface(seaArch.x, seaArch.z, y)).toBe(13.21)
+    expect(walkingSurface(seaArch.x, seaArch.z, 13.12)).toBeLessThan(1)
+    for (const [course, count] of [[bambooCreek, 81], [mapleCreek, 100]] as const) {
+      for (let i = 0; i < count; i++) {
+        const s = (course.length - 1) * i / (count - 1), k = Math.min(Math.floor(s), course.length - 2)
+        const a = course[k], b = course[k + 1], t = s - k
+        const x = a.x + t * (b.x - a.x), z = a.z + t * (b.z - a.z)
+        const verticalFall = waterfallTiers.some(tier => tier.lip === a && tier.foot === b) && t > 0 && t < 1
+        if (verticalFall) {
+          if (terrainHeight(x, z) > b.y + .4) expect(creekWaterAt(x, z)).toBeUndefined()
+        } else {
+          expect(creekWaterAt(x, z)).toBeCloseTo(a.y + t * (b.y - a.y), 2)
+        }
+      }
+    }
+    for (let ix = 2640; ix <= 2660; ix += 2) for (let iz = 1676; iz <= 1696; iz += 2) {
+      const x = ix / 10, z = iz / 10, floor = walkingSurface(x, z)
+      if (obstructed(x, floor, z)) continue
+      const water = creekWaterAt(x, z)!
+      expect(water - floor).toBeGreaterThanOrEqual(.48)
+    }
+    // Wide natural bank depths & stream-over-pool/sea confluences enter swim; narrowed 0.6m mill flume dry bank stays dry
+    for (const [x, z] of [
+      [266.4, 169], [-108.5, -108], [266.4356, 164.696],
+      [-108.5616667, -101.7], [-108.5133333, -101.6], [-111.1483333, -101.7],
+      [-108.56, -101.6875], [264.0389517, 96.5527903],
+    ] as const) {
+      const floor = walkingSurface(x, z), p = new PlayerPhysics({ x, y: floor, z })
+      expect(p.mode).toBe('swim')
+      expect(p.waterY).toBeCloseTo(creekWaterAt(x, z)!, 5)
+      expect(p.waterY - floor).toBeGreaterThanOrEqual(.48)
+    }
+    for (let ix = -1120; ix <= -1080; ix += 2) for (let iz = -1020; iz <= -980; iz += 2) {
+      const x = ix / 10, z = iz / 10, floor = walkingSurface(x, z)
+      if (obstructed(x, floor, z)) continue
+      const topWater = Math.max(waterSurfaceAt(x, z) ?? -Infinity, creekWaterAt(x, z) ?? -Infinity)
+      if (topWater - floor >= .48) expect(new PlayerPhysics({ x, y: floor, z }).mode).toBe('swim')
+    }
+    expect(creekWaterAt(-108.75, -111.515697)).toBeUndefined()
+    expect(creekWaterAt(-108.75, -111)).toBeCloseTo(67.55, 2)
+    expect(creekWaterAt(spawn.x, spawn.z)).toBeUndefined()
+  })
+
+  it('四块路笺在约定位置有稳固基座和可站立的阅读位置', () => {
+    for (const note of BACKCOUNTRY_NOTES) {
+      const p = waystones.find(s => s.text === note.text)!
+      expect(distance(note, p)).toBeLessThanOrEqual(2)
+      expect(validateGrounding(p.x, p.z, .55, .22).ok).toBe(true)
+      expect(road(p.x, p.z).distance).toBeGreaterThan(.61)
+      expect(obstructed(p.x, p.y, p.z)).toBe(true)
+      const approaches = Array.from({ length: 8 }, (_, i) => anchor(p.x + Math.sin(i * Math.PI / 4), p.z + Math.cos(i * Math.PI / 4)))
+      expect(approaches.some(q => safeFooting(q.x, q.y, q.z))).toBe(true)
+    }
+  })
+
+  it('真实鱼影从栈桥和沙滩都能完成波波的委托，离场和隐藏后不再命中', () => {
+    const scene = new Scene(), { update, liveSightings } = placeExpansion(scene)
+    const target = PHOTO_COMMISSIONS.find(c => c.id === 'comm-fish-school')!.target
+    const camera = new PerspectiveCamera(55, 1.6, .05, 300)
+    const fish = scene.getObjectByName('PreCastFishSilhouettes') as InstancedMesh
+    const shoot = () => inspectViewfinder({ camera, liveSightings, mood: 'day', island: '本岛', area: '汐见港' })
+    expect(terrainHeight(target.x, target.z)).toBeLessThan(target.y)
+    const matrix = new Matrix4(), point = new Vector3()
+    for (const [x, z] of [[18, 55], [1, 66]]) {
+      camera.position.set(x, 3, z)
+      camera.lookAt(target.x, target.y, target.z)
+      for (let i = 0; i < 24; i++) {
+        update(i * .75, { x, z })
+        const lead = liveSightings.find(s => s.visible && s.id === 'koi' && distance(s, target) < 4)!
+        let rendered = false
+        for (let j = 0; j < fish.count; j++) {
+          fish.getMatrixAt(j, matrix)
+          if (point.setFromMatrixPosition(matrix).distanceTo(lead) < .0001) rendered = true
+        }
+        expect(rendered).toBe(true)
+        const photo = shoot()
+        expect(photo.matchedWildlife).toContain('koi')
+        expect(photo.matchedCommissions).toContain('comm-fish-school')
+      }
+    }
+    fish.visible = false
+    expect(shoot().matchedCommissions).not.toContain('comm-fish-school')
+    update(19, buildings.shrine)
+    expect(shoot().matchedWildlife).not.toContain('koi')
+  })
+
+  it('夜栖、祖先显隐、钻沙和萤光阈值与快门读取同一帧', () => {
+    const scene = new Scene(), birds = placeGLBWildlifeAndHarbor(scene, model)
+    const { update, liveSightings } = placeExpansion(scene)
+    const visible = (id: string) => liveSightings.filter(s => s.id === id && s.visible)
+    const beach = anchor(16, 58), roost = scene.getObjectByName('GullRoosts')!
+    try {
+      daylight.reset('day')
+      update(1, beach)
+      expect(visible('firefly')).toHaveLength(0)
+      expect(visible('crab').filter(s => distance(s, beach) < 3)).toHaveLength(3)
+      update(2, beach, { ...beach, mode: 'walk', vx: 7, vz: 0 })
+      expect(visible('crab').filter(s => distance(s, beach) < 3)).toHaveLength(0)
+      daylight.reset('night')
+      birds(3, beach, 0)
+      update(3, seaArch)
+      expect(visible('firefly').some(s => distance(s, seaArch) < 1)).toBe(true)
+      expect(visible('firefly').some(s => distance(s, islandStops.bath) < 12)).toBe(true)
+      const airborne = scene.children.filter(o => o.name === 'Seagull' && !o.visible)
+      expect(airborne).toHaveLength(16)
+      expect(roost.visible).toBe(true)
+      expect(roost.children).toHaveLength(5)
+      for (const gull of roost.children) {
+        expect(Math.abs(gull.getObjectByName('SeagullWingL')!.rotation.y)).toBeGreaterThan(1)
+        expect(visible('gull').some(s => distance(s, gull.position) < .01)).toBe(true)
+      }
+      const count = visible('gull').length
+      roost.visible = false
+      expect(visible('gull')).toHaveLength(count - 5)
+      scene.visible = false
+      expect(liveSightings.every(s => !s.visible)).toBe(true)
+      scene.visible = true
+      daylight.reset('day')
+      expect(visible('firefly')).toHaveLength(0)
+    } finally { daylight.reset() }
+  })
+
+  it('五枚玻璃铃分开摆动，末铃可再次应答，六件留念随旅程显隐', () => {
+    const scene = new Scene(), world = placeExpansion(scene)
+    const journey = new Expedition(new PlayerPhysics())
+    islandSessions.set(scene, { journey })
+    const bells = scene.getObjectByName('GlassChimeGallery')!.getObjectsByProperty('name', 'EdoChime')
+    const gifts = scene.getObjectsByProperty('name', 'CommissionKeepsake')
+    expect(gifts).toHaveLength(6)
+    expect(gifts.every(o => !o.visible)).toBe(true)
+    for (const [i, index] of [0, 1, 2, 3, 4, 4].entries()) {
+      const time = i * 1.55 + 1
+      world.update(time + .12, islandStops.chimes)
+      const rest = bells.map(b => b.rotation.z)
+      world.ringGallery(time, index)
+      const id = PHOTO_COMMISSIONS[i].id
+      journey.completedCommissions.add(id)
+      world.update(time + .06, islandStops.chimes)
+      expect(gifts.find(o => o.userData.commissionId === id)?.visible).toBe(false)
+      journey.acknowledgedCommissions.add(id)
+      world.update(time + .12, islandStops.chimes)
+      expect(gifts.filter(o => o.visible)).toHaveLength(i + 1)
+      expect(gifts.find(o => o.userData.commissionId === id)?.visible).toBe(true)
+      bells.forEach((bell, k) => {
+        if (k === index) expect(Math.abs(rest[k] - bell.rotation.z)).toBeGreaterThan(.25)
+        else expect(bell.rotation.z).toBe(rest[k])
+      })
+    }
+    islandSessions.delete(scene)
+    world.update(14, islandStops.bath)
+    expect(gifts.every(o => !o.visible)).toBe(true)
+    for (const name of ['HinokiPail', 'BambooTowelBasket']) expect(scene.getObjectByName(name)).toBeDefined()
+    expect(scene.getObjectsByProperty('name', 'BasaltWindFlute')).toHaveLength(5)
+  })
+
+  it('穿过回廊后由旅程节拍驱动第五铃回摆，同一声只播放一次', () => {
+    const scene = new Scene(), world = placeExpansion(scene), site = islandStops.chimes
+    const player = new PlayerPhysics(site), journey = new Expedition(player)
+    const bells = scene.getObjectByName('GlassChimeGallery')!.getObjectsByProperty('name', 'EdoChime')
+    islandSessions.set(scene, { journey })
+    world.update(0, site)
+    const strikes: [number, boolean][] = []
+    const sound = journey.hooks.corridorChime = (i, echo) => { strikes.push([i, echo]) }
+    for (const [i, x] of [-3, -1.5, 0, 1.5, 3, 5.6].entries()) {
+      const seconds = 1 + i * .36 + (i === 5 ? 1.55 : 0)
+      world.update(seconds + .12, site)
+      const rest = bells.map(b => b.rotation.z)
+      world.update(seconds, site)
+      player.x = site.x + x
+      journey.collect()
+      if (i === 5) for (let tick = 0; tick < Math.round(1.55 / STEP); tick++) journey.collect()
+      world.update(seconds + .12, site)
+      const index = Math.min(4, i)
+      expect(strikes).toHaveLength(i + 1)
+      expect(strikes[i]).toEqual([index, i === 5])
+      bells.forEach((bell, k) => {
+        if (k === index) expect(Math.abs(rest[k] - bell.rotation.z)).toBeGreaterThan(.25)
+        else expect(bell.rotation.z).toBe(rest[k])
+      })
+    }
+    islandSessions.delete(scene)
+    world.update(6, site)
+    expect(journey.hooks.corridorChime).toBe(sound)
+  })
+
+  it('十根海蚀岩柱的岩脚入海、柱身向心，五级瀑岸各自有石和泡沫', () => {
+    const scene = new Scene()
+    buildProps(new Group(), scene)
+    vegetation(scene)
+    const banks = scene.getObjectsByProperty('name', 'CascadeBanks')
+    expect(banks).toHaveLength(5)
+    const matrix = new Matrix4(), base = new Vector3(), up = new Vector3()
+    scene.updateMatrixWorld(true)
+    function embedded(mesh: InstancedMesh, transform: Matrix4) {
+      const p = mesh.geometry.getAttribute('position'), vertex = new Vector3()
+      for (let i = 0; i < p.count; i++) {
+        vertex.fromBufferAttribute(p, i).applyMatrix4(transform)
+        if (vertex.y <= terrainHeight(vertex.x, vertex.z)) return true
+      }
+      return false
+    }
+    for (const [index, bank] of banks.entries()) {
+      const { foot } = [...waterfallTiers, ...estuaryTiers][index]
+      const stones = bank.children.filter((o): o is InstancedMesh => o instanceof InstancedMesh && o.geometry.type === 'BufferGeometry')
+      expect(stones).toHaveLength(2)
+      let foam = 0
+      for (const o of bank.children) {
+        if (!(o instanceof InstancedMesh) || o.geometry.type !== 'SphereGeometry') continue
+        for (let i = 0; i < o.count; i++) {
+          o.getMatrixAt(i, matrix)
+          base.setFromMatrixPosition(matrix.premultiply(o.matrixWorld))
+          if (distance(foot, base) < 2.6 && Math.abs(base.y - foot.y) < .05) foam++
+        }
+      }
+      expect(foam).toBeGreaterThanOrEqual(14)
+      for (const mesh of stones) for (let i = 0; i < mesh.count; i++) {
+        mesh.getMatrixAt(i, matrix)
+        expect(embedded(mesh, matrix.premultiply(mesh.matrixWorld))).toBe(true)
+      }
+    }
+    let count = 0
+    for (const mesh of scene.getObjectsByProperty('name', 'LayeredCliffRock')) {
+      if (!(mesh instanceof InstancedMesh)) continue
+      for (let i = 0; i < mesh.count; i++) {
+        mesh.getMatrixAt(i, matrix)
+        if (matrix.getMaxScaleOnAxis() < 8) continue
+        count++
+        base.setFromMatrixPosition(matrix)
+        up.setFromMatrixColumn(matrix, 1).normalize()
+        expect(base.y).toBeLessThanOrEqual(.5)
+        expect(embedded(mesh, matrix)).toBe(true)
+        expect(Math.acos(up.y)).toBeGreaterThanOrEqual(.219)
+        expect(Math.acos(up.y)).toBeLessThanOrEqual(.341)
+        expect(up.x * (base.x - islands.reef.x) + up.z * (base.z - islands.reef.z)).toBeLessThan(0)
+      }
+    }
+    expect(count).toBe(10)
+    for (const p of reefStairs) expect(obstructed(p.x, p.y, p.z)).toBe(false)
+    placeExpansion(scene)
+    scene.updateMatrixWorld(true)
+    for (const face of scene.getObjectsByProperty('name', 'CliffStrata')) {
+      for (const mesh of face.children) {
+        if (!(mesh instanceof InstancedMesh)) continue
+        expect(mesh.geometry.type).not.toBe('CylinderGeometry')
+        for (let i = 0; i < mesh.count; i++) {
+          mesh.getMatrixAt(i, matrix)
+          if (matrix.getMaxScaleOnAxis() < .5) continue // fronds
+          expect(embedded(mesh, matrix.premultiply(mesh.matrixWorld)), face.userData.ledge).toBe(true)
+        }
+      }
+    }
+  })
+})
 
 describe('真实岸线与浅滩', () => {
   it('沿五岛实测海拔零点，海床、海岸和生态有符号距离一致', () => {
@@ -202,7 +468,8 @@ describe('真实岸线与浅滩', () => {
       const edge: number[] = []
       for (let dx = -20; dx <= 20; dx++) {
         expect(terrainHeight(x + dx, z + side * 4)).toBeCloseTo(3.8, 3)
-        edge.push(terrainHeight(x + dx, z + side * halfDepth))
+        // The north wall now occupies the centre of this verge.
+        if (side > 0 || x + dx >= 82) edge.push(terrainHeight(x + dx, z + side * halfDepth))
       }
       const relief = Math.max(...edge) - Math.min(...edge)
       expect(relief).toBeGreaterThan(.1)
@@ -597,6 +864,156 @@ describe('汐见港开局与跨海旅行', () => {
     expect(validateGrounding(x + 24, z, 1, .5).ok).toBe(false)
     expect(reserved({ x: x + 24, z }, 'reef')).toBe(true)
     expect(validateGrounding(500, 500, 1, .5).ok).toBe(false)
+  })
+})
+
+describe('草甸北坡、外岛礁岸与探索落脚点', () => {
+  it('首飞后用一绒攀过北面花垣，沿台沿走到第一枚灯果再往北上茶路', () => {
+    expect(meadowClimbAnchor).toEqual(anchor(68, 9))
+    expect(steps[0]).toEqual({ x: 35, z: 16, y: 7.5 })
+    expect(steps.at(-1)).toEqual({ x: 35, z: 10, y: 10.1 })
+    for (let x = 62; x <= 74; x++) {
+      const rise = terrainHeight(x, 10) - terrainHeight(x, 11)
+      expect(rise).toBeGreaterThanOrEqual(2.3)
+      expect(rise).toBeLessThanOrEqual(2.6)
+      expect(terrainNormalY(x, 10.5)).toBeLessThan(.62)
+    }
+    for (const [x, z] of [[68, 18], [66, 18], [68, 22], [72, 20], [75, 18], [74, 21]]) {
+      const p = new PlayerPhysics(anchor(x, z))
+      p.capacity = p.fluff = 1
+      let held = 0, mantled = false, reserve = 1
+      function approach(target: Position, climbing = false) {
+        for (let i = 0; i < 960 && distance(p, target) > .13; i++) {
+          p.step(STEP, { ...idle(), forward: 1, yaw: Math.atan2(target.x - p.x, p.z - target.z) })
+          if (!climbing) expect(p.mode).toBe('walk')
+          if (p.mode === 'climb') held += STEP
+          mantled ||= p.mantleRemaining > 0
+          reserve = Math.min(reserve, p.fluff)
+        }
+        expect(distance(p, target)).toBeLessThan(.14)
+      }
+      approach(meadowClimbAnchor, true)
+      expect(held).toBeGreaterThan(.45)
+      expect(held).toBeLessThan(.72)
+      expect(mantled).toBe(true)
+      expect(reserve).toBeGreaterThan(.4)
+      for (let i = 0; i < 60; i++) p.step(STEP, idle())
+      expect(p.settled).toBe(true)
+      expect(p.y).toBeGreaterThanOrEqual(9.8)
+      expect(p.y).toBeLessThanOrEqual(10.3)
+      approach(steps.at(-1)!)
+      expect(distance(p, worldFruitSites[0])).toBeLessThan(.14)
+      approach(meadowClimbAnchor)
+      approach(anchor(68, 0))
+      expect(p.y).toBeCloseTo(anchor(68, 0).y, 1)
+    }
+  })
+
+  it('云顶西南地藏与钟楼平台相连，外缘沿圆弧渐降', () => {
+    expect(summitJizo.y).toBe(180)
+    expect(validateGrounding(summitJizo.x, summitJizo.z, 1, .12).ok).toBe(true)
+    for (let z = -156; z <= -149; z += .25) expect(terrainHeight(6, z)).toBeCloseTo(180)
+    expect(terrainHeight(6, -146)).toBeGreaterThan(terrainHeight(2, -146))
+    expect(terrainHeight(6, -146)).toBeGreaterThan(terrainHeight(11, -146))
+  })
+
+  it('竞渡牌避开松伯、开场视线与栈桥登船通道', () => {
+    const sign = trialSigns.regatta, dock = docks[0]
+    expect(distance(sign, songbo)).toBeGreaterThan(6)
+    expect(Math.abs(sign.z - dock.start)).toBeLessThan(2)
+    const side = (sign.x - spawn.x) * Math.cos(spawn.yaw) + (sign.z - spawn.z) * Math.sin(spawn.yaw)
+    expect(Math.abs(side)).toBeGreaterThan(2.5)
+    for (const p of [songbo, spawn]) expect(obstructed(p.x, p.y, p.z)).toBe(false)
+    for (let z = dock.start; z <= dock.berth.z; z += .25)
+      for (const x of [-1, 0, 1]) expect(obstructed(x, DECK, z)).toBe(false)
+    expect(navigable(dock.berth.x, dock.berth.z, Math.PI)).toBe(true)
+  })
+
+  it('灯台两翼外展，南岸有两层浪蚀台，值班亭和漂流瓶滩标高不变', () => {
+    const { x, z } = islands.reef
+    for (const side of [-1, 1]) expect(shore('reef', x + 28 * side, z)).toBeGreaterThan(0)
+    // The mid-height contours must be visibly scalloped in every quadrant,
+    // including the uphill side of the boardwalk when seen from autumn.
+    for (let face = 0; face < 4; face++) {
+      const profile = Array.from({ length: 31 }, (_, i) => {
+        const a = face * Math.PI / 2 + (i - 15) * Math.PI / 60
+        return terrainHeight(x + 18.5 * Math.sin(a), z + 18.5 * Math.cos(a))
+      })
+      expect(Math.max(...profile) - Math.min(...profile)).toBeGreaterThan(10)
+    }
+    for (const [r, low, high] of [[24, 1.5, 3], [22, 4, 8], [18, 12, 25]]) {
+      const y = terrainHeight(x, z + r)
+      expect(y).toBeGreaterThan(low)
+      expect(y).toBeLessThan(high)
+    }
+    expect(terrainHeight(x - 20, z) - terrainHeight(x, z + 20)).toBeGreaterThan(10)
+    expect(islandStops.scope).toEqual({ x: -9, z: 265, y: 35 })
+    for (const p of [watchHut, residentSites.五郎]) expect(p.y).toBe(35)
+    for (const p of [islandStops.bottle, gullPerch]) expect(p.y).toBeCloseTo(.64)
+  })
+
+  it('琉璃回廊东北沙岸的网格对角线与相邻三角面没有尖折', () => {
+    // The NW–SE diagonal is shared by buildLand and terrainHeight.
+    const normals = (x: number, z: number) => {
+      const nw = terrainHeight(x, z), ne = terrainHeight(x + .5, z)
+      const sw = terrainHeight(x, z + .5), se = terrainHeight(x + .5, z + .5)
+      return [new Vector3(nw - ne, .5, ne - se).normalize(), new Vector3(sw - se, .5, nw - sw).normalize()]
+    }
+    let worst = 0
+    for (let x = 296; x < 306; x += .5) for (let z = 105; z < 114; z += .5) {
+      const [a, b] = normals(x, z)
+      worst = Math.max(worst, a.angleTo(b), a.angleTo(normals(x + .5, z)[1]), b.angleTo(normals(x, z + .5)[0]))
+    }
+    expect(worst * 180 / Math.PI).toBeLessThan(8)
+  })
+
+  it('九枚灯果都有可落脚的干地，拱冠与水道分层', () => {
+    expect(worldFruitSites.map(p => p.id)).toEqual([1, 8, 9, 10, 11, 12, 13, 14, 15].map(i => 'fruit-' + i))
+    expect(worldFruitSites.slice(0, 3)).toEqual([
+      { id: 'fruit-1', x: 35, y: 10.1 + .94, z: 10 },
+      { id: 'fruit-8', ...buildings.cave, y: buildings.cave.y + 1.1 },
+      { id: 'fruit-9', x: 298, y: 3, z: -82 },
+    ])
+    const veil = SOUND_POSTCARDS.find(site => site.id === 'voice-waterfall-veil')!
+    expect(distance(worldFruitSites[3], veil)).toBeLessThan(veil.radius)
+    expect(worldFruitSites.slice(5).map(p => islandAt(p.x, p.z))).toEqual(['reef', 'east', 'spring', 'autumn'])
+    const scene = new Scene()
+    buildProps(new Group(), scene)
+    vegetation(scene)
+    placeGLBInstancedFlora(scene, model)
+    expect(worldFruitSites[4]).toEqual({ id: 'fruit-11', x: seaArch.x + 4, z: seaArch.z, y: 14.21 })
+    for (const item of worldFruitSites) {
+      const { x, y, z, id } = item, floor = walkingSurface(x, z, y)
+      expect(obstructed(x, y, z), id).toBe(false)
+      expect(safeFooting(x, floor, z), id).toBe(true)
+      expect(y - floor, id).toBeGreaterThan(.9)
+      expect(y - floor, id).toBeLessThan(1.2)
+      if (id === 'fruit-11') {
+        expect(floor).toBe(13.21)
+        expect(walkingSurface(x, z)).toBeLessThan(0)
+      } else expect(waterSurfaceAt(x, z), id).toBeUndefined()
+      const p = new PlayerPhysics(item)
+      for (let i = 0; i < 120; i++) p.step(STEP, idle())
+      expect(p.settled, id).toBe(true)
+      expect(p.y, id).toBeCloseTo(floor)
+    }
+  }, 30000)
+
+  it('六片山荷叶按契约贴地，新画架保留观景和站立空间', () => {
+    expect(lotusPads).toHaveLength(6)
+    for (const [i, p] of lotusPads.entries()) {
+      expect(p).toEqual({ ...LOTUS_BOUNCE_SITES[i], ...anchor(p.x, p.z) })
+      expect(islandAt(p.x, p.z)).toBe(p.island)
+      expect(validateGrounding(p.x, p.z, .75, .22).ok, p.id).toBe(true)
+      expect(safeFooting(p.x, p.y, p.z), p.id).toBe(true)
+      expect(obstructed(p.x, p.y, p.z), p.id).toBe(false)
+    }
+    expect(easels.slice(6).map(p => p.name)).toEqual(['白鸥灯台', '鸣砂风车'])
+    for (const [p, target] of [[easels[6], buildings.lighthouse], [easels[7], windmill]]) {
+      expect(p.y).toBe(target.y)
+      expect(distance(p, target)).toBeGreaterThan(8)
+      expect(safeFooting(p.x, p.y, p.z + 1.6)).toBe(true)
+    }
   })
 })
 

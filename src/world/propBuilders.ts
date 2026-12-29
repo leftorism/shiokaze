@@ -1,6 +1,6 @@
 import * as THREE from 'three'
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
-import { batch, beam, box, group, part, pole, seeded, sheet } from './model'
+import { batch, beam, box, group, oval, part, rock, pole, seeded, sheet } from './model'
 import type { Parent, XYZ } from './model'
 import { model, joint } from '../render/models'
 import { daylight } from './daylightMoods'
@@ -35,6 +35,12 @@ function torii(parent: Parent, x: number, y: number, z: number, scale: number, r
   })
 }
 
+// Return the same post cap to both the pier builder and the sleeping gulls.
+export function pierPiling(dock: typeof docks[number], side: number, run: number) {
+  const x = dock.x + side * 1.91, z = dock.start + dock.direction * run
+  return { x, z, y: DECK + .805 + .065 * Math.sin(13.7 * x + 2.64 * z) }
+}
+
 function piers(parent: Parent, scene: Parent) {
   const module = joint(model('landmarks', 'TimberPierModule'), 'TimberPierModule_Pigment') as THREE.Mesh
   const count = docks.reduce((n, dock) => n + Math.ceil(Math.abs(dock.end - dock.start) / 4), 0)
@@ -52,13 +58,11 @@ function piers(parent: Parent, scene: Parent) {
       deck.setMatrixAt(index++, new THREE.Matrix4().makeScale(1, 1, span / 4).setPosition(dock.x, DECK, z))
     }
     for (const side of [-1, 1]) {
-      const x = dock.x + side * 1.91
       let previous: XYZ | undefined
       for (let i = 0; i <= Math.ceil(length / 4); i++) {
         const run = Math.min(i * 4, length)
-        const z = dock.start + dock.direction * run
+        const { x, z, y: high } = pierPiling(dock, side, run)
         if (side > 0 && Math.abs(z - dock.berth.z) < .01) { previous = undefined; continue }
-        const high = DECK + .74 + .13 * random()
         pole(parent, timber, x, (DECK + high - .24) / 2, z, .133, high - DECK + .24, .93, 12)
         pole(parent, 0xf3c17f, x, high, z, .119, .017)
         for (let band = 0; band < 3; band++) pole(parent, 0xecca87, x, high - .12 - band * .055, z, .145, .049)
@@ -269,6 +273,170 @@ function landmark(scene: Parent, name: string, site: Position, scale = 1) {
   })
   return root
 }
+// Embedded slabs have only a finger-width of relief. Keep the original
+// walking surface and the clear aisle between the belfry's four uprights.
+function shrineWalk(scene: Parent) {
+  const path = group(scene)
+  path.name = 'CeladonPilgrimagePath'
+  path.userData.noReflect = true
+  const rng = seeded(8841)
+  const stone = new THREE.CylinderGeometry(.95, 1, 1, 8)
+  const colors = [0x92a99d, 0xa4b6a4, 0x859d97, 0xa7b5ae, 0x81978c]
+  function paving(x: number, z: number, w: number, d: number, yaw: number) {
+    const y = terrainHeight(x, z)
+    const slab = part(path, stone, colors[Math.floor(rng() * colors.length)], [x, y - .074, z], [w, .21, d])
+    slab.rotation.y = yaw + (rng() - .5) * .25
+    if (rng() < .42) rock(path, 0x83954a, x + .53 * w, y + .026, z + .36 * d, w * .29, .018, d * .24)
+  }
+  for (let j = 0; j < 12; j++) {
+    const z = -170.7 + j * .84, x = 14 + Math.max(0, -161 - z) * .37
+    paving(x, z, .89 + rng() * .29, .45, -.35)
+  }
+  for (let j = 0; j < 9; j++) paving(6.25 + j * .86, -161, .46, .93, 0)
+  for (let j = 0; j < 15; j++) {
+    const t = j / 15
+    paving(14 - 8.1 * t * t, -160.1 + 11.1 * t, .82, .47 + t * .24, -Math.atan(1.46 * t))
+  }
+  batch(path)
+  const jizo = landmark(scene, 'Jizo', archipelago.summitJizo)
+  jizo.rotation.y = 2.16
+  jizo.userData.noReflect = true
+  const rope = group(scene, buildings.tower.x, buildings.tower.y, buildings.tower.z + 2.99)
+  rope.name = 'SummitShimenawa'
+  rope.userData.noReflect = true
+  const line = (t: number): XYZ => [6.64 * (t - .5), 5.33 - .68 * Math.sin(Math.PI * t), 0]
+  for (let i = 0; i < 24; i++) {
+    beam(rope, i % 2 ? 0xe2b765 : 0xc78f4d, line(i / 24), line((i + 1) / 24), .092)
+    if (i % 4 !== 2) continue
+    const [x, y] = line(i / 24)
+    pole(rope, 0xcfa05e, x, y - .21, 0, .047, .41, 1.66)
+    for (let j = 0; j < 4; j++)
+      box(rope, j % 2 ? 0xfff4ce : 0xfffbee, x + (j % 2) * .074, y - .15 - j * .126, .084 + j * .004,
+        .126, .218, .019).rotation.z = j % 2 ? -.65 : .65
+  }
+  batch(rope, true)
+}
+
+// Fan each frond out from a shared root. The same small undergrowth can
+// hang over a wall cap or spread across a wet stone at the waterline.
+function fern(parent: Parent, x: number, y: number, z: number, size: number, yaw: number) {
+  const tuft = group(parent, x, y, z)
+  tuft.rotation.y = yaw
+  tuft.scale.setScalar(size)
+  for (let j = 0; j < 7; j++) {
+    const a = j * 2.4, s = Math.sin(a), c = Math.cos(a)
+    const r = .31 + .088 * Math.cos(j * 4), h = .33 + .14 * Math.sin(j * 5)
+    const leaf = oval(tuft, [0x397448, 0x68973d, 0x93b84a][j % 3], s * r * .5, h * .44, c * r * .5,
+      .066, Math.hypot(r, h) * .57, .032)
+    leaf.rotation.set(Math.atan2(r, h), a, 0, 'YXZ')
+    const tip = rock(tuft, j % 2 ? 0x82a646 : 0x629445, s * r * 1.16, h * .82, c * r * 1.16, .054, .17, .023)
+    tip.rotation.set(1.93, a, 0, 'YXZ')
+  }
+}
+
+function gardenWall(scene: Parent) {
+  const root = group(scene)
+  root.name = 'MeadowMossWall'
+  root.userData.noReflect = true
+  const block = new RoundedBoxGeometry(1, 1, 1, 1, .085)
+  const rng = seeded(416)
+  const moss = model('flora', 'MossRock') as THREE.Mesh
+  // The facing follows the collision triangle. Break joints between courses
+  // and leave the middle grip line flush, with moss growing at the ends.
+  for (let j = 0; j < 6; j++) {
+    const z = 11 - (j + .5) / 6
+    for (let x = 62 + (j % 2) * .49; x < 74; ) {
+      const span = Math.min(.84 + rng() * .68, 74 - x)
+      const cx = x + span / 2, y = terrainHeight(cx, z)
+      const edge = Math.abs(cx - 68) > 1.26
+      const brick = part(root, block, [0x7c8870, 0x92997b, 0x99a88a, 0x798678][Math.floor(4 * rng())],
+        [cx, y, z - .086], [Math.max(.01, span - .014), .45, edge ? .31 : .22])
+      brick.rotation.x = -.37
+      if (edge && (j === 5 || rng() < .36))
+        rock(root, j === 5 ? 0x89a544 : 0x63863b, cx, y + .177, z + .025, span * .43, .093, .119)
+      x += span
+    }
+  }
+  // Rounded returns tuck back into the slope. Keep the crest and the
+  // traverse at z=9.5 clear, including the middle grip probe.
+  for (const side of [-1, 1]) {
+    const edge = 68 + side * 6
+    for (let j = 0; j < 4; j++) {
+      const x = edge + side * (.19 + rng() * .19), z = 11.03 - j * .284
+      const y = terrainHeight(x, z) + .15
+      // Bake the MossRock silhouette into the non-blocking wall batch.
+      part(root, moss.geometry, j % 2 ? 0x717d6a : 0x838c74, [x, y - .19, z - .13], [1.14 - j * .061, .69, .91])
+        .rotation.y = j * 2.4
+      rock(root, 0x73923d, x, y + .32, z + .04, .83 - .064 * j, .237, .53)
+      fern(root, x + side * .1, y + .38, z + .27, .82 + rng() * .4, j)
+      for (let k = 0; k < 3; k++) {
+        const bx = x + side * (.58 + .34 * k), bz = z + .18 * Math.sin(j + k)
+        const by = terrainHeight(bx, bz)
+        oval(root, [0x446f42, 0x608540, 0x86a54b][k], bx, by + .12, bz, .66, .52 - k * .066, .57)
+      }
+    }
+  }
+  for (let i = 0; i < 34; i++) {
+    const x = 37 + i * .93, z = 8.63 + .075 * Math.sin(.72 * i)
+    part(root, block, i % 3 ? 0x96a385 : 0xb8b8a0, [x, terrainHeight(x, z) - .064, z], [.9, .24, .32])
+      .rotation.y = .08 * Math.sin(i)
+  }
+  batch(root, true)
+}
+
+function cottageSteps(scene: Parent) {
+  const root = at(scene, buildings.post)
+  root.name = 'PostalDoorstep'
+  root.userData.noReflect = true
+  for (let i = 0; i < 3; i++)
+    rock(root, [0xa1a893, 0x8d9b91, 0xbab8a0][i], .1 * Math.sin(i * 4), -.042, 4.75 + i * .71, 1.14 - i * .1, .089, .46)
+  const pot = group(root, 2.36, .375, 3.27)
+  pole(pot, 0xb65932, 0, .191, 0, .21, .38, 1.32)
+  pole(pot, 0xe68e59, 0, .39, 0, .292, .081)
+  pole(pot, 0x64483a, 0, .43, 0, .26, .018)
+  for (let i = 0; i < 3; i++) {
+    const x = (i - 1) * .13
+    beam(pot, 0xb2a151, [x, .42, 0], [x * 2, 1.56, 0], .014)
+    for (let j = 0; j < 5; j++) {
+      const y = .51 + j * .19, dx = x * (1 + .2 * j) + .06 * Math.sin(i + j * 4)
+      oval(pot, j % 2 ? 0x528749 : 0x82a940, dx, y, .04, .123, .052, .093).rotation.z = Math.sin(j * 2.1)
+      if ((i + j) % 3 === 1) {
+        pole(pot, i === 2 ? 0xa578be : 0x6865b2, dx, y + .05, .152, .022, .13, 4.4, 7).rotation.x = 1.15
+        oval(pot, milk, dx, y + .078, .21, .032, .031, .014)
+      }
+    }
+  }
+  beam(root, 0xe0bc69, [-1.86, .67, 3.65], [-1.57, 1.98, 2.99], .028)
+  for (let j = -5; j <= 5; j++)
+    beam(root, j % 2 ? 0xd6a449 : 0xbc8035, [-1.86 + j * .009, .73, 3.62], [-1.94 + j * .035, .38, 3.72], .023)
+  box(root, vermilion, -1.88, .65, 3.65, .194, .073, .103)
+  batch(root, true)
+}
+
+function tidalSkirt(scene: Parent, x: number, z: number, radius: number) {
+  const wet = group(scene, x, 0, z)
+  wet.name = 'IntertidalBasalt'
+  const rng = seeded(530 + x)
+  for (let i = 0; i < 21; i++) {
+    const a = i * 2.4, r = radius * (.69 + rng() * .17)
+    const stone = rock(wet, [0x334e53, 0x34464b, 0x456664, 0x4a5753][i % 4],
+      r * Math.sin(a), -.17, r * 1.42 * Math.cos(a), .66 + rng() * .66, .43 + rng() * .6, .5 + rng() * .29)
+    stone.rotation.set(.1, a, .21 * Math.sin(i), 'YXZ')
+  }
+  batch(wet)
+  // Broken lace at the outer toes complements the water shader's inner wash.
+  const surf = group(scene, x, .055, z)
+  surf.name = 'ArchBackwash'
+  surf.userData.noReflect = true
+  for (let i = 0; i < 27; i++) {
+    const a = i * 2.4, r = radius + .28 + rng() * .49
+    oval(surf, 0xb9e6d6, r * Math.sin(a), 0, r * 1.28 * Math.cos(a), .11 + rng() * .55, .02, .032 + rng() * .064)
+      .rotation.y = a
+  }
+  batch(surf)
+  return surf
+}
+
 function scenery(parent: Parent, scene: Parent) {
   if (validateGrounding(breakwater.x, breakwater.z, .75, .22).ok) landmark(scene, 'StoneLantern', breakwater)
   const cave = landmark(scene, 'CaveArch', buildings.cave)
@@ -293,10 +461,11 @@ function scenery(parent: Parent, scene: Parent) {
     const bed = terrainHeight(x, z) - .3
     pole(parent, 0x344756, x, bed / 2, z, .64, .54 - bed)
   }
-  for (const { x, z, radius } of seaArchPillars) {
+  const foam = seaArchPillars.map(({ x, z, radius }) => {
     const base = terrainHeight(x, z) - .32, top = -1.26
     pole(parent, 0x718282, x, (base + top) / 2, z, radius, top - base, .92, 11)
-  }
+    return tidalSkirt(scene, x, z, radius)
+  })
   const yard = at(parent, buildings.court)
   for (const side of [-1, 1]) {
     const end = 6 * side, line = 3.5 * side
@@ -315,6 +484,7 @@ function scenery(parent: Parent, scene: Parent) {
     if (i === 40) break
     for (let row = 0; row <= 6; row++) beam(yard, row === 6 ? vermilion : milk, knot(i, row), knot(i + 1, row), row === 6 ? .027 : .01)
   }
+  return foam
 }
 
 // Feed the existing angled spout in HinokiBath. Its pivot is 1.574 m
@@ -695,6 +865,95 @@ function valley(scene: Parent) {
       }
     }
   }
+  // Rounded stonework follows the actual narrowing sheet. These are visual
+  // banks only: no new obstacles across the channel or climbing approaches.
+  const river = seeded(27023)
+  const riverStone = (model('flora', 'MossRock') as THREE.Mesh).geometry
+  const strata = (model('flora', 'LayeredCliffRock') as THREE.Mesh).geometry
+  function frameCascade(rows: BankRow[], basin: Position) {
+    const banks = group(root)
+    banks.name = 'CascadeBanks'
+    banks.userData.noReflect = true
+    const foot = rows.at(-1)!.p
+    const slate = [0x475e5b, 0x536864, 0x425754, 0x66786b, 0x607275]
+    function stone(x: number, y: number, z: number, w: number, h: number, d: number, yaw: number) {
+      const body = part(banks, riverStone, slate[Math.floor(river() * slate.length)],
+        [x, y - .35 * h, z], [w * 1.13, h * 1.21, d * 1.24])
+      body.rotation.set(.14 * (river() - .5), yaw, .32 * (river() - .5), 'YXZ')
+      if (river() < .49) {
+        const cap = rock(banks, river() < .5 ? 0x6c8a50 : 0x547249, x, y + .64 * h, z, w * .87, h * .39, d * .88)
+        cap.rotation.copy(body.rotation)
+      }
+    }
+    for (const side of [-1, 1]) {
+      // Interlock three large split outcrops with the wet wall. Use
+      // height along the falling arc, not equally spaced horizontal steps.
+      const drop = rows[0].p.y - foot.y
+      for (const fraction of [.10, .46, .81]) {
+        const k = Math.round(Math.sqrt(fraction + .06 * (river() - .5)) * (rows.length - 1))
+        const { p, dx, dz, left, right } = rows[k]
+        const width = 1.08 + .49 * river()
+        const span = side * ((side > 0 ? left : right) + 1.38 * width)
+        const x = p.x + span * dx, z = p.z + span * dz
+        const base = p.y - drop * .137
+        const scale = (Math.min(rows[0].p.y + .37, p.y + drop * .28) - base) / 2.34
+        const body = part(banks, strata, slate[Math.floor(river() * slate.length)],
+          [x, base, z], [width, scale, 1.18 + .5 * river()])
+        body.rotation.set(-.15, Math.atan2(-dz, dx) + (side < 0 ? Math.PI : 0) + .31 * (river() - .5),
+          .08 * side, 'YXZ')
+        stone(x - side * dx * width, p.y - .57, z - side * dz * width,
+          .91 + .21 * river(), 1.25 + river() * .94, 1.51, Math.atan2(-dz, dx))
+      }
+      for (const row of [rows[0], rows.at(-1)!]) {
+        const { p, dx, dz, left, right } = row
+        const yaw = Math.atan2(-dz, dx), r = .98 + river() * .48
+        const span = side * ((side > 0 ? left : right) + .59 * r)
+        const x = p.x + span * dx, z = p.z + span * dz
+        const base = Math.min(p.y - 1.34, terrainHeight(x, z) - .32)
+        const top = p.y + .41 + river() * .47
+        stone(x, (base + top) / 2, z, r, (top - base) / 2, 1.44 + river() * .61, yaw)
+        for (const dir of [-1, 1]) {
+          const u = x + dz * dir * 1.07 + dx * side * .32, v = z - dx * dir * 1.07 + dz * side * .32
+          const bed = terrainHeight(u, v)
+          if (Math.abs(bed - p.y) > 1.62) continue
+          const y = Math.min(p.y + .29, bed + .24)
+          stone(u, y, v, .89, .75, .96, yaw + .5)
+          fern(banks, u, y + .57, v, 1.12 + river() * .7, yaw)
+        }
+        fern(banks, x, top - .19, z, 1.67, yaw)
+      }
+      // Break up the white sheet where the plunge enters the runout.
+      const { dx, dz } = rows.at(-1)!
+      for (let j = 0; j < 7; j++) {
+        const r = .31 + river() * .44, s = side * (.12 + j * .29), t = river() * 1.08
+        oval(banks, j % 2 ? 0xc2ebe0 : 0xe3f5e5, foot.x + s * dx - t * dz,
+          foot.y + .025, foot.z + s * dz + t * dx, r, .12 + river() * .18, r * .83)
+      }
+    }
+    // Leave gaps at the inflow and the outlet, following the wet bed round
+    // the shoulders. Unequal widths and satellite stones interrupt the arc.
+    const pool = archipelago.inlandPools.find(p => p.x === basin.x && p.z === basin.z)!
+    for (let j = 0; j < 21; j++) {
+      const a = (j + .39 * river()) * Math.PI * 2 / 21
+      const sx = Math.sin(a), sz = Math.cos(a)
+      const x = basin.x + sx * (pool.rx + .12), z = basin.z + sz * (pool.rz + .12)
+      const bed = terrainHeight(x, z)
+      if (bed < basin.y - .74 || Math.abs(x - archipelago.waterwheel.x) < 7 && Math.abs(z - archipelago.waterwheel.z) < 1.25) continue
+      const r = .78 + river() * .74, y = Math.min(basin.y + .16, bed + .29)
+      if (bed > basin.y + .61) {
+        // Hide the tooth of the metre-grid triangle behind the rim stone.
+        const rise = Math.min(3.1, .64 + (bed - basin.y) * .63)
+        stone(x + sx * .68, basin.y + .44 * rise, z + sz * .68, 1.34 * r, rise, 1.19, a)
+      }
+      stone(x, y, z, r * 1.23, r * .83, r * .88, a)
+      if (river() < .41) fern(banks, x, y + .62 * r, z, .87 + river() * .89, a)
+      // A satellite just inside the lip can sit over a much deeper triangle.
+      const u = x + .81 * sz - .39 * sx, v = z - .81 * sx - .39 * sz
+      stone(u, Math.min(y - .19, terrainHeight(u, v) + r * .32), v, r * .58, r * .51, r * .63, a + .41)
+    }
+    batch(banks, true)
+  }
+
   function ribbon(name: string, course: Position[], size: number, waterfall = false) {
     const xyz: number[] = [], uv: number[] = [], indices: number[] = []
     const banked = ['BambooCreek', 'Runout', 'Aqueduct', 'WestEstuary', 'MapleCreek'].includes(name)
@@ -744,6 +1003,7 @@ function valley(scene: Parent) {
       }
       return { p, dx, dz, drop, lined, joint, left, right, leftFall: 0, rightFall: 0 }
     })
+    if (waterfall) frameCascade(rows, tiers.find(tier => tier.lip === course[0])!.pool)
     if (banked) fitBanks(rows, size, archipelago.gridStride(course === mapleCreek ? 'autumn' : 'main'))
     let run = 0, nextFamily = 3 + scatter() * 2
     for (const [i, row] of rows.entries()) {
@@ -994,7 +1254,10 @@ function trailFurniture(parent: Parent, scene: Parent) {
 export function buildProps(parent: Parent, scene: Parent, details: Parent = parent) {
   archipelago.registerTrunks([])
   piers(parent, scene)
-  scenery(details, scene)
+  const foam = scenery(details, scene)
+  shrineWalk(scene)
+  gardenWall(scene)
+  cottageSteps(scene)
   trailFurniture(parent, scene)
   for (const site of lanterns) if (validateGrounding(site.x, site.z, .72, .22).ok) landmark(scene, 'StoneLantern', site, .9)
   for (const site of waystones) if (validateGrounding(site.x, site.z, .55, .22).ok)
@@ -1011,6 +1274,11 @@ export function buildProps(parent: Parent, scene: Parent, details: Parent = pare
   ]
   function chimeWind(seconds: number) {
     const wind = seaBreeze(seconds)
+    foam.forEach((surf, i) => {
+      const tide = Math.sin(seconds * 1.76 + i)
+      surf.scale.setScalar(1 + .056 * tide)
+      surf.position.y = .043 + .028 * tide
+    })
     chimes.forEach(({ root, strip }, index) => {
       const sway = Math.sin(seconds * 3.3 + index * .76)
       root.rotation.z = wind.x * (.19 + .24 * sway)

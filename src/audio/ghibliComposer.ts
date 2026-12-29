@@ -1,3 +1,5 @@
+import type { SoundPostcardSpec } from '../game/v25Contracts'
+
 export type MusicTheme = 'harbor' | 'east' | 'terrace' | 'spring' | 'autumn' | 'summit' | 'minigame'
 
 /** A full snapshot. Both region() labels and the short island IDs are accepted. */
@@ -29,6 +31,60 @@ export function themeFor(state: MusicContextState): MusicTheme {
 
 export const midiToHz = (midi: number) => 440 * 2 ** ((midi - 69) / 12)
 
+// Keep the field recording's supplied pitches independent of the current
+// background score. Water, wood and glass leave different gaps between attacks.
+export function postcardPhrase({ timbre, notes }: SoundPostcardSpec) {
+  const glass = timbre === 'five_glass' || timbre === 'surf_bell'
+  const bronze = timbre === 'temple_bell'
+  const start = timbre === 'shishi_odoshi' ? .84 : bronze ? .03 : .18
+  const span = glass ? 1.48 : bronze ? .88 : 1.06
+  return notes.map((note, i) => {
+    const t = i / Math.max(1, notes.length - 1)
+    const at = start + span * t + (glass && i % 2 ? .055 : 0)
+    const duration = Math.min(2.78 - at, (bronze ? 2.72 : glass ? 1.89 : 1.36) + .24 * t)
+    return { hz: midiToHz(note), at, duration, level: (glass ? .063 : .052) * (1 - .23 * t),
+      partial: bronze ? 2.73 : glass ? 3.01 : 2.003 }
+  })
+}
+
+// The corridor is struck one pane at a time by the walker. Its distant
+// reply is timed by the journey, so no timer survives a pause or a reset.
+const corridorNotes = [76, 79, 81, 84, 86] as const
+
+type TrackEffect = (source: OscillatorNode, start: number, envelope: GainNode) => void
+function glassPartial(bus: AudioNode, hz: number, at: number, level: number, tail: number, attack: number, track?: TrackEffect) {
+  const ctx = bus.context
+  const osc = ctx.createOscillator(), env = ctx.createGain()
+  osc.frequency.setValueAtTime(hz, at)
+  env.gain.setValueAtTime(0, at)
+  env.gain.linearRampToValueAtTime(level, at + attack)
+  env.gain.exponentialRampToValueAtTime(.0001, at + tail)
+  osc.connect(env)
+  env.connect(bus)
+  if (track) track(osc, at, env)
+  else osc.onended = () => { osc.onended = null; osc.disconnect(); env.disconnect() }
+  osc.start(at)
+  osc.stop(at + tail + .01)
+}
+
+export function ringCorridorChime(bus: AudioNode | null | undefined, index: number, isEcho = false, track?: TrackEffect, pan?: number) {
+  if (!bus || !Number.isInteger(index) || index < 0 || index >= corridorNotes.length) return
+  const hz = midiToHz(corridorNotes[index]), at = bus.context.currentTime
+  const power = isEcho ? .48 : 1, attack = isEcho ? .068 : .009
+  let dest = bus
+  const audio = bus.context as AudioContext
+  if (pan !== undefined && Number.isFinite(pan) && Math.abs(pan) > .01 && typeof audio.createStereoPanner === 'function') {
+    const panner = audio.createStereoPanner()
+    panner.pan.setValueAtTime(Math.max(-1, Math.min(1, pan)), at)
+    panner.connect(bus)
+    dest = panner
+  }
+  glassPartial(dest, hz, at, .067 * power, isEcho ? 2.76 : 1.73, attack, track)
+  glassPartial(dest, hz * 2.008, at, .015 * power, isEcho ? 1.7 : .74, attack, track)
+  glassPartial(dest, hz * 3.012, at + .012, .007 * power, isEcho ? .94 : .36, attack, track)
+  glassPartial(dest, hz * .997, at + .045, .014 * power, isEcho ? 2.36 : 1.32, .08, track)
+}
+
 // Short, in-world resonances share the effects bus, so muting and scene
 // changes work even when several bells are still decaying.
 export function ringIslandNotes(bus: GainNode | undefined, notes: readonly number[]) {
@@ -38,16 +94,7 @@ export function ringIslandNotes(bus: GainNode | undefined, notes: readonly numbe
   notes.forEach((midi, i) => {
     const at = start + i * .23
     for (const [ratio, gain, tail] of [[1, .082, 1.6], [2.71, .022, .53], [4.13, .008, .19]]) {
-      const osc = ctx.createOscillator(), env = ctx.createGain()
-      osc.frequency.setValueAtTime(midiToHz(midi) * ratio, at)
-      env.gain.setValueAtTime(0, at)
-      env.gain.linearRampToValueAtTime(gain, at + .008)
-      env.gain.exponentialRampToValueAtTime(.0001, at + tail)
-      osc.connect(env)
-      env.connect(bus)
-      osc.onended = () => { osc.onended = null; osc.disconnect(); env.disconnect() }
-      osc.start(at)
-      osc.stop(at + tail + .01)
+      glassPartial(bus, midiToHz(midi) * ratio, at, gain, tail, .008)
     }
   })
 }
@@ -679,6 +726,21 @@ export class GhibliComposer {
   private takeoff = false
   private launchAt = -Infinity
   private lastChord?: readonly number[]
+  // arrange() runs ahead of the DAC. Keep bar onsets on the audio clock,
+  // including the outgoing harmony during a quantized theme handoff.
+  private readonly harmony: { at: number; measure: ScoreBar }[] = []
+
+  getHarmonyAt(audioTime = this.ctx.currentTime): { rootMidi: number; scaleOffsets: readonly number[] } {
+    let measure = this.harmony[0]?.measure ?? islandScores[this.playing ?? this.selected].bars[0]
+    for (let i = this.harmony.length - 1; i >= 0; i--) {
+      if (this.harmony[i].at <= audioTime) { measure = this.harmony[i].measure; break }
+    }
+    // The bass is not necessarily the chord root (e.g. D/F#).
+    const root = pitch(/^[A-G][#b]?/.exec(measure.chord)![0] + '2')
+    const rootMidi = measure.voicing.find(note => (note - root) % 12 === 0) ?? root
+    const tones = measure.voicing.map(note => (note - rootMidi + 120) % 12)
+    return { rootMidi, scaleOffsets: [...new Set([0, ...tones])].sort((a, b) => a - b) }
+  }
 
   constructor(ctx: AudioContext, output: GainNode) {
     this.ctx = ctx
@@ -710,6 +772,7 @@ export class GhibliComposer {
         this.enteredAt = cursor.enteredAt
         this.lastChord = cursor.chord
       }
+      while (this.harmony.length && this.harmony[this.harmony.length - 1].at > now) this.harmony.pop()
       this.upcoming.length = 0
       this.voices.forEach(voice => voice.start > now ? voice.stop() : voice.fade(now))
     } else if (this.paused && !paused && this.nextAt !== undefined) {
@@ -779,6 +842,10 @@ export class GhibliComposer {
   private arrange(theme: MusicTheme, bar: number, eighth: number, at: number, unit: number) {
     const mix = this.mix!, measure = islandScores[theme].bars[bar]
     const chord = measure.voicing
+    if (eighth === 0) {
+      this.harmony.push({ at, measure })
+      if (this.harmony.length > 32) this.harmony.shift()
+    }
     this.lastChord = chord
     const dynamic = phraseShape[bar % 8] * (bar >= 8 && bar < 16 ? 1.08 : 1)
     const lead = soloist(theme, bar)
@@ -844,6 +911,7 @@ export class GhibliComposer {
     this.playing = undefined
     this.enteredAt = this.launchAt = -Infinity
     this.lastChord = undefined
+    this.harmony.length = 0
     this.nextAt = undefined
     this.upcoming.length = 0
     this.step = 0

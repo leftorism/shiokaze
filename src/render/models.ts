@@ -77,8 +77,13 @@ export function paintModel(root: THREE.Group, library?: Library) {
   return root
 }
 
-export async function loadModels(read?: (name: Library) => ArrayBuffer | Promise<ArrayBuffer>) {
+export async function loadModels(
+  read?: (name: Library) => ArrayBuffer | Promise<ArrayBuffer>,
+  onProgress?: (done: number, total: number, name: Library) => void,
+) {
   const loader = new GLTFLoader()
+  let completed = 0
+  const total = libraries.length
   // Fetch in parallel with the nine libraries. Reading buffers in Node never constructs an Image.
   const atlas = read ? undefined : new THREE.TextureLoader()
     .loadAsync(`${import.meta.env.BASE_URL}models/gouache_atlas.png`).catch(() => undefined)
@@ -93,7 +98,10 @@ export async function loadModels(read?: (name: Library) => ArrayBuffer | Promise
         const asset = gltf.scene.children.find(child => child.getObjectByName(target))
         asset?.animations.push(clip)
       }
-      return [name, paintModel(gltf.scene, name)] as const
+      const painted = [name, paintModel(gltf.scene, name)] as const
+      completed++
+      onProgress?.(completed, total, name)
+      return painted
     } catch (cause) {
       throw new Error(`无法加载 ${name}.glb`, { cause })
     }

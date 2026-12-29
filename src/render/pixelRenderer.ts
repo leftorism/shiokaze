@@ -1,10 +1,10 @@
 import * as THREE from 'three'
 import { noRoof, type RoofBounds } from '../world/archipelagoV2'
-import { daylight, daylightSkyGLSL } from '../world/daylightMoods'
+import { cloudShadowGLSL, daylight, daylightSkyGLSL } from '../world/daylightMoods'
+import { PAINTERLY_STYLES } from '../game/v25Contracts'
 
-export const styles = [
-  { name: '吉卜力水粉原画', scale: 1 }, { name: '绘本微像素', scale: 2 }, { name: '复古脆像素', scale: 3.5 },
-]
+export const styles = PAINTERLY_STYLES
+export const warmLanterns = { value: new Float32Array(12 * 4) }
 export const time = { value: 0 }
 export const breeze = { value: new THREE.Vector2() }
 export const mist = { value: 0 }
@@ -12,6 +12,14 @@ export const mist = { value: 0 }
 // The matrix maps world coordinates to mirror clip space (before the UV bias).
 export const { seaReflection, seaReflectionMatrix, seaReflectionStrength } = daylight.uniforms
 const reflectionClip = { value: 0 }
+const occluderEnabled = { value: 1 }
+const activeStyle = { value: 0 }
+
+/** Disable the follow-camera cutaway for composed views without recompiling cached materials. */
+export function setCameraOccluderEnabled(enabled: boolean) {
+  occluderEnabled.value = enabled ? 1 : 0
+}
+
 export const MAX_BASE_PIXELS = 2_073_600
 export function renderSize(width: number, height: number, dpr: number, style: number) {
   const effectiveDpr = Math.min(dpr, Math.sqrt(MAX_BASE_PIXELS / (width * height))) / styles[style].scale
@@ -252,6 +260,21 @@ const cloudFragment = `
     gl_FragColor = vec4(mix(skyBg, milk, coverage), outlineWeight);
   }`
 
+// MSAA consumes the shader's alpha as sample coverage. Store the material's
+// ink weight separately via the alpha blend factor, leaving RGB opaque.
+// Forest batches copy the shader and defines into their own material.
+export function configureOccluder(material: THREE.Material) {
+  if (!(material instanceof THREE.ShaderMaterial) || !material.defines.CAMERA_OCCLUDER || material.alphaToCoverage) return
+  material.alphaToCoverage = true
+  material.blending = THREE.CustomBlending
+  material.blendSrc = THREE.OneFactor
+  material.blendDst = THREE.ZeroFactor
+  material.blendSrcAlpha = THREE.ConstantAlphaFactor
+  material.blendDstAlpha = THREE.ZeroFactor
+  material.blendAlpha = material.defines.LEAF_LIGHTING ? .03 : material.defines.USE_GOUACHE_ATLAS ? .68 : .60
+  material.needsUpdate = true
+}
+
 const materials = new Map<string, THREE.ShaderMaterial>()
 export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud' | 'painted' = 'solid',
   occluder = kind === 'leaves', groundBlend = false) {
@@ -269,7 +292,7 @@ export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud
       ...(kind === 'leaves' && { LEAF_LIGHTING: 1 }),
       ...(groundBlend && { GROUND_BLEND: 1 }),
     },
-    uniforms: { ...daylight.uniforms, time, mist, breeze, shadowMap, lightSpace, subject, playerFootY, standingRoof, reflectionClip,
+    uniforms: { ...daylight.uniforms, time, mist, breeze, shadowMap, lightSpace, subject, playerFootY, standingRoof, reflectionClip, occluderEnabled, warmLanterns, activeStyle,
       sun: { value: sun }, tint: { value: new THREE.Color(tint) }, ...windRange(),
       ...(useAtlas && { gouacheAtlas }),
       sway: { value: kind === 'leaves' ? 1 : 0 }, cloud: { value: kind === 'cloud' ? 1 : 0 } },
@@ -375,11 +398,29 @@ export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud
       uniform vec4 standingRoof;
       uniform mat4 lightSpace;
       uniform highp sampler2DShadow shadowMap;
-      uniform vec3 sun, subject, warmTint, coolShadowTint, shadowLift, warmLift;
+      uniform vec3 sun, sunDirection, subject, warmTint, coolShadowTint, shadowLift, warmLift;
+      uniform int activeStyle;
       uniform vec3 rimTint, hazeColor, cloudHighlight;
-      uniform float mist, moonGlow, playerFootY, reflectionClip;
+      uniform float mist, dawnMist, moonGlow, playerFootY, reflectionClip, occluderEnabled, time, lanternGlow;
+      uniform vec3 lanternTint;
+      uniform vec4 warmLanterns[12];
       varying vec3 world, pigment, norm;
       ${noiseGLSL}
+      ${cloudShadowGLSL}
+      float lanternWrap(vec4 lamp, vec3 normal) {
+        vec3 ray = lamp.xyz - world;
+        float d2 = dot(ray, ray);
+        float radius2 = lamp.w * lamp.w;
+        if (d2 >= radius2) return 0.;
+        float falloff = 1. - d2 / radius2;
+        float facing = dot(normal, ray) * inversesqrt(max(.015, d2));
+        return falloff * falloff * (.22 + .78 * max(0., .36 + .64 * facing));
+      }
+      float localBounce(vec3 normal) {
+        float total = 0.;
+        ${Array.from({ length: 12 }, (_, i) => `total += lanternWrap(warmLanterns[${i}], normal);`).join('\n        ')}
+        return lanternGlow * (1. - exp(-1.5 * total));
+      }
       #ifdef LEAF_LIGHTING
         varying vec2 vCrownShade;
         ${kind === 'leaves' ? leafClusterGLSL : ''}
@@ -555,20 +596,22 @@ export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud
         #endif
         if (reflectionClip > 0.5 && world.y < -0.12) discard;
         #ifdef CAMERA_OCCLUDER
-          if (reflectionClip < 0.5) {
-            vec3 ray=subject-cameraPosition;
-            float reach=length(ray);
-            vec3 axis=ray/max(reach,.001);
-            float along=dot(world-cameraPosition,axis);
-            bool support=all(lessThanEqual(abs(world.xz-standingRoof.xy),standingRoof.zw));
-            if(!support && world.y > playerFootY + 0.48 && along < reach - 0.78){
-              float gap=length(world-cameraPosition-axis*along);
-              float radius=.62 + min(1.05, along * .13);
-              float keep = along > 0.35 ? smoothstep(radius, radius + .58, gap) : 1.0;
-              float nearFade = smoothstep(2.05, 3.8, dist);
-              keep *= nearFade * nearFade;
-              float noise = fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715))));
-              if (noise >= keep) discard;
+          float cutCoverage = 1.;
+          if (reflectionClip < 0.5 && occluderEnabled > 0.5) {
+            if (dist < 0.85) discard;
+            vec3 ray = subject - cameraPosition;
+            float reach = length(ray);
+            vec3 axis = ray / max(reach, .001);
+            float along = dot(world - cameraPosition, axis);
+            bool support = all(lessThanEqual(abs(world.xz - standingRoof.xy), standingRoof.zw));
+            if (!support && world.y > playerFootY + 0.48 && along > 0.25 && along < reach - 0.65 &&
+                (world.y - (cameraPosition.y + axis.y * along)) < 0.72) {
+              float gap = length(world - cameraPosition - axis * along);
+              float radius = 0.42 + min(0.52, along * 0.075);
+              float keep = smoothstep(radius - .05, radius + .12, gap);
+              if (keep < 0.18) discard;
+              // Only the outer ten centimetres share samples with the backdrop.
+              cutCoverage = smoothstep(radius - .005, radius + .095, gap);
             }
           }
         #endif
@@ -598,7 +641,8 @@ export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud
           }
         #endif
         float lambert=dot(normal,sun);
-        float sunlightFactor = sunlight(geometricNormal);
+        float cloudShade = cloudShadowAt(world.xz, time);
+        float sunlightFactor = sunlight(geometricNormal) * (1. - .48 * cloudShade);
         float paint=wash(brush*1.4)*.055+wash(brush*.33)*.09-.065;
         #ifdef LEAF_LIGHTING
           float leafDab = .76 * (wash(clusterUV) - .5) + 2.25 * foliagePaint
@@ -638,16 +682,43 @@ export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud
           float rimStrength = isStone ? 0.0 : 1.0;
           color+=pow(1.-clamp(dot(normal,view),0.,1.),3.)*max(0.,lambert)*rimTint*rimStrength;
         #endif
-        color *= contactAO;
+        color *= mix(vec3(1.), vec3(.83, .97, 1.04), cloudShade);
         color*=mix(vec3(1.),vec3(.47,.54,.71),moonGlow);
+        #if defined(USE_GOUACHE_ATLAS) && !defined(LAND_GOUACHE) && !defined(LEAF_LIGHTING)
+          // SOFT_FUR is atlas tile 7 on Hefeng and the neighbours. Preserve
+          // black eyes and the light muzzle when the woodblock tones compress.
+          float furLift = 0.;
+          if (tileId == 7. && dist < 42.) {
+            float pigmentLum = dot(base, vec3(.2126,.7152,.0722));
+            float darkFur = smoothstep(.005,.024,pigmentLum) * (1. - smoothstep(.13,.46,pigmentLum));
+            furLift = darkFur * (1. - smoothstep(20.,42.,dist))
+                    * (.72 * moonGlow + (activeStyle == 1 ? .38 : 0.));
+            float softRim = pow(1. - clamp(abs(dot(normal,view)),0.,1.), 2.);
+            color += furLift * (vec3(.023,.026,.037) + softRim * vec3(.058,.076,.094));
+          }
+        #endif
+        if (lanternGlow > .05 && dist < 64.)
+          color += lanternTint * (base * 1.16 + .19) * localBounce(normal) * (1. - smoothstep(48.,64.,dist));
+        color *= contactAO;
         float peak=max(color.r,max(color.g,color.b));
         if(peak>.76 && dist<58.){
           float shoulder=.76+.22*(1.-exp(-4.55*(peak-.76)));
           color*=mix(shoulder/peak,1.,smoothstep(24.,58.,dist));
         }
-        float haze=1.-exp(-max(0.,dist-14.)*(.00265+mist*.013));
+        float haze=1.-exp(-max(0.,dist-36.)*(.00205+mist*.013));
         haze*=1.-.65*smoothstep(68.,240.,cameraPosition.y);
-        color=mix(color,mix(hazeColor,cloudHighlight,mist*.74),haze);
+        // Keep the subject and the silhouettes of distant painted buildings legible
+        // before any of the three paper finishes is applied.
+        #if !defined(LAND_GOUACHE) && !defined(LEAF_LIGHTING)
+          haze *= .78 + .22 * smoothstep(270., 540., dist);
+        #endif
+        color=mix(color,mix(hazeColor,cloudHighlight,mist*.48),haze);
+        if (dawnMist > 0. && world.y < 34. && dist > 12.) {
+          float drift = wash(world.xz * .019 + vec2(time * .008, -.004 * time));
+          float valley = 1. - smoothstep(5. + 9. * drift, 34., world.y);
+          vec3 vapor = mix(vec3(.61,.84,.82), vec3(1.,.79,.68), .22 + .53 * drift);
+          color = mix(color, vapor, dawnMist * valley * smoothstep(12.,128.,dist) * (.26 + .22 * drift));
+        }
         #ifdef LEAF_LIGHTING
           float outlineWeight = 0.03;
         #elif defined(LAND_GOUACHE)
@@ -658,7 +729,14 @@ export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud
           float outlineWeight = 0.60;
         #endif
         if (isStone) outlineWeight = 0.22;
-        gl_FragColor=vec4(color,outlineWeight);
+        #if defined(USE_GOUACHE_ATLAS) && !defined(LAND_GOUACHE) && !defined(LEAF_LIGHTING)
+          outlineWeight *= 1. - .28 * furLift;
+        #endif
+        #if defined(CAMERA_OCCLUDER) && defined(ALPHA_TO_COVERAGE)
+          gl_FragColor = vec4(color, cutCoverage);
+        #else
+          gl_FragColor=vec4(color,outlineWeight);
+        #endif
       }`,
   })
   Object.assign(material.defaultAttributeValues, { uv1: [0, 0], floraRoot: [0], instanceGround: [0, 0, 0] })
@@ -690,7 +768,144 @@ export class ShadowCamera extends THREE.OrthographicCamera {
   }
 }
 
+export const painterlyPostGLSL = `
+varying vec2 screenUV;
+uniform sampler2D image,zBuffer;
+uniform vec2 texel, planes;
+uniform int styleMode;
+${noiseGLSL}
+float linearDepth(vec2 coord){
+  float depth=texture2D(zBuffer,coord).r;
+  return planes.x*planes.y/(planes.y-depth*(planes.y-planes.x));
+}
+float ink(vec2 coord,vec2 axis,float depth){
+  float left=linearDepth(coord-axis)-depth, right=linearDepth(coord+axis)-depth;
+  // Both neighbours recede on a single-pixel rail. Let multisample
+  // coverage describe its width instead of inking it twice.
+  float thin = smoothstep(.006,.035,min(left,right)/max(depth,2.));
+  return smoothstep(.013,.048,(left+right)/max(depth,2.)) * (1. - .82 * thin);
+}
+void main(){
+  vec2 coord = screenUV;
+  float depth=linearDepth(coord);
+  float edge=max(ink(coord,vec2(texel.x,0.),depth),ink(coord,vec2(0.,texel.y),depth));
+  vec4 surface=texture2D(image,coord);
+  vec3 color=surface.rgb;
+  // Unmarked opaque passes (sky and sea) write 1.0. Only gouache
+  // encodes ink coverage.
+  float outlineWeight = surface.a;
+  if (outlineWeight > .99) outlineWeight = 0.0;
+  edge *= outlineWeight;
+  vec2 halfPixel = .5 * texel;
+  vec3 neighbors=(texture2D(image,coord+halfPixel).rgb+texture2D(image,coord-halfPixel).rgb
+    +texture2D(image,coord+vec2(halfPixel.x,-halfPixel.y)).rgb+texture2D(image,coord+vec2(-halfPixel.x,halfPixel.y)).rgb)*.25;
+  vec2 paper = gl_FragCoord.xy;
+  float grain = hash21(paper) - .5;
+  float nearInk = 1. - smoothstep(50.,170.,depth);
+  float lum = dot(color, vec3(.2126,.7152,.0722));
+  if (styleMode == 1) {
+    // Five bokashi values, with the paper grain running across the block.
+    float quantizedLum = floor(lum * 4. + .5) * .25;
+    float tone = mix(lum, quantizedLum, 0.42);
+    color *= (tone + .035) / (lum + .035);
+    color = mix(color, color * vec3(.55,.84,1.10) + vec3(.003,.012,.031),
+      .68 * (1. - smoothstep(.035,.42,lum)));
+    color += vec3(.087,.017,.003) * smoothstep(.48,.91,lum);
+    color = mix(color, vec3(.007,.019,.034), min(.92,edge*1.16)*nearInk);
+    float baren = wash(paper * vec2(.019,.56) + .68 * wash(paper*.013)) - .5;
+    color *= 1. + .072 * baren + .018 * grain;
+  } else if (styleMode == 2) {
+    float pooling = max(edge, .58 * smoothstep(.025,.19,length(color-neighbors))) * nearInk;
+    color = mix(color, neighbors, .32);
+    color = mix(color, vec3(1.,.992,.949), .029 + .19*smoothstep(.09,.86,lum));
+    color = mix(vec3(dot(color,vec3(.2126,.7152,.0722))), color, 1. + .32 * pooling);
+    color *= 1. - .28 * pooling;
+    float fiber = wash(paper * vec2(.43,.083)) + wash(vec2(paper.x+.37*paper.y,paper.y)*vec2(.089,.55)) - 1.;
+    color *= 1. + .068 * fiber + .031 * grain;
+  } else {
+    color=mix(color,neighbors,.19 + .16 * edge);
+    color=mix(color,color*vec3(.18,.32,.44)+vec3(.011,.025,.038),edge*.335*nearInk);
+    color*=1.+grain*.036;
+    color+=vec3(.018,.012,.004)*smoothstep(.38,.94,lum);
+  }
+  color=max(vec3(0.),color);
+  gl_FragColor=vec4(color,1.);
+  #include <colorspace_fragment>
+}`
+
+// A pier batch spans all five islands. A single visible piling (or crown in
+// a grove) otherwise submits the entire batch to both auxiliary cameras.
+// Compact only static batches, preserving instance order and per-instance
+// pigments. Three uploads changed attributes once per renderer.render call.
+class AuxiliaryInstances {
+  private frustum = new THREE.Frustum()
+  private matrix = new THREE.Matrix4()
+  private sphere = new THREE.Sphere()
+  private saved = new WeakMap<THREE.InstancedBufferAttribute, THREE.BufferAttribute>()
+  private edited: THREE.InstancedBufferAttribute[] = []
+  private batches: THREE.InstancedMesh[] = []
+  private counts: number[] = []
+
+  frame(camera: THREE.Camera) {
+    this.frustum.setFromProjectionMatrix(this.matrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse))
+  }
+
+  private save(attribute: THREE.InstancedBufferAttribute) {
+    let copy = this.saved.get(attribute)
+    if (!copy) {
+      copy = attribute.clone()
+      this.saved.set(attribute, copy)
+    } else copy.array.set(attribute.array)
+    this.edited.push(attribute)
+    attribute.needsUpdate = true
+  }
+
+  compact(mesh: THREE.InstancedMesh) {
+    if (mesh.count < 2 || !mesh.frustumCulled || !(mesh.userData.reflectGeometry ||
+        mesh.name === 'TimberPierModule' || mesh.name === 'LayeredCliffRock' || mesh.name === 'MossRock')) return
+    mesh.updateWorldMatrix(true, false)
+    if (!this.frustum.intersectsObject(mesh)) return
+    const geometry = mesh.geometry
+    if (!geometry.boundingSphere) geometry.computeBoundingSphere()
+    const ground = geometry.getAttribute('instanceGround')
+    const matrix = mesh.instanceMatrix, tint = mesh.instanceColor
+    let kept = 0, packed = false
+    for (let i = 0; i < mesh.count; i++) {
+      mesh.getMatrixAt(i, this.matrix)
+      this.sphere.copy(geometry.boundingSphere!).applyMatrix4(this.matrix.premultiply(mesh.matrixWorld))
+      this.sphere.radius += .3 // covers the maximum .24 m wind displacement
+      if (!this.frustum.intersectsSphere(this.sphere)) continue
+      if (kept !== i) {
+        if (!packed) {
+          this.save(matrix)
+          if (tint) this.save(tint)
+          if (ground instanceof THREE.InstancedBufferAttribute) this.save(ground)
+          packed = true
+        }
+        matrix.copyAt(kept, matrix, i)
+        tint?.copyAt(kept, tint, i)
+        if (ground instanceof THREE.InstancedBufferAttribute) ground.copyAt(kept, ground, i)
+      }
+      kept++
+    }
+    if (kept === mesh.count) return
+    this.batches.push(mesh)
+    this.counts.push(mesh.count)
+    mesh.count = kept
+  }
+
+  restore() {
+    for (const attribute of this.edited) {
+      attribute.array.set(this.saved.get(attribute)!.array)
+      attribute.needsUpdate = true
+    }
+    for (let i = 0; i < this.batches.length; i++) this.batches[i].count = this.counts[i]
+    this.edited.length = this.batches.length = this.counts.length = 0
+  }
+}
+
 export class PixelRenderer {
+  private auxiliary?: AuxiliaryInstances
   readonly renderer: THREE.WebGLRenderer
   private target = new THREE.WebGLRenderTarget(1, 1, {
     depthTexture: new THREE.DepthTexture(1, 1), samples: 4, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter,
@@ -707,11 +922,13 @@ export class PixelRenderer {
   private depth = new THREE.MeshDepthMaterial({ side: THREE.DoubleSide, colorWrite: false })
   private depthSway = swayDepthMaterial()
   private light = new ShadowCamera()
+  private disposed = false
   private screen = new THREE.Scene()
+  private quad: THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial>
   private lens = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1)
   private uniforms = {
     image: { value: this.target.texture }, zBuffer: { value: this.target.depthTexture },
-    texel: { value: new THREE.Vector2() }, planes: { value: new THREE.Vector2() }, scale: { value: 1 },
+    texel: { value: new THREE.Vector2() }, planes: { value: new THREE.Vector2() }, styleMode: { value: 0 },
   }
   style = 0
   private shadowCalls = 0
@@ -746,64 +963,46 @@ export class PixelRenderer {
       depth.swayHeight.value = wind?.swayHeight?.value ?? 4.8
       this.depthSway.uniformsNeedUpdate = true
     }
-    this.screen.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({
+    this.quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({
       uniforms: this.uniforms, depthTest: false, depthWrite: false,
       vertexShader: `varying vec2 screenUV; void main(){screenUV=uv;gl_Position=vec4(position.xy,0.,1.);}`,
-      fragmentShader: `
-        varying vec2 screenUV;
-        uniform sampler2D image,zBuffer;
-        uniform vec2 texel, planes;
-        uniform float scale;
-        ${noiseGLSL}
-        float linearDepth(vec2 coord){
-          float depth=texture2D(zBuffer,coord).r;
-          return planes.x*planes.y/(planes.y-depth*(planes.y-planes.x));
-        }
-        float ink(vec2 coord,vec2 axis,float depth){
-          float left=linearDepth(coord-axis)-depth, right=linearDepth(coord+axis)-depth;
-          // Both neighbours recede on a single-pixel rail. Let multisample
-          // coverage describe its width instead of inking it twice.
-          float thin = smoothstep(.006,.035,min(left,right)/max(depth,2.));
-          return smoothstep(.013,.048,(left+right)/max(depth,2.)) * (1. - .82 * thin);
-        }
-        void main(){
-          vec2 coord = scale < 1.5 ? screenUV : (floor(screenUV/texel)+.5)*texel;
-          float depth=linearDepth(coord);
-          float edge=max(ink(coord,vec2(texel.x,0.),depth),ink(coord,vec2(0.,texel.y),depth));
-          vec4 surface=texture2D(image,coord);
-          vec3 color=surface.rgb;
-          // Unmarked opaque passes (sky and sea) write 1.0. Only gouache
-          // encodes ink coverage.
-          float outlineWeight = surface.a;
-          if (outlineWeight > .99) outlineWeight = 0.0;
-          edge *= outlineWeight;
-          if(scale<1.5){
-            vec2 halfPixel = .5 * texel;
-            vec3 neighbors=texture2D(image,coord+halfPixel).rgb+texture2D(image,coord-halfPixel).rgb
-              +texture2D(image,coord+vec2(halfPixel.x,-halfPixel.y)).rgb+texture2D(image,coord+vec2(-halfPixel.x,halfPixel.y)).rgb;
-            color=mix(color,neighbors*.25,.19 + .16 * edge);
-          }
-          color=mix(color,color*vec3(.18,.32,.44)+vec3(.011,.025,.038),edge*(.31+.025*scale)*(1.-smoothstep(50.,170.,depth)));
-          color*=1.+(hash21(coord/texel)-.5)*.036;
-          color+=vec3(.012,.008,.002)*smoothstep(.38,.94,color.g);
-          gl_FragColor=vec4(color,1.);
-          #include <colorspace_fragment>
-        }`,
-    })))
+      fragmentShader: painterlyPostGLSL,
+    }))
+    this.screen.add(this.quad)
     this.resize()
   }
 
+  dispose() {
+    if (this.disposed) return
+    this.disposed = true
+    // A replacement renderer may already own the shared world bindings.
+    if (shadowMap.value === this.shadows.depthTexture) shadowMap.value = null
+    if (seaReflection.value === this.reflectionTarget.texture) {
+      seaReflection.value = null
+      seaReflectionStrength.value = 0
+    }
+    this.screen.remove(this.quad)
+    this.quad.geometry.dispose()
+    this.quad.material.dispose()
+    this.depth.dispose()
+    this.depthSway.dispose()
+    this.target.dispose()
+    this.shadows.dispose()
+    this.reflectionTarget.dispose()
+    this.auxiliary = undefined
+    this.renderer.dispose()
+  }
+
   resize(style = this.style) {
+    if (this.disposed) return
     this.style = style
-    const pixelScale = styles[style].scale
-    const base = renderSize(innerWidth, innerHeight, devicePixelRatio, 0)
     const target = renderSize(innerWidth, innerHeight, devicePixelRatio, style)
-    this.renderer.setSize(base.width, base.height, false)
+    this.renderer.setSize(target.width, target.height, false)
     this.target.setSize(target.width, target.height)
     const half = Math.min(.5, 960 / target.width, 540 / target.height)
     this.reflectionTarget.setSize(Math.max(1, Math.floor(target.width * half)), Math.max(1, Math.floor(target.height * half)))
     this.uniforms.texel.value.set(1 / this.target.width, 1 / this.target.height)
-    this.uniforms.scale.value = pixelScale
+    this.uniforms.styleMode.value = styles[style].index
   }
 
   private seaInView(scene: THREE.Scene, camera: THREE.PerspectiveCamera) {
@@ -862,6 +1061,8 @@ export class PixelRenderer {
     seaReflectionMatrix.value.multiplyMatrices(mirror.projectionMatrix, mirror.matrixWorldInverse)
 
     const hidden = this.hiddenFromMirror, originals = this.mirrorOriginals
+    const instances = this.auxiliary ??= new AuxiliaryInstances()
+    instances.frame(mirror)
     try {
       scene.traverseVisible(object => {
         if (object.userData.noReflect === true) {
@@ -871,6 +1072,7 @@ export class PixelRenderer {
           originals.set(object, object.geometry)
           object.geometry = object.userData.reflectGeometry
         }
+        if (object.visible && object instanceof THREE.InstancedMesh) instances.compact(object)
       })
       reflectionClip.value = 1
       this.renderer.setRenderTarget(this.reflectionTarget)
@@ -881,6 +1083,7 @@ export class PixelRenderer {
       seaReflectionStrength.value = 1
     } finally {
       reflectionClip.value = 0
+      instances.restore()
       for (const [mesh, geometry] of originals) mesh.geometry = geometry
       originals.clear()
       for (const object of hidden) object.visible = true
@@ -889,7 +1092,10 @@ export class PixelRenderer {
   }
 
   draw(scene: THREE.Scene, camera: THREE.PerspectiveCamera, focus: THREE.Vector3, footY = focus.y - 2.18, roof: RoofBounds = noRoof) {
+    if (this.disposed) return
     this.renderer.info.reset()
+    activeStyle.value = this.uniforms.styleMode?.value ?? 0
+    if (this.shadows) shadowMap.value = this.shadows.depthTexture
     this.shadowCalls = this.shadowTriangles = 0
     standingRoof.value.set(...roof)
     playerFootY.value = footY
@@ -899,7 +1105,13 @@ export class PixelRenderer {
     lightSpace.value.multiplyMatrices(this.light.projectionMatrix, this.light.matrixWorldInverse)
     const previous = scene.overrideMaterial, background = scene.background, autoClear = this.renderer.autoClear
     this.renderer.setRenderTarget(this.shadows)
+    const instances = this.auxiliary ??= new AuxiliaryInstances()
+    instances.frame(this.light)
     try {
+      scene.traverseVisible(object => {
+        if (object instanceof THREE.InstancedMesh && (object.layers.isEnabled(1) || object.layers.isEnabled(2)))
+          instances.compact(object)
+      })
       // A solid scene background forces a clear even when autoClear is off.
       scene.background = null
       this.renderer.autoClear = false
@@ -911,6 +1123,7 @@ export class PixelRenderer {
       scene.overrideMaterial = this.depthSway
       this.renderer.render(scene, this.light)
     } finally {
+      instances.restore()
       this.light.layers.set(1)
       this.renderer.autoClear = autoClear
       scene.overrideMaterial = previous

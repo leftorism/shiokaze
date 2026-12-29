@@ -1,5 +1,7 @@
 import { isTraveler, type Activity, type Expedition, type TalkableResident, type Traveler } from './expedition'
 import { islandPrintCount } from './anglingAndGyotaku'
+import { SOUND_POSTCARDS } from './v25Contracts'
+import { PHOTO_COMMISSIONS, WILDLIFE_SPECIES, type PhotoCommissionId } from '../game/v26Contracts'
 
 export const neighborsBook: Record<TalkableResident, { role: string; note: string; pitch: number }> = {
   松伯: { role: '青瓦邮便舍的老局长', note: '邮戳上只有日期，没有时辰。松伯说，绕远一点也没关系。', pitch: 262 },
@@ -20,8 +22,8 @@ export const neighborsBook: Record<TalkableResident, { role: string; note: strin
   团子: { role: '秘湾营地的三花猫', note: '会数小鱼干。', pitch: 740 },
 }
 export type Reply = 'chat' | 'ask' | 'more' | 'show' | 'borrow' | 'giveOpener' | 'refill' | 'takeBasket' | 'giveBasket'
-  | 'promiseFish' | 'feed' | 'press' | 'launch' | 'rescue' | 'report' | 'focus' | 'bottle' | 'towel' | 'potato' | 'tied'
-export interface Choice { label: string; action: Reply | Activity }
+  | 'promiseFish' | 'feed' | 'press' | 'launch' | 'rescue' | 'report' | 'focus' | 'bottle' | 'towel' | 'potato' | 'tied' | 'deliverOldPostcard' | 'showCommissionPhoto'
+export interface Choice { label: string; action: Reply | Extract<Activity, 'battledore' | 'flightTrial'> }
 export interface Conversation { name: TalkableResident; text: string; choices: Choice[] }
 
 const specimens = [
@@ -40,15 +42,74 @@ const launch = choice('launch', '帮豆豆把折好的竹叶小船放进涌泉�
 const scope = choice('focus', '能帮我调一调青铜远望镜吗？')
 const bottle = choice('bottle', '北岸漂流瓶里，谁在用饭盒盖眨眼呀？')
 
+const photoResponses: Record<PhotoCommissionId, string> = {
+  'comm-harbor-post': '原来从海上望回来，我这间青瓦小屋这么小呀……难怪每次天快黑时，我总想把门廊那盏灯再拨亮一点。来，这张我就夹在邮局窗边啦。',
+  'comm-cloud-sea': '你连那么高的云海都拍下来了！你看云缝里露出的白鸥岛……明天我也把画架再往前挪半步试试。',
+  'comm-fish-school': '瞧！最大那尾躲在礁影后头偷看呢，跟我小时候头一回学扎猛子一个样。这张鱼影帖我挂在鱼篓旁咯！',
+  'comm-morning-tea': '拍得真好，连第一沸茶烟往哪边飘都看得清。来，席上给你多温了一只青瓷小杯，跑累了随时回来喝。',
+  'comm-night-arch': '你把海拱下那些一闪一闪的微光也收进纸里了呀……真奇怪，明明相片不会响，看着却像听见了夜潮。',
+  'comm-lit-beacon': '我在塔顶守了这么多年海，还是头一回知道，夜航船上的人远远望见灯塔，是这样安稳的一点暖光。我把它夹进值班日志里了。',
+}
+
+function pendingPhoto(journey: Expedition, name: TalkableResident) {
+  return PHOTO_COMMISSIONS.find(({ client, id }) => client === name &&
+    journey.completedCommissions?.has(id) && !journey.acknowledgedCommissions?.has(id))
+}
+
+const handoffs = new Set<Choice['action']>([
+  'giveOpener', 'giveBasket', 'deliverOldPostcard', 'borrow', 'rescue', 'report', 'show', 'feed', 'press',
+])
+const fullAlbum = (j: Expedition) => j.completedCommissions?.size >= PHOTO_COMMISSIONS.length
+const fullGuide = (j: Expedition) => j.photographedWildlife?.size >= WILDLIFE_SPECIES.length
+const fullSummer = (j: Expedition) => j.recordedVoices?.size >= SOUND_POSTCARDS.length
+
+// The first sound reaches each island before news of the postman's return.
+const chimeGreetings: Record<Exclude<TalkableResident, '松伯' | '黑太'>, [string, string]> = {
+  小浪: ['山顶风铃一响，球落地了，谁也没顾上捡！', '你回来啦！那天听见风铃，大家就把你那边的沙地耙平了。'],
+  波波: ['云顶那声铃传到渔舍，我这浮漂也点了点头。', '听见归港的船铃，我就知道，挂风铃的小家伙回来喽。'],
+  茶婶: ['山上的风铃一响，茶叶梗就竖起来啦。', '打从听见云顶的风铃，这只杯子就没收过。等到你啦。'],
+  云婆婆: ['云顶的铃声过海时，一池子人都把耳朵露出来了。', '风铃响过以后，天天有人问我，送铃的孩子回港了没有。'],
+  墨墨: ['云顶的风铃响了，我在画上点了一小笔红绳。', '那幅画添了最后一笔。风铃底下，往家飞的你。'],
+  阿澈: ['山顶铃响那会儿，我把水车停了一小会儿。', '铃声从云顶到水车坊只用一眨眼。你绕了好远才到家呀。'],
+  璃音: ['云顶的主风铃响了。我手里这只，还没系舌头呢，也在颤。', '主风铃的回声都散了，才听见你上台阶。脚步声也好听。'],
+  花音: ['云顶铃响的时候，蒲公英一下子全出发了！', '风铃替你报了平安。这朵蒲公英，等你回来才肯开。'],
+  栗婶: ['山上铃声落到茶垄里，我这把老腰也跟着直了直。', '风铃响那天留的嫩芽，刚好够给归港的小邮差泡一杯。'],
+  豆豆: ['笋说山顶的风铃响了！我爬到它头上，也听见啦！', '你回港啦！我跟笋打赌，风铃和你谁先到，输了一颗糖。'],
+  猿吉: ['山上的风铃一响，我一抬头……嘘，别告诉毛巾。', '风铃捎话说你回家了。我把最香的柚子捞回来啦。'],
+  玄叔: ['云顶传来一声铃，我把扫帚搁下，等它过完桥。', '铃声先过了桥，脚步声后到。两回我都认得是你。'],
+  五郎: ['云顶的风铃传到塔上，我朝山尖眨了两下灯。', '风铃响过那晚，日志上添了一行小字。小邮差，平安归港。'],
+  团子: ['咪？（云顶的风铃响过，团子的两只耳朵还朝着山尖。）', '喵呜！（山顶风铃一响就竖起来的那只耳朵，这会儿正贴着你的脚背。）'],
+}
+
+function islandMemory(j: Expedition, name: TalkableResident) {
+  switch (name) {
+    case '松伯': return fullAlbum(j) ? '六张委托都拍齐啦！我把窗台上的天竺葵挪开了，正好摆得下。' : ''
+    case '团子': return fullGuide(j) ? '喵！（八种生灵都拍齐了。团子把图鉴从头翻到尾，又翻回三花猫那页，呼噜声大了一倍。）' : ''
+    case '花音': return fullGuide(j) ? '八种生灵，一页都没空着！我把凤蝶那页挨着压花夹放，好像它又飞回来采蜜了。' : ''
+    case '璃音': return fullSummer(j) ? '你的风铃里，群岛的十二道夏声都齐啦！仔细听，竹笕一停，杉林里的小雨蛙就接上了。' : ''
+    case '波波':
+      if (j.bestRegatta > 0) return '帆船赛那天，你的白帆一穿过海蚀拱门，我才想起把咬钩的鱼提起来！'
+      return j.bestSkyglide > 0 ? '你从云海滑翔下来，鱼群跟着你的影子游了好远。老头子我也跟着划了两桨。' : ''
+    case '阿澈':
+      if (j.bestSkyglide > 0) return '云海滑翔那趟，你的翼尖从云里划下来，我举着秒表，竟忘了按停。'
+      return j.bestRegatta > 0 ? '你的白帆从海拱底下闪出来那一刻，我才看懂那阵风怎么转弯。借我一张纸！' : ''
+    case '小浪':
+      if (j.bestRegatta > 0 && j.bestSkyglide > 0) return '白帆穿海拱，翅膀划过云海，两场比赛我都看啦！这回换你看我发球！'
+      if (j.bestRegatta > 0) return '你的白帆钻出海拱那会儿，我举着球拍在岸上挥，你看见没？'
+      return j.bestSkyglide > 0 ? '你从云海滑翔下来的时候，影子正好压线！我判你得一分！' : ''
+    default: return ''
+  }
+}
+
 export function travelerNews(journey: Expedition, name: Traveler) {
   const story = journey.quests
   switch (name) {
     case '黑太': return story.canOpener || story.cocoaShared
     case '栗婶': return story.teaBasket || story.firstBuds
-    case '团子': return story.catPromise || story.luckyShell || hasFish(journey)
-    case '花音': return story.flowersPressed || !missingLeaves(journey).length
+    case '团子': return story.catPromise || story.luckyShell || hasFish(journey) || fullGuide(journey)
+    case '花音': return story.flowersPressed || !missingLeaves(journey).length || fullGuide(journey)
     case '豆豆': return story.leafBoatLaunched
-    case '五郎': return story.telescope || story.bottleRead
+    case '五郎': return story.telescope || story.bottleRead || journey.completedCommissions?.has('comm-lit-beacon')
     case '猿吉': return story.footbath || story.summerEma || story.towelSecret
     case '玄叔': return story.sweetPotato || story.galleryHeard || story.autumnStory
   }
@@ -57,11 +118,34 @@ export function travelerNews(journey: Expedition, name: Traveler) {
 export function talk(journey: Expedition, name: TalkableResident, reply?: Reply): Conversation {
   const hadFlute = journey.tools.reedFlute
   const first = journey.meet(name)
-  const greetingOnly = !first && !reply && isTraveler(name) && !travelerNews(journey, name)
-  const say = (text: string, ...choices: Choice[]): Conversation => ({ name, text, choices: greetingOnly ? [] : choices })
   const story = journey.quests
+  const greeting = !reply || reply === 'chat'
+  const photo = pendingPhoto(journey, name)
+  if (reply === 'showCommissionPhoto' && photo && !(first && name === '松伯')) {
+    if (journey.acknowledgeCommission) journey.acknowledgeCommission(photo.id)
+    else {
+      journey.acknowledgedCommissions ??= new Set()
+      journey.acknowledgedCommissions.add(photo.id)
+      journey.save?.()
+    }
+    return { name, text: photoResponses[photo.id], choices: [] }
+  }
+  const receivingTea = name === '云婆婆' && story.teaParcel
+  const greetingOnly = !first && !reply && isTraveler(name) && !travelerNews(journey, name)
+  const say = (text: string, ...choices: Choice[]): Conversation => {
+    if (greeting) {
+      // Keep hand-offs, tool instructions and the first dispatch in their original order.
+      const handoff = receivingTea || choices.some(c => handoffs.has(c.action) || (c.action === 'bottle' && !story.captainStory))
+      if ((story.summitChimeHung || story.homecoming) && name !== '松伯' && name !== '黑太' && !handoff)
+        text = chimeGreetings[name][story.homecoming ? 1 : 0] + text
+      if (!first || name !== '松伯') text += islandMemory(journey, name)
+      if (photo) choices.push(choice('showCommissionPhoto', '给你看刚拍下的《' + photo.title + '》'))
+    }
+    return { name, text, choices: greetingOnly ? [] : choices }
+  }
   const record = (changes: Partial<typeof story>) => {
     Object.assign(story, changes)
+    if (changes.towelSecret || changes.luckyShell || changes.waterfallPostcardDelivered) journey.reconcile()
     journey.save()
   }
   const flute = hadFlute ? '' : '这支青芦苇笛送你。'
@@ -76,7 +160,7 @@ export function talk(journey: Expedition, name: TalkableResident, reply?: Reply)
     return say('记得跟黑太说，喝完别急着走，等雾散一点再上云顶。')
   switch (name) {
     case '黑太': {
-      const summit = journey.summitChimeHung ? '听见了！恭喜登顶！' : ''
+      const summit = story.homecoming ? '恭喜登顶！风铃都响到港口了，你还肯回山里来坐坐。' : journey.summitChimeHung ? '听见了！恭喜登顶！' : ''
       const hand = choice('giveOpener', '把开罐器递给黑太')
       if (reply === 'giveOpener' && story.canOpener && !story.cocoaShared) {
         journey.warmUp()
@@ -117,7 +201,7 @@ export function talk(journey: Expedition, name: TalkableResident, reply?: Reply)
     case '团子': {
       if (reply === 'feed' && hasFish(journey) && !story.luckyShell) {
         record({ luckyShell: true, catPromise: false })
-        return say('呼噜噜……（团子眯眼舔净鱼尾，把碟子一翻，从猫窝边扒拉出一枚温润发亮的猫爪幸运贝，推到你掌心。）', choice('more', '这是我的邮资吗？郑重签收！'))
+        return say('呼噜噜……（团子眯眼舔净鱼尾，把碟子一翻，从猫窝边扒拉出一枚温润发亮的猫爪幸运贝，推到你掌心。贝壳背面，别着一枚潮音海螺徽章。）', choice('more', '这是我的邮资吗？郑重签收！'))
       }
       if (reply === 'promiseFish' && !hasFish(journey) && !story.luckyShell) {
         if (!story.catPromise) record({ catPromise: true })
@@ -188,7 +272,7 @@ export function talk(journey: Expedition, name: TalkableResident, reply?: Reply)
     case '猿吉': {
       if (reply === 'towel') {
         if (!story.towelSecret) record({ towelSecret: true })
-        return say('先去海边的滨海暖足汤，把脚底板泡热乎。脚一舒服，就舍不得走快了。再从山樱绘马架前慢慢走过来……',
+        return say(story.footbath ? '脚步这样轻，准是泡过滨海暖足汤了。来，给你也叠条小手巾，蓝杠朝前。' : '先去海边的滨海暖足汤，把脚底板泡热乎。脚一舒服，就舍不得走快了。再从山樱绘马架前慢慢走过来……',
           choice('more', story.summerEma ? '那块说会留晚饭的绘马，是你挂的？' : '然后，毛巾就不掉啦？'))
       }
       if (reply === 'more') return say(story.summerEma ? '是呀。瞧，多亏你把两块牌子系在一起，我终于知道晚饭该留几碗了。'
@@ -215,6 +299,11 @@ export function talk(journey: Expedition, name: TalkableResident, reply?: Reply)
     }
     case '松伯': {
       if (journey.summitChimeHung && !story.homecoming) record({ homecoming: true })
+      const oldMail = story.waterfallPostcardFound && !story.waterfallPostcardDelivered
+      if (oldMail && reply === 'deliverOldPostcard') {
+        record({ waterfallPostcardDelivered: true })
+        return say('这个「潮」字，最后一撇总拖得像条小船……是我老朋友的笔迹。三十年前那个夏天，我们约好水车一转，就在港口挂铃。禾风，替我把这枚潮音海螺徽章别上吧。你走到哪儿，他就能听到哪儿的海。')
+      }
       if (reply === 'more') return say(story.homecoming ? '好，寄到青瓦屋檐下。收信人就写「今天肯歇一歇的禾风」。' : '算。信封上写的是「夏天」，又没写几点几分。')
       if (reply === 'ask') return say(story.homecoming ? '你一走，我就把门灯擦了三遍。倒不是怕你迷路，是想让你在云上也能看见家。'
         : '那就劳驾你把第一阵风也捎上吧。屋后东北边有面红旗，朝向日葵草坡跳出去，长按空格就能接住它。',
@@ -223,6 +312,7 @@ export function talk(journey: Expedition, name: TalkableResident, reply?: Reply)
       return say(story.homecoming ? '禾风，回来啦！主风铃一响，我就把门口的灯点亮了。' + (home.length ? home.join('、') + '都捎了信来，等你拆呢。' : '茶还热着，来讲讲云上的事吧。') : first
         ? '早呀，禾风！把这枚系着朱红长绳的夏祭主风铃，挂到 180 米高的云顶天风台吧。邮船铜铃匙也放进邮包啦。屋后东北边那面红旗，就是试飞坡。'
         : '主风铃在包里安安稳稳的。沿屋后红旗北边的石阶上山，慢慢走，我在港口等你。',
+      ...oldMail ? [choice('deliverOldPostcard', '把飞瀑岩龛里拾到的陈年明信片交给松伯')] : [],
       ...needsOpener ? [borrow] : [], choice('ask', story.homecoming ? '在云上，我看见一盏好亮的小灯。' : '包在我身上！翼膜已经热好身啦'))
     }
     case '小浪':
@@ -296,7 +386,8 @@ export function talk(journey: Expedition, name: TalkableResident, reply?: Reply)
 export function neighborWish(journey: Expedition, name: TalkableResident) {
   const story = journey.quests
   switch (name) {
-    case '松伯': return journey.wish
+    case '松伯': return story.waterfallPostcardDelivered ? journey.wish + '。檐下那串铃，替老朋友留了一声。'
+      : story.waterfallPostcardFound ? '飞瀑岩龛里的旧明信片，收信人是汐见港的松伯。' : journey.wish
     case '小浪': return story.rallyBanner ? '球场的优胜旗迎风飘了起来。' : '和我再打几拍吧。最好的一回，连拍了 ' + journey.bestRally + ' 下。'
     case '波波': return story.fisheryCurtain ? '渔舍的风帘上，鱼群还在游。' : '想用三种离岛鱼拓做风帘。已拓了 ' + islandPrintCount(journey.gyotaku) + ' 种。'
     case '茶婶': return story.teaBasket ? '把栗婶的朝露茶篓交给茶婶。' : story.firstBuds && story.teaParcel ? '把揉进头道芽的新茶捎给云婆婆。'
@@ -330,6 +421,7 @@ export function replies(journey: Expedition) {
     if (done && (isTraveler(name) ? story.homecoming && journey.metTravelers.has(name) : journey.met.has(name))) notes.push({ name, paper, text })
   }
   add(story.summitChimeHung, '松伯', '夏云寄声', '致小邮差禾风，今天五座岛一起替你签了收。')
+  add(story.waterfallPostcardDelivered, '松伯', '油布旧明信片 · 又及', '三十年啦，风铃终于挂上了。今早水车转了头一圈，檐下就响了一声。我回了两声，告诉他，信收到了。')
   add(story.rallyBanner, '小浪', '沾着沙粒的球票', '第十八下我差点没接住！明天退潮，老地方。帽子飞了算海风得一分。')
   add(story.fisheryCurtain, '波波', '渔舍门帘小样', '小鱼的尾巴朝外，潮来就替我招呼客人。')
   add(story.yunParasol, '云婆婆', '樱花茶笺', '信封里夹了两片花。用热水泡开，一片是你的，一片留着待客。')
@@ -344,5 +436,30 @@ export function replies(journey: Expedition) {
   add(story.keeperFocus && story.captainStory, '五郎', '灯台值夜簿的一角', '天黑以后，港口有盏灯眨了两下。放心，我也吃过饭了。')
   add(story.towelSecret && story.footbath && story.summerEma, '猿吉', '一角蓝格布', '回程毛巾掉了。低头捡时，刚好看见一瓣樱花搭在脚背上。')
   add(story.autumnStory && story.sweetPotato && story.galleryHeard, '玄叔', '枫叶短笺', '今日无风，桥上干干净净。扫帚休假，我也去回廊等最后那一声。')
+  // Put the later memories on the same sheet so a sender is read out just once at the port.
+  const postscript = (name: TalkableResident, paper: string, text: string) => {
+    const letter = notes.find(note => note.name === name)
+    if (letter) letter.text += '　又及，' + text
+    else add(true, name, paper, text)
+  }
+  const shown = journey.acknowledgedCommissions
+  if (fullAlbum(journey))
+    postscript('松伯', '相片角贴夹着的便笺', '六张委托相片都拍齐啦。窗边给你留了第七个空位，等你也站到镜头前头去。')
+  else if (shown?.has('comm-harbor-post')) postscript('松伯', '窗边的小字条', '今天有个头一回出海的孩子来取信。我指着你的相片，教他认了认回家的屋檐。')
+  if (shown?.has('comm-cloud-sea')) postscript('墨墨', '画架脚下的半张纸', '照着你的云海相片找白鸥岛，回过神来，画架已经挪出了半步。')
+  if (shown?.has('comm-fish-school')) postscript('波波', '鱼篓上的纸签', '今早又见着相片里那尾大鱼了。这回换我躲在礁石后头。')
+  if (shown?.has('comm-morning-tea')) postscript('茶婶', '青瓷杯下的茶笺', '把相片搁在茶炉旁，今早的茶烟竟拐了个弯，往你那只杯子去了。')
+  if (shown?.has('comm-lit-beacon')) postscript('五郎', '值班日志的夹页', '老船长来看相片，指着那点灯光说，认得，快到家时就是这样。')
+  if (fullSummer(journey)) postscript('璃音', '系着十二个小结的铃签', (shown?.has('comm-night-arch') ? '我对着海拱的相片，重听了一遍。' : '') +
+    '那十二道夏声里，最静的一小段，我听见你屏住呼吸，等下一只雨蛙开口。')
+  else if (shown?.has('comm-night-arch')) postscript('璃音', '蓝玻璃压着的相纸', '照着你拍的海拱，我在铃身点了三颗小星。夜潮一来就亮。')
+  if (fullGuide(journey)) {
+    postscript('花音', '夹着蝶形花瓣的图鉴书签', '八种生灵都到齐了。翻到凤蝶那一页，记得把这片花瓣放在它脚下。')
+    postscript('团子', '沾着绒毛的相片背面', '咪。（八张小像旁各有一个爪印，三花猫那张，盖了两个。）')
+  }
+  if (story.regattaCleared)
+    postscript('波波', '系着吹流彩带的船签', `那天见你的白帆从海拱下掠过去（${journey.bestRegatta.toFixed(1)} 秒），连浅湾的鱼群都追着船尾浪跑了一程。`)
+  if (story.skyglideCleared)
+    postscript('阿澈', '云海风圈记分笺', `从天风台一路俯冲掠海那趟（${journey.bestSkyglide.toFixed(1)} 秒），水车坊的风叶听见破风声都多转了两圈！`)
   return notes
 }

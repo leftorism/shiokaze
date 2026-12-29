@@ -1334,122 +1334,94 @@ def aqueduct(part):
 
 
 def arch(part):
-    """One closed, swept limestone body. Each station pairs intrados with outer cliff.
-    Ripple both banks independently and carry a salt line around the entire foot."""
-    left = [(4.85,-2.8,7.43,-2.8),(4.87,-.53,7.69,-.53),(4.95,-.13,7.57,-.13),
-            (5.07,.17,7.46,.22),(5.11,.49,7.42,.53),(5.06,.69,7.51,.75),
-            (4.91,.85,7.65,.94),(4.82,1.46,7.71,1.56),(4.98,1.59,7.47,1.72),
-            (4.86,1.74,7.57,1.89),(4.71,2.91,7.48,3.01),(4.82,3.06,7.27,3.22),
-            (4.69,3.22,7.42,3.37),(4.82,4.08,7.16,4.32),(4.97,4.47,7.21,4.68),
-            (4.87,4.69,7.43,4.84),(4.98,5.53,7.58,5.71),(4.84,5.72,7.37,5.95),
-            (4.77,6.41,7.45,6.68),(4.83,7.12,7.26,7.59),(4.78,7.979,7.17,8.62),
-            (4.09,8.01,6.93,9.02),(3.79,8.23,6.66,9.89),(3.22,8.32,6.08,10.51),
-            (2.63,8.73,5.09,10.68),(2.11,8.84,4.15,10.74),(1.52,9.12,3.47,10.56),
-            (1.18,9.04,2.37,10.71),(.5,9.16,1.13,10.69)]
-    stations = [(-a,b,-c,d) for a,b,c,d in left]+[(0,9.28,0,10.94)]
+    """A continuous limestone vault with an undercut salt line and a mossy saddle."""
+    # Intrados and outer silhouette at each control section. Leave long runs
+    # between changes of bedding so the shoulders read as single masses.
+    left = [(4.85,-3,7.46,-3),(4.89,-.65,7.86,-.65),(4.98,-.17,7.68,-.17),
+            (5.1,.28,7.48,.29),(5.04,.78,7.53,.92),(4.78,1.64,7.83,1.87),
+            (4.78,2.8,7.57,3.12),(4.87,4.13,7.13,4.32),(4.92,5.46,7.35,5.64),
+            (4.83,6.57,7.59,6.92),(4.79,7.37,7.31,7.98),(4.61,7.95,7.08,8.83),
+            (4.09,8.17,6.78,9.68),(3.32,8.43,6.12,10.48),(2.55,8.82,5.09,10.86),
+            (1.78,9.03,3.84,10.76),(1.17,9.13,2.53,10.93),(.56,9.22,1.23,11.24)]
+    stations = [(-a,b,-c,d) for a,b,c,d in left]+[(0,9.28,0,11.46)]
     for j,(a,b,c,d) in enumerate(reversed(left)):
-        v = min(1,(b+2.8)/2)
-        stations.append((a+.17*v*sin(.78*j),b+.125*v*sin(.52*j),
-                         c+.26*v*cos(.71*j),d+v*(.09*sin(.45*j)+.55*max(0,(d-8)/3))))
-    # Unequal shoulders and a dipping bed on the windward side.
-    for j,(xi,yi,xo,yo) in enumerate(stations):
-        lift = max(0,min(1,(yo-8.47)/1.87))
-        hump = 1.04*max(0,1-abs(xo-4.2)/3.6)+.53*max(0,1-abs(xo+5)/2.31)
-        stations[j] = xi,yi,xo,yo+lift*(hump+.156*cos(2.46*xo))
-    # Matched overhangs run along the cliff. Vary cross sections in depth so the
-    # doorway is never a planar extrusion or a necklace of separate rocks.
-    contour = [(0,-.34),(.034,-.68),(.145,-.91),(.29,-.98),(.52,-1.04),(.75,-.94),(.92,-.8),
-               (1,-.49),(1,.02),(.971,.53),(.86,.84),(.736,1.01),(.58,.989),(.39,1.07),
-               (.24,1.0),(.094,.87),(.029,.64),(0,.35),(0,.03)]
-    rings, dyes = [],[]
+        v = min(1,(b+3)/2)
+        # A higher, broader sunward shoulder under the glider landing.
+        hump = 2.36*max(0,1-((c-3.85)/3.68)**2)**2
+        stations.append((a+.095*v*sin(.78*j), b+.08*v*sin(.52*j),
+                         c+.24*v*cos(.71*j), d+hump+.12*v*sin(.8*j)))
+    contour = [(0,-.31),(.045,-.63),(.15,-.88),(.31,-1.01),(.53,-1.04),(.74,-.96),
+               (.91,-.78),(.99,-.46),(1,0),(.98,.46),(.87,.82),(.72,1.01),
+               (.52,1.05),(.32,1.01),(.15,.9),(.04,.65),(0,.32),(0,0)]
+    rings, dyes = [], []
     for j,(xi,yi,xo,yo) in enumerate(stations):
         layer = min(j,len(stations)-1-j)
-        seam = layer in ((4,8,14,17) if xi<0 else (4,11,17))
         ring = []
         for k,(u,v) in enumerate(contour):
-            f = .068*sin(j*.83+.37*k)+.057*cos(j*1.73+k*.91)
-            exposure = max(0,min(1,(yi-.56)/1.21))*min(1,max(0,(9.1-yi)*.73))
-            x = xi+(xo-xi)*u+f
-            x += exposure*u*(.26*sin(j*.53+.39*k)+.13*cos(k*2.7))
+            x = xi+(xo-xi)*u
             y = yi+(yo-yi)*u
+            # Tilt strata across each face. Erosion varies with both height
+            # and bearing, never tightening an entire cross-section at once.
+            bed = y+.24*x+.37*v+.21*sin(1.6*x+.7*y)
+            swell = .13*sin(1.63*bed)+.08*cos(2.45*x-1.1*y+v)
+            x += (.04+.68*u)*swell+.054*sin(.93*y+2.1*v)
+            z = v*(2.26+.22*cos(.51*j)+swell)+.24*sin(.36*j)+.12*cos(1.9*u+.81*y)
             if layer:
-                y += min(1,layer*.37)*(.12*sin(k*.68+j*.13)+.038*cos(5*k+j*.59))
-                y += exposure*min(1,2.3*u)*(.26*sin(k*.45-.1*j)+.177*sin(.36*j)+.104*cos(1.57*k))
-            wide = (2.23+.21*cos(.29*j)+.135*sin(j*1.91)+.112*sin(k*4.3+j*.61))
-            z = v*(wide-(.21 if seam else 0))+.26*sin(.24*j)+.1*cos(k*2.62)
-            ring.append((x,y,z))
-            if layer<4:
-                palette = ('435b59','59736e','7c9284','a5a899')
-                dye = palette[layer]
-            elif layer==4:
-                dye = 'ece0ba'
-            elif layer==5:
-                dye = 'c3b599'
+                y += .12*sin(1.72*x+v)+.09*cos(2.4*v+.73*y)
+            if layer <= 4:
+                dye = ('435b59','56716e','7c9284','a1a999','c7c1a7')[layer]
             else:
-                shade = .42*u+.2*sin(k*3.92+j*.76)+.17*cos(j*1.94)+.19
-                dye = ('9b9081','b5aa97','cbbda4','dbd0b4','ede0c1','fbefd1')[max(0,min(5,int(shade*5)+1))]
-                if seam and u>.15:
-                    dye = '988d76' if k%5 else '867e68'
-                if layer>=19 and u<.09:
-                    dye = ('9e8775','a49886','b4a48e')[(k+j)%3]
-                # Grow the moss on the limestone vertices. The irregular
-                # edge curls down both faces and around the outer shoulders.
-                edge = .70+.058*sin(2.43*j+.9*k)+.055*cos(j-k)
-                if layer>=21 and u>edge:
-                    turf = min(1,(u-edge)*5)*min(1,(layer-20)*.52)
-                    x,y,z = ring[-1]
-                    ring[-1] = (x+.085*turf*(1 if x>0 else -1),y+turf*(.126+.067*sin(j*3+k)),
-                                z+.12*turf*v)
+                shade = 2.3*u+.52*sin(2.24*bed)+.58*cos(1.32*x-v)+.32*sin(.78*j+k)
+                dye = ('a59f91','bdb5a2','d4c9af','e2d7bb','f0e4c6')[max(0,min(4,round(1.2+shade)))]
+                # Turf curls around each lip, rooted in the stone control cage.
+                edge = .67+.075*sin(1.7*j+.9*k)+.055*cos(j-k)
+                if layer>=12 and u>edge:
+                    turf = min(1,(u-edge)*5)*min(1,(layer-11)*.52)
+                    y += turf*(.14+.065*sin(j*3+k))
+                    z += .12*turf*v
                     dye = ('64823f','8fa846','99b64e','76983e')[(k+3*j)%4]
+            ring.append((x,y,z))
             dyes.append(linear(dye))
         rings.append(ring)
-    part.loft(PAPER,rings)
-    part.cages['Pigment',None][2][-len(dyes):] = dyes
-    # Water-cut notches on one side are offset from the other, like exposed
-    # sedimentary shelves. The ledge follows the actual stone surface.
-    for j in (6,10,15,19,40,46,51):
-        for face in (3,12):
-            run = []
-            # Sink lip ends in the rock before the contour turns into the
-            # passage. No exposed end cap on the inside edge of the pier.
-            for k in range(face-1,face+3):
-                p = Vector(rings[j][k])
-                up = Vector((0,.12+.044*sin(j+k),0))
-                lip = Vector((.086*sin(k+j),0,(-1 if face==3 else 1)*(.24+.09*sin(k*5))))
-                if k in (face-1,face+2):
-                    p -= lip*1.12
-                run.append([p-lip*.39-up*.88,p+lip-up*.44,p+lip*.86+up*.36,p-lip*.41+up])
-            part.loft(('b7a384','d0bfa1','c5b69d')[j%3],run)
-    # Low marine shelves lean into the abutments, beyond the navigation envelope.
+    part.loft(PAPER, rings, 'soft')
+    part.cages['Pigment','soft'][2][-len(dyes):] = dyes
+
+    # Wave-smoothed, half-submerged buttresses. Tide stains are vertex
+    # pigment on the same shell as the stone, with no projecting shelf caps.
     for s in SIDES:
-        for j in range(8):
-            x = s*(5.84+.31*(j%4)+.26*sin(2*j))
-            z = (-1 if j<4 else 1)*(1.42+.67*sin(3*j+s)+.34*(j%4))
+        for j in range(7):
+            x = s*(6.08+.44*(j%4)+.17*sin(2*j))
+            z = (-1 if j<4 else 1)*(1.51+.44*sin(3*j+s)+.38*(j%4))
             block = part.at((x,0,z),yaw=.79*j)
-            h = (.86+.55*cos(3*j+s))*(1.32 if s<0 else .79)
-            block.loft(('888c7d','b4ad94','989a86')[j%3],
-                       [[(u*r*.94,y+.13*u if y>0 else y,v*r*.86)
-                         for u,v in circle(8)] for y,r in ((-2.8,.72),(-.21,1.19),(.18,1.07),(h*.79,.94),(h,.67))])
-            block.loft('637d65',[[(u*r*.966,y+.064*u,v*r*.896) for u,v in circle(8)]
-                                  for y,r in ((-.36,1.25),(.13,1.17),(.28,1.03))])
-    # Tufts and hanging vines start at the actual raised turf surface.
-    for j in range(22,len(stations)-22):
+            h = (.95+.47*cos(3*j+s))*(1.31 if s<0 else .86)
+            profile = [(-3,.65),(-.56,1.1),(.02,1.18),(.42*h,1.07),(.88*h,.73),(h,.33)]
+            def boulder(u,v,y,r):
+                r *= 1+.073*cos(3*atan2(v,u)+j)+.055*v*y
+                return (u*r+.13*y, y+.076*u*r, v*r*.83)
+            block.loft(('979989','c5bca2','acac97')[j%3],
+                       [[boulder(u,v,y,r) for u,v in circle(12)] for y,r in profile], 'soft')
+            colors = part.cages['Pigment','soft'][2]
+            start = len(colors)-len(profile)*12
+            for row,dye in enumerate(('425f5d','53756b','78917a')):
+                colors[start+row*12:start+(row+1)*12] = [linear(dye)]*12
+    # Tufts and hanging vines start just inside the subdivided turf.
+    for j in range(13,len(stations)-13):
         for k in (-1,0,1):
             top = part.at(rings[j][8+k],yaw=j*1.37+k)
             for l in range(3):
-                top.tube('a7bd5a' if l%2 else '729742',[(0,-.08,0),(.11*(l-1),.18,.07),
-                         (.27*(l-1),.376+.106*cos(4*j+l),.16)],(.054,.048,.004),4)
+                top.tube('a7bd5a' if l%2 else '729742',[(0,-.17,0),(.11*(l-1),.15,.07),
+                         (.27*(l-1),.32+.09*cos(4*j+l),.16)],(.054,.048,.009),5)
             if k and j%3!=1:
                 p = Vector(rings[j][11 if k>0 else 5])
                 q = Vector(rings[j][12 if k>0 else 4])
                 for a in range(3):
-                    start = p.lerp(q,a/3)
-                    end = start+Vector((.174*sin(j+a),-.63-.51*cos(2*j+a),.091*k))
-                    part.tube('728743',[start,end],(.064,.017),5)
+                    start = p.lerp(q,a/3)+Vector((0,-.035,-.055*k))
+                    end = start+Vector((.174*sin(j+a),-.72-.45*cos(2*j+a),.17*k))
+                    part.tube('728743',[start,end],(.064,.017),6)
                     for idx in range(4):
                         leaf = start.lerp(end,idx/3)
                         shoot = part.at(leaf,roll=(-1)**idx*.83)
-                        shoot.oval(('a3b34e','698443')[(a+idx)%2],(.036,-.035,0),(.121,.209,.073),5)
+                        shoot.oval(('a3b34e','698443')[(a+idx)%2],(.036,-.035,0),(.121,.209,.073),6)
 
 
 def enamel(name):
@@ -1530,7 +1502,8 @@ def assemble(part, pivot=None):
         edit.free()
         for face in mesh.polygons:
             face.use_smooth = True
-        mesh.set_sharp_from_angle(angle=.85 if part.name=='SeaArch' else 1.23)
+        if part.name != 'SeaArch':
+            mesh.set_sharp_from_angle(angle=1.23)
         mesh.materials.append(enamel(material))
         add_color(mesh, colors)
         obj = bpy.data.objects.new(name, mesh)
@@ -1749,6 +1722,7 @@ def verify(path):
     half = np.maximum(lower[wall,0],-upper[wall,0]).min()
     top = lower[(lower[:,0]<=0)&(upper[:,0]>=0),1].min()
     assert half>=4.3 and top>=7.5,(half,top)
+    print(f'SeaArch passage: throughWidthAt7_5m={2*half:.4f}, centerHeightLowerBound={top:.4f}')
     roots['SeaArch'].update(throughWidthAt7_5m=round(2*half,4),centerHeightLowerBound=round(top,4),
                             passageAxis='Z',draft=.55)
     assert roots['MillAqueduct']['nodes']['MillCurrent']['parent']=='MillAqueduct'

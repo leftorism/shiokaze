@@ -10,6 +10,7 @@ import { islanders } from '../src/entities/npcs'
 import { buildWorld, type WorldStoryState } from '../src/world/worldBuilder'
 import { sampleEcology } from '../src/world/ecologyField'
 import { distantFlora } from '../src/world/glbSceneUpgrade'
+import { seaEncounters } from '../src/world/expansionScene'
 import * as archipelago from '../src/world/archipelagoV2'
 import * as terrain from '../src/world/islandTerrain'
 import * as layout from '../src/world/islandLayout'
@@ -143,20 +144,19 @@ describe('水粉材质、蒙皮与投影', () => {
     }
   })
 
-  it('镜像水下裁剪独立于主镜头，脚下瓦片和胸口射线使用交错梯度噪声', () => {
+  it('镜像水下裁剪独立于主镜头，脚下瓦片豁免，遮挡剔除只限胸口射线', () => {
     const s = gouache(0xffffff, 'painted', true).fragmentShader
-    const guard = 'if(!support && world.y > playerFootY + 0.48 && along < reach - 0.78){'
-    expect(s).toContain(guard)
-    expect(s).toContain('lessThanEqual(abs(world.xz-standingRoof.xy),standingRoof.zw)')
-    expect(s).toContain('if (reflectionClip < 0.5)')
+    const clip = 'if (reflectionClip < 0.5 && occluderEnabled > 0.5) {'
+    expect(s).toContain(clip)
     expect(s).toContain('turn * offset * (2.2 / 2048.)')
     expect(s.match(/shadowTap\(coord.xy, cmp, vec2/g)).toHaveLength(9)
-    const block = s.split(guard)[1].split('}')[0]
-    expect(block).toContain('along > 0.35 ? smoothstep(radius, radius + .58, gap) : 1.0')
-    expect(block).toContain('nearFade = smoothstep(2.05, 3.8, dist)')
-    expect(block).toContain('keep *= nearFade * nearFade')
-    expect(block).toContain('fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715))))')
-    expect(block).toContain('if (noise >= keep) discard;')
+    const block = s.split(clip)[1].split('#endif')[0]
+    expect(block).toContain('if (dist < 0.85) discard;')
+    expect(block).toContain('lessThanEqual(abs(world.xz - standingRoof.xy), standingRoof.zw)')
+    expect(block).toContain('!support && world.y > playerFootY + 0.48 && along > 0.25 && along < reach - 0.65')
+    expect(block).toContain('(world.y - (cameraPosition.y + axis.y * along)) < 0.72')
+    expect(block).toContain('float keep = smoothstep(radius - .05, radius + .12, gap)')
+    expect(block).toContain('if (keep < 0.18) discard;')
     expect(s.replace(block, '').match(/[^\n]*discard;/g)?.map(line => line.trim())).toEqual([
       'if (leafAlpha < 0.5) discard;',
       'if (reflectionClip > 0.5 && world.y < -0.12) discard;',
@@ -225,6 +225,154 @@ describe('五倍群岛实模总装', () => {
   }, 30000)
   afterEach(() => { update(0) })
   afterAll(() => layout.registerTrunks([]))
+
+  it('八幅地区画作各有可换贴图，墨墨换位也保留画作编号', () => {
+    const art = scene.getObjectsByProperty('name', 'RegionalCanvas')
+    expect(art).toHaveLength(8)
+    const pictures = new Set<string>()
+    for (const [index, root] of world.props.sketches.entries()) {
+      const canvas = joint(root, 'RegionalCanvas') as THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>
+      expect(canvas.userData.easelIndex).toBe(index)
+      const image = canvas.material.map!.image as { data: Uint8Array }
+      pictures.add(image.data.join(','))
+      expect(canvas.geometry.attributes.uv.count).toBe(4)
+      // Probe the real canvas from the artist's side, including old GLB paint.
+      root.updateWorldMatrix(true, true)
+      const normal = new THREE.Vector3(0, 0, 1).transformDirection(canvas.matrixWorld)
+      const eye = canvas.getWorldPosition(new THREE.Vector3()).addScaledVector(normal, 1)
+      expect(new THREE.Raycaster(eye, normal.negate()).intersectObject(root)[0].object === canvas).toBe(true)
+    }
+    expect(pictures.size).toBe(8)
+    update(1, { momoBrave: true })
+    expect(joint(world.props.sketches[1], 'RegionalCanvas').userData.easelIndex).toBe(1)
+  })
+
+  it('港口三铃横梁高于邮记视线，值班亭地板无草，双拱脚带潮沫', () => {
+    update(1, { liyinChimes: true })
+    scene.updateMatrixWorld(true)
+    const gate = joint(scene, 'LiyinChimes'), beam = joint(gate, 'PierLintel')
+    expect(gate.visible).toBe(true)
+    expect(joint(gate, 'PierGateJoinery').children.length).toBeGreaterThan(2)
+    const lowerEdge = new THREE.Box3().setFromObject(beam).min.y
+    const post = buildings.post, pier = docks[0]
+    for (let z = pier.start + .5; z <= pier.end; z += .5) {
+      const t = (z - pier.start) / (z - post.z - 3.046)
+      for (const eye of [layout.DECK, layout.DECK + 2.18, layout.DECK + 5]) {
+        const top = layout.mix(eye, post.y + 4.313 + .4 * .955, t)
+        expect(lowerEdge - top).toBeGreaterThan(.35)
+      }
+    }
+    const hut = joint(scene, 'KeeperWatchHut')
+    expect(joint(hut, 'KeeperOilLamp')).toBeInstanceOf(THREE.Mesh)
+    const deck = new THREE.Box3().setFromObject(joint(hut, 'KeeperDeck'))
+    const m = new THREE.Matrix4(), v = new THREE.Vector3()
+    scene.traverse(mesh => {
+      if (!(mesh instanceof THREE.InstancedMesh) || !groundCover.includes(mesh.name)) return
+      for (let i = 0; i < mesh.count; i++) {
+        mesh.getMatrixAt(i, m)
+        v.setFromMatrixPosition(m.premultiply(mesh.matrixWorld))
+        if (deck.containsPoint(v)) throw Error(mesh.name + ' inside keeper deck at ' + v.toArray())
+      }
+    })
+    expect(scene.getObjectsByProperty('name', 'IntertidalBasalt')).toHaveLength(2)
+    const surf = scene.getObjectsByProperty('name', 'ArchBackwash')
+    expect(surf).toHaveLength(2)
+    const radius = surf[0].scale.x
+    update(2)
+    expect(surf[0].scale.x).not.toBeCloseTo(radius, 3)
+    expect(layout.navigable(seaArch.x, seaArch.z)).toBe(true)
+  })
+
+  it('六面攀岩石纹避开抓握线，实装山路通向果实和云顶地藏', () => {
+    const veins = scene.getObjectsByProperty('name', 'CliffStrata')
+    expect(veins.map(o => o.userData.ledge)).toEqual(cliffLedges.map(l => l.label))
+    for (const face of veins) {
+      let left = 0, right = 0
+      const m = new THREE.Matrix4(), v = new THREE.Vector3()
+      for (const child of face.children) {
+        const mesh = child as THREE.InstancedMesh, p = mesh.geometry.attributes.position
+        for (let j = 0; j < mesh.count; j++) {
+          mesh.getMatrixAt(j, m)
+          for (let i = 0; i < p.count; i++) {
+            v.fromBufferAttribute(p, i).applyMatrix4(m)
+            if (Math.abs(v.x) < .26) throw Error(face.userData.ledge + ' hold clearance')
+          }
+          if (m.elements[12] > 0) right++
+          else left++
+        }
+      }
+      expect(Math.min(left, right), face.userData.ledge).toBeGreaterThan(10)
+    }
+    for (const name of ['CeladonPilgrimagePath', 'MeadowMossWall', 'SummitShimenawa', 'PostalDoorstep'])
+      expect(joint(scene, name).children.length).toBeGreaterThan(0)
+    expect(scene.getObjectsByProperty('name', 'Jizo').some(o => layout.distance(o.position, layout.summitJizo) < .1)).toBe(true)
+    expect(world.props.pickups).toHaveLength(layout.worldFruitSites.length)
+    for (const [i, item] of world.props.pickups.entries()) {
+      expect(item.site).toBe(layout.worldFruitSites[i])
+      const { x, y, z, id } = item.site
+      expect(layout.obstructed(x, y, z), id).toBe(false)
+      expect(layout.safeFooting(x, layout.walkingSurface(x, z, y), z), id).toBe(true)
+    }
+    for (let x = 35; x <= 68; x += .1) {
+      const y = layout.walkingSurface(x, 9.5)
+      expect(layout.obstructed(x, y, 9.5)).toBe(false)
+      expect(y).toBeGreaterThan(9.79)
+      expect(y).toBeLessThan(10.3)
+    }
+  })
+
+  it('灯台岛四个方向都有层岩和苔石，护栏以内可全程走通', () => {
+    const center = islands.reef, m = new THREE.Matrix4(), p = new THREE.Vector3()
+    for (const name of ['LayeredCliffRock', 'MossRock']) {
+      const quadrants = [0, 0, 0, 0]
+      for (const node of scene.getObjectsByProperty('name', name)) {
+        if (!(node instanceof THREE.InstancedMesh)) continue
+        for (let i = 0; i < node.count; i++) {
+          node.getMatrixAt(i, m)
+          p.setFromMatrixPosition(m.premultiply(node.matrixWorld))
+          if (layout.distance(center, p) > 25 || p.y < 2) continue
+          const a = Math.atan2(p.x - center.x, p.z - center.z)
+          quadrants[(Math.round(a * 2 / Math.PI) + 4) % 4]++
+        }
+      }
+      expect(Math.min(...quadrants), name + quadrants).toBeGreaterThan(1)
+    }
+    for (const { x, y, z } of layout.reefStairs) {
+      expect(layout.obstructed(x, y, z)).toBe(false)
+      expect(layout.walkingSurface(x, z)).toBeCloseTo(y, 5)
+    }
+  })
+
+  it('杉木岭静坐后山雀跳近，航道有飞鱼和漂花，荷叶边缘都留出弹跳区', () => {
+    const b = benches[4], hiker = new PlayerPhysics(b)
+    hiker.y = b.y + .52
+    const bird = scene.getObjectsByProperty('name', 'ShimaEnaga').find(o => o.userData.bench === b.name)!
+    const gap = () => layout.distance(bird.position, b)
+    world.update(hiker, 1, camera, b)
+    const from = gap()
+    expect(from).toBeLessThanOrEqual(3.2)
+    for (let i = 1; i <= 180; i++) world.update(hiker, 1 + i / 60, camera, b)
+    expect(gap()).toBeLessThan(from - .8)
+    const pads = scene.getObjectsByProperty('name', 'LotusMargin')
+    expect(pads.map(o => o.userData.pad)).toEqual(layout.lotusPads.map(p => p.id))
+    expect(pads.every(o => o.children.length > 0)).toBe(true)
+    const fish = joint(scene, 'FlyingFish') as THREE.InstancedMesh
+    const petals = joint(scene, 'SeaLanePetals') as THREE.InstancedMesh
+    const m = new THREE.Matrix4()
+    expect(new Set(seaEncounters.map(p => p.label)).size).toBe(4)
+    for (const [i, p] of seaEncounters.entries()) {
+      const time = 12 - i * 1.37
+      world.update(hiker, time + .05, camera, p)
+      expect(petals.count).toBeGreaterThan(0)
+      expect(fish.count).toBeGreaterThan(0)
+      fish.getMatrixAt(0, m)
+      expect(m.elements[13]).toBeLessThan(.4)
+      world.update(hiker, time + .58, camera, p)
+      fish.getMatrixAt(0, m)
+      expect(m.elements[13]).toBeGreaterThan(1.4)
+      expect(terrainHeight(m.elements[12], m.elements[14])).toBeLessThan(0)
+    }
+  })
 
   it('外岛实模的风翼、五铃、足汤蒸汽和拾读物随场景更新', () => {
     for (const name of ['WindmillTower', 'SandSketchMat', 'TideOrgan', 'KeeperWatchHut', 'BronzeTelescope', 'DriftBottle', 'GullPerch',
@@ -946,7 +1094,7 @@ describe('五倍群岛实模总装', () => {
 
   it('十六位岛民的根节点统一退出镜像', () => {
     const residents = new THREE.Scene()
-    vi.stubGlobal('document', { createElement: () => ({}), getElementById: () => ({ append() {} }) })
+    vi.stubGlobal('document', { createElement: () => ({ style: {} }), getElementById: () => ({ append() {} }) })
     try {
       islanders(residents)
       expect(residents.children).toHaveLength(16)
@@ -2036,7 +2184,7 @@ describe('五倍群岛实模总装', () => {
       expect(objects.every(o => o.userData.noReflect)).toBe(true)
     }
     const birds = scene.getObjectsByProperty('name', 'ShimaEnaga')
-    expect(birds).toHaveLength(8)
+    expect(birds).toHaveLength(9)
     for (const bird of birds) expect(bird.scale.toArray()).toEqual([.42, .42, .42])
     const bells = joint(scene, 'LiyinChimes').getObjectsByProperty('name', 'EdoChime')
       .filter(bell => Math.abs(bell.position.z - docks[0].start) < .1)

@@ -1,8 +1,17 @@
 import type { Controls, PlayerPhysics } from '../player/playerPhysics'
 import { idle } from '../player/playerPhysics'
 import { cameraAxes } from '../player/boatController'
-import { bridges, buildings, clamp, distance, docks, mix, type Point, type Position } from '../world/archipelagoV2'
+import { bridges, buildings, clamp, distance, docks, mix, navigable, seaArch, trialSigns, type Point, type Position } from '../world/archipelagoV2'
 import type { Expedition } from './expedition'
+import type { PhotoAvatarPose } from './v26Contracts'
+
+// A scene can host a live expedition or a standalone model preview. Keep
+// its camera and save scoped to that scene, even when a new run swaps players.
+export const islandSessions = new WeakMap<object, {
+  journey: Expedition
+  lens?: Point
+  readonly photoPose?: PhotoAvatarPose
+}>()
 
 const court = buildings.court
 const opponent = { x: court.x - 4, y: court.y, z: court.z }
@@ -157,20 +166,28 @@ export const rings = route.map(([east, up, south], index) => {
   return { ...target, yaw: yawTo(from, target), radius: 4.15 }
 })
 
-export class Flight {
-  readonly kind = 'flightTrial'
+export const skyglideLaunch = { x: trialSigns.skyglide.x + 6, y: 181, z: trialSigns.skyglide.z + 7 }
+const skyPath = [
+  { x: 63, y: 166, z: -135 }, { x: 99, y: 146, z: -113 }, { x: 123, y: 119, z: -76 },
+  { x: 125, y: 93, z: -31 }, { x: 106, y: 70, z: 5 }, { x: 80, y: 45, z: 39 },
+  { x: 48, y: 21, z: 68 }, { x: 14, y: 3.2, z: 98 },
+]
+export const skyglideRings = skyPath.map((p, i) => ({ ...p, yaw: yawTo(skyPath[i - 1] ?? skyglideLaunch, p), radius: 5.4 }))
+
+abstract class RingTrial {
+  abstract readonly kind: 'flightTrial' | 'skyglide'
   passed = 0
   elapsed = 0
   failed = false
   record = false
   private crossing?: Pick<Controls, 'forward' | 'right'>
   private release = 0
-  get target() { return rings[this.passed] }
-  get finished() { return this.passed === rings.length }
-  constructor(player: PlayerPhysics) {
-    place(player, launchPad, rings[0].yaw)
-    player.mode = 'glide'
-    player.speed = 10
+  get target() { return this.course[this.passed] }
+  get finished() { return this.passed === this.course.length }
+  constructor(player: PlayerPhysics, launch: Position, private readonly course: typeof rings) {
+    player.boat.underway = false
+    place(player, launch, this.target.yaw)
+    player.openGlide(10)
     player.held = 1
   }
   step(dt: number, input: Controls, journey: Expedition, chime: () => void) {
@@ -188,22 +205,84 @@ export class Flight {
     const east = Math.sin(target.yaw), south = -Math.cos(target.yaw)
     const plane = () => (player.x - target.x) * east + (player.z - target.z) * south
     const before = plane()
-    player.step(dt, { ...idle(), jump: true, forward: input.forward, right: input.right, dive: input.dive ?? input.run }, target)
+    player.step(dt, { ...idle(), jump: true, forward: input.forward, right: input.right,
+      pull: input.pull, worldSeconds: input.worldSeconds, dive: input.dive ?? input.run }, target)
     const lateral = (player.x - target.x) * south - (player.z - target.z) * east
     if (player.mode !== 'glide' || distance(player, target) > 58) this.failed = true
     else if (before <= 0 && plane() > 0) {
       if (Math.hypot(lateral, player.y + .8 - target.y) > target.radius) { this.failed = true; player.handOffGlide(); return }
       this.passed++
-      player.speed = Math.min(25, player.speed + 3.7)
+      player.speed = Math.min(25, player.speed + (this.kind === 'skyglide' ? 3.5 : 3.7))
       chime()
       if (this.finished) {
-        this.record = journey.finishFlight(this.elapsed)
+        this.record = this.kind === 'skyglide' ? Boolean(journey.finishSkyglide?.(this.elapsed)) : journey.finishFlight(this.elapsed)
         this.crossing = { forward: input.forward, right: input.right }
         this.release = .18
       }
     }
-    if (this.finished || this.failed) player.handOffGlide(this.finished)
+    if (this.finished || this.failed) player.handOffGlide(this.finished && this.kind === 'flightTrial')
   }
 }
 
-export type Minigame = Rally | Flight
+export class Flight extends RingTrial {
+  readonly kind = 'flightTrial'
+  constructor(player: PlayerPhysics) { super(player, launchPad, rings) }
+}
+
+export class Skyglide extends RingTrial {
+  readonly kind = 'skyglide'
+  constructor(player: PlayerPhysics) { super(player, skyglideLaunch, skyglideRings) }
+}
+
+export const regattaStart = { x: -8, z: 95 }
+const seaPath = [
+  { x: -18, z: 112 }, { x: seaArch.x, z: seaArch.z - 14 }, seaArch, { x: seaArch.x, z: seaArch.z + 14 },
+  { x: -59, z: 214 }, { x: -23, z: 231 }, { x: 26, z: 196 }, { x: 14, z: 104 },
+]
+export const regattaBuoys = seaPath.map((p, i) => ({
+  ...p, y: .55, yaw: yawTo(seaPath[i - 1] ?? regattaStart, p), radius: p === seaArch ? 4.6 : 6.5,
+}))
+
+export class Regatta {
+  readonly kind = 'regatta'
+  readonly failed = false
+  passed = 0
+  elapsed = 0
+  finished = false
+  record = false
+  get target() { return regattaBuoys[this.passed] }
+
+  constructor(player: PlayerPhysics) {
+    const yaw = this.target.yaw
+    if (!navigable(regattaStart.x, regattaStart.z, yaw)) throw new Error('Regatta start line is obstructed')
+    Object.assign(player.boat, regattaStart, { yaw, underway: true, speed: 0, rowingTime: 0, wake: [] })
+    player.song = player.spin = player.glideDistance = 0
+    player.placeOnBoat()
+  }
+
+  step(dt: number, input: Controls, journey: Expedition, chime: () => void) {
+    const { player } = journey
+    if (this.finished) return
+    this.elapsed += dt
+    const boat = player.boat
+    const x = boat.x, z = boat.z
+    boat.step(dt, input.forward, input.right)
+    player.placeOnBoat()
+    const target = this.target
+    if (seaPath[this.passed] === seaArch) {
+      // Intersect the swept centreline with the opening, in race direction.
+      if (z > target.z || boat.z < target.z || boat.z <= z) return
+      const crossing = x + (boat.x - x) * (target.z - z) / (boat.z - z)
+      if (Math.abs(crossing - target.x) > target.radius) return
+    } else if (distance(player, target) > target.radius) return
+    this.passed++
+    boat.speed = Math.min(14.6, Math.max(boat.speed, 9.5) + 2.2)
+    chime()
+    if (this.passed === regattaBuoys.length) {
+      this.finished = true
+      this.record = Boolean(journey.finishRegatta?.(this.elapsed))
+    }
+  }
+}
+
+export type Minigame = Rally | Flight | Regatta | Skyglide

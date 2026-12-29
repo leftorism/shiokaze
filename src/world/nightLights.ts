@@ -1,15 +1,53 @@
 import * as THREE from 'three'
 import { houseModels } from '../render/models'
 import { daylight } from './daylightMoods'
-import { breakwater, buildings, lanterns } from './islandLayout'
+import { gouache, warmLanterns } from '../render/pixelRenderer'
+import { breakwater, buildings, DECK, docks, islandStops, lanterns, prayerLamps } from './islandLayout'
 import { terrainHeight, validateGrounding, type Position } from './islandTerrain'
 
 type Channel = 'shojiGlow' | 'ryokanGlow' | 'glassGlow' | 'stoneLanternGlow' | 'lighthouseGlow' | 'lanternGlow'
 const channels: Channel[] = ['shojiGlow', 'ryokanGlow', 'glassGlow', 'stoneLanternGlow', 'lighthouseGlow', 'lanternGlow']
 
+export type Lantern = Position & { radius: number; channel: Channel }
+
+// Insertion into a bounded, packed buffer. All cached gouache materials, including
+// skinned meshes, keep the same vec4 array across dusk, night and dawn.
+const distances = new Float64Array(12)
+export function selectWarmLanterns(sites: readonly Lantern[], center: Position) {
+  const packed = warmLanterns.value, state = daylight.state
+  packed.fill(0)
+  if (state.lanternGlow <= .05) return
+  distances.fill(Infinity)
+  for (let i = 0; i < sites.length; i++) {
+    const lamp = sites[i], strength = state[lamp.channel]
+    if (strength <= .05) continue
+    const d = (center.x - lamp.x) ** 2 + (center.y - lamp.y) ** 2 + (center.z - lamp.z) ** 2
+    let slot = distances.length - 1
+    if (d >= distances[slot]) continue
+    while (slot && d < distances[slot - 1]) {
+      distances[slot] = distances[slot - 1]
+      const dst = slot * 4
+      for (let j = 0; j < 4; j++) packed[dst + j] = packed[dst + j - 4]
+      slot--
+    }
+    distances[slot] = d
+    const offset = slot * 4
+    packed[offset] = lamp.x
+    packed[offset + 1] = lamp.y
+    packed[offset + 2] = lamp.z
+    packed[offset + 3] = lamp.radius * Math.min(1, strength / state.lanternGlow)
+  }
+}
+
 // All static panes, terrain-following light pools and camera-facing halos share one draw.
 // Vertices stay on layer 0. The shadow camera sees only the original architecture.
-export function nightLights(scene: THREE.Scene, camp: Position) {
+export function nightLights(scene: THREE.Scene, camp: Position, skiff?: THREE.Object3D) {
+  const sources: Lantern[] = []
+  const bow = new THREE.Vector3()
+  const boatLamp: Lantern = { x: 0, y: 0, z: 0, radius: 6.6, channel: 'lanternGlow' }
+  function source(site: Position, radius: number, channel: Channel = 'lanternGlow') {
+    sources.push({ ...site, radius, channel })
+  }
   const vertices: number[] = [], coords: number[] = [], lamps: number[] = [], indices: number[] = []
   function patch(channel: Channel, strength: number, radius: number, origin: Position,
     width = 0, height = 0, yaw = 0, ground = false) {
@@ -22,7 +60,7 @@ export function nightLights(scene: THREE.Scene, camp: Position) {
       const p = vertices.length / 3
       vertices.push(x, y, z)
       coords.push(u * 2, v * 2)
-      lamps.push(channels.indexOf(channel), strength, radius, Number(ground))
+      lamps.push(channels.indexOf(channel), strength, radius, origin === boatLamp ? -1 : Number(ground))
       if (i && j) indices.push(p - n - 2, p - n - 1, p, p, p - 1, p - n - 2)
     }
   }
@@ -45,7 +83,9 @@ export function nightLights(scene: THREE.Scene, camp: Position) {
       else pane(x, 2.008, front + .126, half - 1.694, 1.526)
       if (post || key === 'inn' || key === 'ryokan') {
         const y = (post ? 3.537 : key === 'inn' ? 3.103 : 3.347) - .831
-        patch(channel, .64, 1.36, { x: site.x + sign * (half - .874), y: site.y + y, z: site.z + front + .918 })
+        const lantern = { x: site.x + sign * (half - .874), y: site.y + y, z: site.z + front + .918 }
+        patch(channel, .64, 1.36, lantern)
+        source(lantern, 7.2, channel)
       }
     }
   }
@@ -57,11 +97,55 @@ export function nightLights(scene: THREE.Scene, camp: Position) {
       patch('stoneLanternGlow', 1.1, 0, { x: site.x + Math.sin(yaw) * .453 * scale, y,
         z: site.z + Math.cos(yaw) * .453 * scale }, .78 * scale, .72 * scale, yaw)
     }
+    source({ ...site, y }, 6.9, 'stoneLanternGlow')
     patch('stoneLanternGlow', .55, 2.35, { ...site, y })
     patch('stoneLanternGlow', .52, 0, site, 5, 5, 0, true)
   }
-  patch('lanternGlow', .92, 1.86, { ...camp, y: camp.y + .42 })
-  patch('lanternGlow', .54, 0, camp, 4.5, 4.5, 0, true)
+  for (const fire of [camp, islandStops.potato]) {
+    const heart = { ...fire, y: fire.y + .42 }
+    source(heart, 6.4)
+    patch('lanternGlow', .92, 1.86, heart)
+    patch('lanternGlow', .54, 0, fire, 4.5, 4.5, 0, true)
+  }
+  for (const site of prayerLamps) {
+    const lamp = { ...site, y: site.y + 2.12 * .65 - .02 }
+    source(lamp, 5.6, 'stoneLanternGlow')
+    patch('stoneLanternGlow', .64, 1.65, lamp)
+  }
+  // Brass caps and short stems join the shades to the bollards, even where
+  // the hand-built mooring posts vary slightly in height.
+  const paper: Position[] = []
+  for (const dock of docks) {
+    const length = Math.abs(dock.end - dock.start)
+    for (let run = 0; run < length; run += 8) {
+      paper.push({ x: dock.x - 1.91, y: DECK + 1.02, z: dock.start + dock.direction * run })
+    }
+    paper.push({ x: dock.x + 1.91, y: DECK + 1.02, z: dock.end })
+  }
+  const bollards = paper.length
+  for (const site of [buildings.bath, islandStops.bath, buildings.shrine]) for (const sign of [-1, 1])
+    paper.push({ x: site.x + sign * 2.6, y: site.y + 2.36, z: site.z + 1.9 })
+  const casings = new THREE.InstancedMesh(new THREE.CylinderGeometry(.15, .15, .38, 10),
+    new THREE.MeshBasicMaterial({ color: 0xffc460 }), paper.length)
+  casings.name = 'PaperLanterns'
+  const mounts = new THREE.InstancedMesh(new THREE.CylinderGeometry(1, 1, 1, 10), gouache(0x643c28), paper.length * 3)
+  mounts.name = 'LanternFrames'
+  const matrix = new THREE.Matrix4()
+  paper.forEach((lamp, i) => {
+    casings.setMatrixAt(i, matrix.makeTranslation(lamp.x, lamp.y, lamp.z))
+    const foot = i < bollards ? DECK + .7 : terrainHeight(lamp.x, lamp.z) - .12
+    const height = lamp.y - .17 - foot
+    mounts.setMatrixAt(i * 3, matrix.makeScale(.054, height, .054).setPosition(lamp.x, foot + height * .5, lamp.z))
+    mounts.setMatrixAt(i * 3 + 1, matrix.makeScale(.167, .056, .167).setPosition(lamp.x, lamp.y - .18, lamp.z))
+    mounts.setMatrixAt(i * 3 + 2, matrix.makeScale(.18, .065, .18).setPosition(lamp.x, lamp.y + .186, lamp.z))
+    source(lamp, 6.8)
+    patch('lanternGlow', .72, 1.46, lamp)
+  })
+  scene.add(casings, mounts)
+  if (skiff) {
+    sources.push(boatLamp)
+    patch('lanternGlow', .83, 1.56, boatLamp)
+  }
   const tower = buildings.lighthouse, beacon = { ...tower, y: tower.y + 9.3 }
   patch('lighthouseGlow', 1.15, 4.8, beacon)
   const geometry = new THREE.BufferGeometry()
@@ -72,16 +156,17 @@ export function nightLights(scene: THREE.Scene, camp: Position) {
   const levels = new Float32Array(channels.length)
   const material = new THREE.ShaderMaterial({
     transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
-    uniforms: { levels: { value: levels } },
+    uniforms: { levels: { value: levels }, bowLamp: { value: bow } },
     vertexShader: `
       attribute vec4 lamp;
       uniform float levels[6];
+      uniform vec3 bowLamp;
       varying vec2 local;
       varying vec3 light;
       varying float soft;
       void main(){
         local=uv;
-        vec4 eye=modelViewMatrix*vec4(position,1.);
+        vec4 eye=modelViewMatrix*vec4(lamp.w < 0. ? bowLamp : position,1.);
         float radius=lamp.z;
         soft=max(step(.01,radius),lamp.w);
         eye.xy+=radius*uv;
@@ -124,9 +209,18 @@ export function nightLights(scene: THREE.Scene, camp: Position) {
   beam.name = 'LighthouseBeam'
   beam.position.copy(beacon)
   scene.add(lights, beam)
-  return (seconds: number) => {
+  return (seconds: number, player: Position = buildings.post) => {
     const state = daylight.state
-    channels.forEach((key, index) => { levels[index] = state[key] })
+    if (skiff && state.lanternGlow > 0) {
+      // kit_skiff_v2.parcels places the paper globe under the bow hoop.
+      skiff.localToWorld(bow.set(0, 2.098, -2.705))
+      boatLamp.x = bow.x
+      boatLamp.y = bow.y
+      boatLamp.z = bow.z
+    }
+    selectWarmLanterns(sources, player)
+    casings.material.color.setRGB(.94 + .06 * state.lanternGlow, .32 + .31 * state.lanternGlow, .05 + .11 * state.lanternGlow)
+    for (let i = 0; i < channels.length; i++) levels[i] = state[channels[i]]
     levels[5] *= .88 + .08 * Math.sin(seconds * 9) + .04 * Math.sin(seconds * 17)
     lights.visible = state.shojiGlow > 0
     beam.visible = state.lighthouseGlow > 0

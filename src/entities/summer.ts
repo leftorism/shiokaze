@@ -1,13 +1,13 @@
 import * as THREE from 'three'
 import type { PlayerPhysics } from '../player/playerPhysics'
-import { rings, paddleAngle } from '../game/activities'
-import type { Flight, Minigame, Rally } from '../game/activities'
-import { group } from '../world/model'
+import { islandSessions, rings, paddleAngle, regattaBuoys, skyglideRings } from '../game/activities'
+import type { Minigame, Rally } from '../game/activities'
+import { batch, beam, box, group, oval, pole, sheet } from '../world/model'
 import { createGLBPropsFactory } from '../world/glbSceneUpgrade'
 import { model } from '../render/models'
-import { buildings, smooth } from '../world/archipelagoV2'
+import { buildings, DECK, docks, smooth, windmill } from '../world/archipelagoV2'
 import { gouache } from '../render/pixelRenderer'
-import { aura, petalGeometry, washRing } from './festival'
+import { aura, homewardGuidance, petalGeometry, washRing } from './festival'
 
 // Four tapered strands share one draw. Their tips pass alternately in front
 // of and behind the bamboo, independently of the slowly turning hoop.
@@ -51,17 +51,196 @@ function windThreads() {
   }))
 }
 
-function flightCourse(scene: THREE.Scene, factory: ReturnType<typeof createGLBPropsFactory>) {
+// The skiff clips key rotations only. Set the pins once, before the first
+// mixer tick, so the grip and blade immersion samplers inherit the same arc.
+function fitRowlocks(scene: THREE.Scene) {
+  const skiff = scene.getObjectByName('PostSkiff')
+  if (!skiff) return
+  for (const name of ['OarL', 'OarR']) {
+    const oar = skiff.getObjectByName(name)
+    if (!oar || oar.position.y >= 1.51) continue
+    oar.position.y = 1.51
+    const { x, y, z } = oar.position
+    const socket = pole(skiff, 0xb8823f, x, y - .156, z, .071, .129, .88, 12)
+    socket.name = name + 'RaisedRowlock'
+    oar.updateMatrix()
+  }
+}
+
+// Catch the gust once at the leading edge of a current. The fish keep
+// their own launch bearing even if the helmsman immediately turns away.
+function currentWake(scene: THREE.Scene) {
+  const sail = scene.getObjectByName('PostSkiff')?.getObjectByName('SailCloth')
+  const school = scene.getObjectByName('FlyingFish') as THREE.InstancedMesh | undefined
+  const fish = school && new THREE.InstancedMesh(school.geometry, school.material, 3)
+  if (fish) {
+    fish.name = 'TailwindFish'
+    fish.frustumCulled = fish.visible = false
+    fish.userData.noReflect = true
+    fish.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
+    scene.add(fish)
+  }
+  const pose = new THREE.Object3D()
+  let last = 0, lift = 0, base = 1, applied = NaN, launched = -Infinity
+  let x = 0, z = 0, yaw = 0, catching = false
+  return (seconds: number, boat: PlayerPhysics['boat']) => {
+    const gust = boat.sailingBoost
+    const dt = Math.max(0, seconds - last)
+    if (seconds < last) { launched = -Infinity; lift = 0; catching = false }
+    last = seconds
+    lift = THREE.MathUtils.damp(lift, gust ? 1 : 0, 7, dt)
+    if (sail) {
+      // The Wind clip supplies the base curve. Repeated draws at one
+      // timestamp must not multiply the previous frame's cloth scale.
+      if (sail.scale.z !== applied) base = sail.scale.z
+      sail.scale.z = applied = base * (1 + .15 * lift)
+    }
+    if (!fish) return
+    if (gust && !catching && seconds - launched > 2) {
+      launched = seconds
+      x = boat.x; z = boat.z; yaw = Math.PI - boat.yaw
+    }
+    catching = gust
+    fish.count = 0
+    for (let i = 0; i < 3; i++) {
+      const t = (seconds - launched - .13 * i) / .92
+      if (t < 0 || t > 1) continue
+      const along = 3.5 + 14.6 * t + i * 1.75, side = i === 1 ? -2.7 : 2.6 + .45 * i
+      const dx = Math.sin(yaw), dz = Math.cos(yaw)
+      pose.position.set(x + dx * along + dz * side, 5.2 * t * (1 - t) - .12, z + dz * along - dx * side)
+      pose.rotation.set(-Math.atan2(5.2 * (1 - 2 * t), 14.6), yaw, .18 * Math.sin(t * 8 + i), 'YXZ')
+      pose.scale.setScalar(.78 + .085 * i)
+      pose.updateMatrix()
+      fish.setMatrixAt(fish.count++, pose.matrix)
+    }
+    fish.visible = fish.count > 0
+    if (fish.visible) fish.instanceMatrix.needsUpdate = true
+  }
+}
+
+// The luff stays pinned to the spar. The free tip lags the cloth at the
+// hoist, so both sides of a gate catch the same gust at different angles.
+function pennant(parent: THREE.Object3D, color: number, phase: number) {
+  const mesh = sheet(parent, color, [[0, 0, 0], [0, -.82, 0], [.63, -.1, 0], [.63, -.65, 0],
+    [1.24, -.22, 0], [1.24, -.54, 0], [2, -.36, 0]], [0, 1, 2, 1, 3, 2, 2, 3, 4, 3, 5, 4, 4, 5, 6])
+  mesh.name = 'FestivalPennant'
+  const points = mesh.geometry.getAttribute('position')
+  const rest = points.clone()
+  mesh.geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(1, -.4, 0), 1.45)
+  return (seconds: number) => {
+    for (let i = 0; i < points.count; i++) {
+      const x = rest.getX(i), wind = seconds * 5.4 + phase - x * 2.6
+      points.setXYZ(i, x, rest.getY(i) + x * (.068 * Math.sin(wind) - .042), x * .14 * Math.cos(wind * .93))
+    }
+    points.needsUpdate = true
+    mesh.geometry.computeVertexNormals()
+  }
+}
+
+function regattaGate(root: THREE.Object3D, radius: number) {
+  const buoys = [-1, 1].map(side => {
+    const x = side * (radius - .44)
+    const float = group(root, x), cedar = group(float)
+    float.name = 'CedarBarrel'
+    pole(cedar, 0xb76637, 0, .14, 0, .427, .77, .92, 12)
+    for (let i = 0; i < 12; i++) {
+      const a = i * Math.PI / 6
+      box(cedar, i % 2 ? 0xd68b4d : 0xc77644, .397 * Math.sin(a), .14, .397 * Math.cos(a),
+        .197, .74, .044).rotation.y = a
+    }
+    for (const y of [.026, .406]) pole(cedar, 0x603e35, 0, y, 0, .44, .078, 1, 12)
+    pole(cedar, 0xe4ae67, 0, .541, 0, .416, .065, 1, 12)
+    pole(cedar, 0x9b4c2a, 0, 1.97, 0, .078, 2.95, .7)
+    beam(cedar, 0xd8a45c, [0, 2.23, 0], [-side * .52, 2.23, 0], .04)
+    oval(cedar, 0xffc348, 0, 3.48, 0, .114, .141, .114)
+    batch(cedar)
+    const flag = group(float, 0, 3.36)
+    flag.rotation.y = side < 0 ? .24 : Math.PI + .24
+    const flutter = pennant(flag, side < 0 ? 0x294986 : 0xe84227, x)
+    const bell = group(float, -side * .45, 2.23)
+    bell.name = 'BrassFurin'
+    beam(bell, 0x943934, [0, 0, 0], [0, -.68, 0], .015)
+    pole(bell, 0xe7a838, 0, -.34, 0, .179, .24, .57, 12)
+    pole(bell, 0xffdb78, 0, -.462, 0, .19, .041, 1, 12)
+    oval(bell, 0xb7692d, 0, -.535, 0, .05, .06, .05)
+    box(bell, 0xffe7a1, 0, -.81, 0, .124, .37, .018)
+    batch(bell)
+    const ripple = washRing(0x94e3ed, 0xfffce0, .083)
+    ripple.name = 'BuoyRipple'
+    ripple.position.set(x, .063, 0)
+    ripple.rotation.x = -Math.PI / 2
+    root.add(ripple)
+    return (seconds: number, active: boolean) => {
+      const t = seconds * 1.85 + x
+      float.position.y = .062 * Math.sin(t)
+      float.rotation.z = .056 * Math.cos(t)
+      bell.rotation.z = .22 * Math.sin(2.1 * t) - side * .09
+      flutter(seconds)
+      const f = (seconds * .72 + (side < 0 ? .5 : 0)) % 1
+      ripple.scale.setScalar(.48 + f * 1.32)
+      ripple.material.uniforms.flow.value = t
+      ripple.material.uniforms.strength.value = (active ? 1.15 : .64) * Math.sin(Math.PI * f)
+    }
+  })
+  return (seconds: number, active: boolean) => { for (const bob of buoys) bob(seconds, active) }
+}
+
+type RaceMemory = { quests: { regattaCleared?: boolean; skyglideCleared?: boolean } }
+function victoryFlags(scene: THREE.Scene) {
+  const dock = docks[0]
+  const harbor = group(scene, dock.x, DECK, dock.start + 7)
+  harbor.name = 'HarborRegattaPennants'
+  const mill = group(scene, windmill.x, windmill.y + 11.32, windmill.z)
+  mill.name = 'MillSkyglideStreamers'
+  harbor.visible = mill.visible = false
+  for (const s of [-1, 1]) {
+    pole(harbor, 0x92532b, s * 1.86, 2.3, 0, .072, 4.6, .72)
+    beam(harbor, 0xe1b476, [s * 1.86, 4.56, 0], [0, 4.08, 0], .022)
+  }
+  pole(mill, 0x96522f, 0, 1.08, 0, .072, 2.36, .58)
+  const flags = Array.from({ length: 7 }, (_, i) => {
+    const x = (i - 3) * .5
+    const f = group(harbor, x - .17, 4.08 + Math.abs(x) * .258)
+    f.rotation.z = -1.17
+    f.scale.setScalar(.43)
+    return pennant(f, [0x294986, 0xfce5a9, 0xda4025][i % 3], i)
+  })
+  const streamers = [0xe03a1c, 0xffdc81, 0x286ba6].map((color, i) => {
+    const f = group(mill, 0, 2.25 - i * .64)
+    f.scale.set(1.78 - .21 * i, .66, 1)
+    f.rotation.y = .3 - .28 * i
+    return pennant(f, color, i)
+  })
+  return (seconds: number, journey?: RaceMemory) => {
+    harbor.visible = !!journey?.quests.regattaCleared
+    mill.visible = !!journey?.quests.skyglideCleared
+    if (harbor.visible) for (const flutter of flags) flutter(seconds)
+    if (mill.visible) for (const flutter of streamers) flutter(seconds)
+  }
+}
+
+type Race = Exclude<Minigame, Rally>
+function flightCourse(scene: THREE.Scene, factory: ReturnType<typeof createGLBPropsFactory>, targets: typeof rings) {
+  const water = targets === regattaBuoys, sky = targets === skyglideRings
   const feathers = petalGeometry(), paint = gouache(0xffffff, 'painted')
   const transform = new THREE.Object3D(), threads = windThreads()
-  const course = rings.map(target => {
-    const root = factory.breezeRing(scene, target)
-    const rim = washRing(0x7ddfcc, 0xfff7ab, .15)
-    rim.scale.setScalar(.861)
+  const course = targets.map(target => {
+    const root = water ? group(scene, target.x, 0, target.z) : factory.breezeRing(scene, target)
+    const bob = water ? regattaGate(root, target.radius) : undefined
+    if (water) {
+      root.name = 'RegattaBuoy'
+      root.rotation.y = -target.yaw
+    } else if (sky) root.name = 'SkyglideRing'
+    const rim = washRing(sky ? 0x58bcff : water ? 0x58d9bd : 0x7ddfcc, 0xfff7ab, .15)
+    if (water) {
+      rim.position.y = .057
+      rim.rotation.x = -Math.PI / 2
+      rim.scale.set(target.radius - .46, .73, 1)
+    } else rim.scale.setScalar(.861)
     root.add(rim)
     // A passed hoop disappears immediately. Its petals keep their own frame.
     const burst = new THREE.InstancedMesh(feathers, paint, 32)
-    burst.name = 'BreezePetals'
+    burst.name = water ? 'RegattaPetals' : sky ? 'SkyglidePetals' : 'BreezePetals'
     burst.position.copy(target)
     burst.rotation.y = -target.yaw
     burst.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
@@ -70,11 +249,12 @@ function flightCourse(scene: THREE.Scene, factory: ReturnType<typeof createGLBPr
       burst.setColorAt(i, new THREE.Color([0xfff1a6, 0xa6ffe0, 0xfffcde, 0xffbc83][i % 4]))
     scene.add(burst)
     root.visible = burst.visible = false
-    return { root, rim, burst, start: -Infinity, radius: target.radius }
+    return { root, rim, bob, burst, start: -Infinity, radius: target.radius }
   })
-  let flight: Flight | undefined, passed = 0
-  return (game: Flight | undefined, seconds: number) => {
-    if (flight !== game || (game && game.passed < passed)) {
+  let flight: Race | undefined, passed = 0
+  return (game: Race | undefined, seconds: number) => {
+    if (!game && !flight) return
+    if (game && (flight !== game || game.passed < passed)) {
       flight = game
       passed = 0
       for (const hoop of course) hoop.start = -Infinity
@@ -82,6 +262,7 @@ function flightCourse(scene: THREE.Scene, factory: ReturnType<typeof createGLBPr
     if (game) {
       while (passed < game.passed && passed < course.length) course[passed++].start = seconds
     }
+    let bursting = false
     for (const [index, hoop] of course.entries()) {
       const { root, rim, burst, radius } = hoop
       root.visible = !!game && index >= passed && index <= passed + 2
@@ -91,7 +272,14 @@ function flightCourse(scene: THREE.Scene, factory: ReturnType<typeof createGLBPr
         rim.material.uniforms.light.value.setHex(active ? 0xfff6a0 : 0x9de6dc)
         rim.material.uniforms.strength.value = active ? .92 + .18 * Math.sin(seconds * 4.6) : .3
         rim.material.uniforms.flow.value = seconds * (active ? 4.7 : 1.5) + index
-        root.rotation.z = .13 * Math.sin(seconds * 1.1 + index)
+        if (hoop.bob) {
+          hoop.bob(seconds, active)
+          if (active) {
+            threads.position.y = .094
+            threads.rotation.x = -Math.PI / 2
+            threads.scale.set(radius * .65, radius * .65, .18)
+          }
+        } else root.rotation.z = .13 * Math.sin(seconds * 1.1 + index)
         if (active) {
           threads.rotation.z = seconds * 1.82
           threads.material.uniforms.phase.value = seconds * 3.9
@@ -100,11 +288,12 @@ function flightCourse(scene: THREE.Scene, factory: ReturnType<typeof createGLBPr
       const age = (seconds - hoop.start) / .88
       burst.visible = age >= 0 && age < 1
       if (!burst.visible) continue
+      bursting = true
       const spread = 1 - (1 - age) ** 3
       for (let i = 0; i < burst.count; i++) {
         const a = i * Math.PI / 16 + .38 * spread + .07 * Math.sin(i * 4 + age * 6)
         const r = radius * (.81 + (.39 + .095 * (i % 6)) * spread)
-        transform.position.set(r * Math.cos(a), r * Math.sin(a) + age * (.64 - age),
+        transform.position.set(r * Math.cos(a), r * (water ? Math.abs(Math.sin(a)) : Math.sin(a)) + age * (.64 - age),
           -spread * (1.2 + Math.sin(i * 3.6) * 1.64))
         transform.rotation.set(.83 * Math.sin(i + age * 8), .65 * Math.cos(i * 2 - age * 6), a - 1.17 + .47 * age)
         const size = (.16 + i % 4 * .04) * (1 - smooth(.22, 1, age))
@@ -114,6 +303,7 @@ function flightCourse(scene: THREE.Scene, factory: ReturnType<typeof createGLBPr
       }
       burst.instanceMatrix.needsUpdate = true
     }
+    if (!game && !bursting) flight = undefined
   }
 }
 
@@ -192,12 +382,46 @@ function shuttleTrail(parent: THREE.Group) {
   }
 }
 
-export function summerGames(scene: THREE.Scene, avatarSocket: THREE.Object3D, factory = createGLBPropsFactory(model)) {
+// A flute phrase sends a short pulse of fireflies upstream or into the arch.
+function nightFireflies(scene: THREE.Scene) {
+  const lights = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1), new THREE.MeshBasicMaterial({
+    color: 0xaaffcb, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false,
+  }), 30)
+  lights.name = 'FluteFireflies'
+  lights.visible = lights.frustumCulled = false
+  lights.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
+  const pose = new THREE.Object3D()
+  scene.add(lights)
+  return (player: PlayerPhysics, seconds: number) => {
+    const target = player.fireflyGuide
+    lights.visible = !!target && player.song > 0
+    if (!target || !lights.visible) return
+    const age = 1 - player.song / 1.6
+    for (let i = 0; i < lights.count; i++) {
+      const t = i / lights.count, phase = seconds * 5 + i * 2.4
+      pose.position.lerpVectors(player.songAt, target, t)
+      pose.position.x += Math.sin(phase) * .95
+      pose.position.z += Math.cos(phase) * .95
+      pose.position.y += .84 + .65 * Math.sin(phase * .76)
+      const pulse = Math.max(0, 1 - Math.abs(1.55 * age - t - .26) * 3)
+      pose.scale.setScalar((.028 + .105 * pulse) * Math.sin(age * Math.PI))
+      pose.updateMatrix()
+      lights.setMatrixAt(i, pose.matrix)
+    }
+    lights.instanceMatrix.needsUpdate = true
+  }
+}
+
+export function summerGames(scene: THREE.Scene, avatarSocket: THREE.Object3D, factory = createGLBPropsFactory(model), journey?: RaceMemory) {
+  fitRowlocks(scene)
+  const remember = victoryFlags(scene), surge = currentWake(scene)
   const court = group(scene), playerBat = factory.create('HagoitaPaddle')
   const ball = factory.create('Shuttlecock')
   // Xiaolang keeps the same bat in his paw through warm-up and play.
   court.add(ball)
-  const trail = shuttleTrail(court), course = flightCourse(scene, factory)
+  const trail = shuttleTrail(court), course = flightCourse(scene, factory, rings)
+  const regatta = flightCourse(scene, factory, regattaBuoys), skyglide = flightCourse(scene, factory, skyglideRings)
+  const guide = homewardGuidance(scene), fireflies = nightFireflies(scene)
   avatarSocket.add(playerBat)
   playerBat.visible = false
   playerBat.position.set(0, 0, 0)
@@ -220,7 +444,9 @@ export function summerGames(scene: THREE.Scene, avatarSocket: THREE.Object3D, fa
   }))
   shade.rotation.x = -Math.PI / 2
   court.add(mark, shade)
-  return (game: Minigame | undefined, seconds: number, player: PlayerPhysics) => {
+  const update = (game: Minigame | undefined, seconds: number, player: PlayerPhysics, onHomewardRing?: (index: number) => void, progress = journey) => {
+    remember(seconds, progress ?? islandSessions.get(scene)?.journey)
+    surge(seconds, player.boat)
     court.visible = playerBat.visible = game?.kind === 'battledore'
     if (game?.kind === 'battledore') {
       ball.position.copy(game.ball)
@@ -240,5 +466,11 @@ export function summerGames(scene: THREE.Scene, avatarSocket: THREE.Object3D, fa
         .multiply(swing.setFromAxisAngle(axis, paddleAngle(game.swing))).multiply(face)
     }
     course(game?.kind === 'flightTrial' ? game : undefined, seconds)
+    regatta(game?.kind === 'regatta' ? game : undefined, seconds)
+    skyglide(game?.kind === 'skyglide' ? game : undefined, seconds)
+    guide(player, seconds, onHomewardRing, !!game)
+    fireflies(player, seconds)
   }
+  update.resetHomeward = () => guide.reset()
+  return update
 }

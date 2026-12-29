@@ -1,16 +1,22 @@
-import { finds, type Expedition } from '../game/expedition'
+import { postcardPhrase } from '../audio/ghibliComposer'
+import { finds, postcardNames, type Expedition } from '../game/expedition'
 import { neighborWish, neighborsBook, replies, travelerNews } from '../game/dialogue'
 import type { Minigame } from '../game/activities'
 import { renderGyotakuGalleryHTML, type AnglingPhase } from '../game/anglingAndGyotaku'
-import { easels, flowers, islandIds, islands, region, roads, shore, summits, winds,
+import { KEEPSAKE_OUTFITS, LOTUS_BOUNCE_SITES, NATURAL_LAWS, SOUND_POSTCARDS, type SoundPostcardSpec } from '../game/v25Contracts'
+import { PHOTO_COMMISSIONS, WILDLIFE_SPECIES, type WildlifeId } from '../game/v26Contracts'
+import { flowers, islandAt, islandIds, islands, region, roads, shore, summits, winds,
   type Island, type Point } from '../world/archipelagoV2'
 import { postcard } from './postcards'
 import { staminaCount } from './staminaWheel'
 
-const titles = { map: '群岛旅图', letters: '邻里书信', gyotaku: '和纸鱼拓' }
-type Page = keyof typeof titles
+const titles = { map: '群岛旅图', letters: '邻里书信', gyotaku: '和纸鱼拓', voices: '夏云寄声录' }
+export type Page = keyof typeof titles
 export function journalPages(journey: Expedition): Page[] {
-  return journey.tools.fishingRod ? ['map', 'letters', 'gyotaku'] : ['map', 'letters']
+  const pages: Page[] = ['map', 'letters']
+  if (journey.tools.fishingRod) pages.push('gyotaku')
+  if (journey.recordedVoices.size || journey.photoAlbum.length || journey.photographedWildlife.size || journey.completedCommissions.size) pages.push('voices')
+  return pages
 }
 export const paperPoint = (p: Point) => [380 + .34 * p.x, 210 + .34 * p.z]
 const xy = (p: Point) => paperPoint(p).map(n => n.toFixed(1)).join(' ')
@@ -78,6 +84,15 @@ export function travelMap(journey: Expedition) {
     `<path d="M${xy(w)} Q${paperPoint(w.to)[0]} ${paperPoint(w)[1]} ${xy(w.to)}" fill="none" stroke="#247d89" stroke-dasharray="6 4" stroke-width="2.5" marker-end="url(#arrow)"/>`).join('')
   const gusts = flowers.filter(f => awake.has(f.id)).map(f =>
     `<path transform="translate(${xy(f)})" d="M-5 2q1-10 8-6t-3 6q-4-2 0-3M-5 6h9" fill="none" stroke="#176b7e" stroke-width="2"/>`).join('')
+  const leaves = LOTUS_BOUNCE_SITES.filter(site => awake.has(site.id) && journey.visited.has(site.island)).map(site =>
+    `<g data-lotus="${site.id}" transform="translate(${xy(site)})"><title>${site.label}</title>
+      <path d="M-1 4Q-9 3-6-3Q-2-9 6-6Q8 3 1 4Z" fill="#127852" stroke="#fff8d0" stroke-width="1.3"/>
+      <path d="M-3 6L3-3M0 1L-3-2" fill="none" stroke="#cced9d"/></g>`).join('')
+  const residents = [...journey.met, ...journey.metTravelers].map(name => {
+    const site = journey.siteFor(name), id = islandAt(site.x, site.z)
+    if (!id || !journey.visited.has(id)) return ''
+    return `<circle data-resident="${name}" cx="${paperPoint(site)[0]}" cy="${paperPoint(site)[1]}" r="3.6" fill="#8b4040" stroke="#fff2cb" stroke-width="1.6"><title>${name}</title></circle>`
+  }).join('')
   const clues = journey.quests.telescope ? [
     ...finds.filter(f => !journey.rewards.has(f.id)), ...flowers.filter(f => !awake.has(f.id)),
   ].map(f => `<g data-clue="${f.id}" transform="translate(${xy(f)})" stroke="#956622" stroke-width="1.1" stroke-linejoin="round">
@@ -100,7 +115,7 @@ export function travelMap(journey: Expedition) {
     <path d="M10 10H750V410H10Z" fill="url(#waves)"/>
     <g transform="translate(70 70)" fill="none" stroke="#456660"><circle r="25" stroke-dasharray="1 4"/><path d="M-35 0h70M0 33v-66M-6 8L0-26 6 8 0 3Z" fill="#bb583d"/><text y="-38">北</text></g>
     <g fill="none" stroke="#517471" stroke-width="2"><path d="M602 81q13-5 20 6q4-12 18-13M632 106q9-8 18 0q3-10 15-13M592 96q6-4 11 0l8-6"/></g>
-    ${islandIds.map((id, i) => drawIsland(journey, id, i)).join('')}${lanes}${gusts}${clues}
+    ${islandIds.map((id, i) => drawIsland(journey, id, i)).join('')}${lanes}${gusts}${leaves}${residents}${clues}
     ${islandIds.filter(id => journey.visited.has(id)).map(id => islandLabel(id, p)).join('')}
     <g transform="translate(${xy(p)}) rotate(${p.yaw * 180 / Math.PI})"><circle r="10" fill="#fff7d9" stroke="#b03a2d"/>
       <path d="M0-13L7 6 0 3 -7 6Z" fill="#bc3828" stroke="#fff4d4" stroke-width="1.3"/></g>
@@ -117,7 +132,13 @@ const drawings = {
   竹钓竿: 'M4 41Q10 16 24 4L27 5Q14 21 8 42ZM26 5Q33 10 31 27M31 27q-5 9 0 9t0-9',
   羽子板: 'M4 5L23 2 26 23 21 26 24 40 18 41 15 27 9 25ZM13 15l3-5 5 5-4 5Z',
   青芦苇笛: 'M5 37L25 3 31 6 11 41ZM18 20l4 2m-7 3 4 2m-7 3 4 2M25 11q12 7 5 22',
-  麦秆草帽: 'M2 26Q16 17 34 26Q20 41 2 26ZM8 24Q10 3 18 7Q27 4 29 24Q18 28 8 24ZM9 20q10 3 19-1',
+}
+const bearings = { main: '本岛', spring: '西南岛影', autumn: '东南岛影', reef: '正南岛影', east: '东侧岛影' }
+function windPins(j: Expedition) {
+  const pin = (id: Island | 'summit' | 'harbor' | 'auto', label: string) =>
+    `<button data-pin="${id}" data-guide="${id}" aria-pressed="${(j.guidingTargetId ?? 'auto') === id}">${label}</button>`
+  return `<div class="wind-pins" role="group" aria-label="引路风目标"><strong>引路风目标 · R</strong>
+    ${pin('auto', '自动')}${pin('summit', '云顶')}${pin('harbor', '归港')}${islandIds.map(id => pin(id, j.visited.has(id) ? islands[id].name : bearings[id])).join('')}</div>`
 }
 function kit(j: Expedition) {
   const item = (name: keyof typeof drawings, held: boolean) => held ?
@@ -127,8 +148,10 @@ function kit(j: Expedition) {
     ${item('竹钓竿', t.fishingRod)}${item('羽子板', t.hagoita)}${item('青芦苇笛', t.reedFlute)}
     ${item('便携开罐器', j.quests.canOpener)}${item('朝露茶篓', j.quests.teaBasket)}
     ${item('猫爪幸运贝', j.quests.luckyShell)}${item('小铜铃', j.quests.leafBoatFound && !j.quests.bellDelivered)}
-    ${j.rewards.has('hat') ? `<button data-outfit="hat" aria-pressed="${j.wearingHat}">${item('麦秆草帽', true)}${j.wearingHat ? '摘下' : '戴上'}</button>` : ''}
-    <em>风绒灯果　${j.player.capacity - 1} / 9</em></div>`
+    ${j.quests.waterfallPostcardFound && !j.quests.waterfallPostcardDelivered ? '<span>油布旧明信片 · 寄给松伯</span>' : ''}
+    <em>风绒灯果　${j.player.capacity - 1} / 15</em></div>
+    <div class="keepsakes">${KEEPSAKE_OUTFITS.filter(o => j.rewards.has(o.id)).map(o =>
+      `<button data-outfit="${o.id}" title="${o.desc}" aria-pressed="${j.outfits.has(o.id)}">${o.name}<small>${j.outfits.has(o.id) ? '摘下' : '戴上'}</small></button>`).join('')}</div>`
 }
 
 const sketch = `<svg width="126" height="47" viewBox="0 0 126 47" fill="none" stroke="#596761" stroke-width="1.4" aria-hidden="true">
@@ -163,10 +186,150 @@ const pawPrint = `<svg width="82" height="38" viewBox="0 0 82 38" aria-hidden="t
 const cocoaToast = `<svg width="100" height="50" viewBox="0 0 100 50" fill="none" stroke="#784d37" stroke-width="1.6" aria-hidden="true">
   ${[-1,1].map(side => `<g transform="translate(${50 + side * 14} 26) rotate(${-side * 22})"><rect x="-10" y="-13" width="20" height="31" rx="4" fill="#ca744a"/><ellipse cy="-13" rx="10" ry="3" fill="#ffe8ac"/><circle cy="2" r="6" fill="#ffe8ac"/><path d="M-4 3Q0 0 4 1M-8 14H8"/></g>`).join('')}<path d="M50 9V2M45 10l-4-5M55 10l4-5"/></svg>`
 
+function fieldNotes(j: Expedition) {
+  const cards = NATURAL_LAWS.map(law => {
+    const known = j.discoveredLaws.has(law.id)
+    // Keep the blank journal free of spoilers about people and tools.
+    const anonymous = law.id === 'night_fireflies' && !known && !j.tools.reedFlute
+    const title = anonymous ? '星宵萤语' : law.title
+    const hint = anonymous ? '入夜后，溪水和海蚀拱门下的点点微光，似乎在等一声回应……'
+      : j.met.has('波波') ? law.hint : law.hint.replace('波波说', '听说')
+    return `<section data-law="${law.id}" class="${known ? 'mastered' : 'rumor'}">
+      <small>${known ? '已亲历' : '岛上传闻'}</small><h4>${title}</h4><p>${known ? law.masteredText : hint}</p></section>`
+  }).join('')
+  const time = (value: number) => value ? value.toFixed(2) + ' 秒' : '未挑战'
+  return `<h3>海岛自然法则与试炼纪录</h3><div class="field-notes">${cards}</div>
+    <dl class="trial-records"><div><dt>夏滨连拍</dt><dd>${j.bestRally ? j.bestRally + ' 拍' : '未挑战'}</dd></div>
+    <div><dt>竹圈试飞</dt><dd>${time(j.bestFlight)}</dd></div><div><dt>青岚扬帆乘风赛</dt><dd>${time(j.bestRegatta)}</dd></div>
+    <div><dt>云海掠浪长翔</dt><dd>${time(j.bestSkyglide)}</dd></div></dl>`
+}
+
+const listeningHints = [
+  '退潮时，去邮便舍檐下等一阵风。', '沿试飞坡往东，在葵花间停一停。', '茶垄尽头有根竹筒，一直在点头。',
+  '顺着溪水，找到慢慢转动的木轮。', '水帘外白雾弥漫，岩壁深处有回声。', '暮色落进杉林，听听苔石旁的动静。',
+  '在落樱飘进热汤时，靠近泉眼。', '坐在浅湾的足汤边，等下一朵浪。', '听听回廊里，哪一枚琉璃响得最迟。',
+  '黄昏穿过枫林，循着鸟居上山。', '在白塔上迎风站一会儿。', '白色帆翼下，退潮的沙子会唱歌。',
+]
+// Each wash is drawn in a 64-unit square. The same stamp shows faintly
+// through the blank paper before a sound has been collected.
+const voiceMotifs: Record<SoundPostcardSpec['timbre'], string> = {
+  surf_bell: 'M32 3v8M15 33Q13 12 32 11Q51 12 49 33Q32 39 15 33ZM16 30q15 5 32 0M32 27v14l-5 16 9 3 1-18ZM20 23q2-6 7-6',
+  cicada_breeze: 'M31 36q1 12-4 23M30 50Q14 52 10 42Q24 39 30 50M31 44Q35 32 54 37Q49 48 31 44M32 13Q40-3 42 16Q59 7 48 24Q64 30 46 32Q48 50 35 36Q25 50 24 35Q4 42 16 28Q1 18 19 19Q14 2 32 13ZM23 24a9 9 0 1 0 18 0a9 9 0 1 0-18 0',
+  shishi_odoshi: 'M10 42V9h6v33M10 13h6M13 14l20 4-1 6-16-4M32 24v4m0 4v1M9 30l44 11 2-7-45-11ZM29 36v17h7V37M6 52q27 6 51 0M42 12Q54 1 59 6Q55 15 42 12',
+  mill_creak: 'M10 29a22 22 0 1 0 44 0a22 22 0 1 0-44 0M14 29a18 18 0 1 0 36 0a18 18 0 1 0-36 0M32 7v44M10 29h44M17 14l30 30M17 44l30-30M28 29a4 4 0 1 0 8 0a4 4 0 1 0-8 0M4 53q8-3 15 0t16 0t23 1',
+  waterfall_thunder: 'M5 11l13-2 4 6-3 20-7 4M59 8L46 6l-5 8 5 20 10 4M23 12h17M26 13q2 14-4 27M34 14q-3 16 1 23M39 14q-2 13 4 25M7 48q-7-9 7-7q7-8 14 0q8-11 14-1q12-3 15 6M13 52q13 4 34 0M23 58h13',
+  starry_frogs: 'M11 41Q9 29 17 25Q16 14 27 23L36 23Q48 14 47 27Q55 33 51 41Q32 56 11 41ZM21 26h1M41 26h1M25 36q7 4 14-1M18 44l-7 7 11 1M45 44l7 7-11 1M48 17l5-12 6 12h-3l5 9H51M8 15l5-6',
+  onsen_spring: 'M13 37Q-5 48 31 54Q67 51 52 37M16 42q16 7 32 0M20 36Q12 26 20 20T21 9M32 37Q22 27 32 17Q37 11 33 5M44 36Q36 26 44 20T45 9',
+  footbath_tide: 'M5 21h54v5H5ZM13 27v14m38-14v15M22 26l-1 14q5 9 9 2l1-16M36 26l-1 10q0 6 7 5l2-15M5 46q6-4 13 0t14 0t14 0t14 0M10 53q6-3 13 0t13 0M40 14q6-6 11 0q4-8 9-6',
+  five_glass: 'M4 8Q32 16 60 8M15 10v7m16-5v14m17-16v5M8 29q7-24 14 0ZM24 38q7-24 14 0ZM41 27q7-24 14 0ZM15 29v6l-3 15 6-1-1-14M31 38v6l-1 15 6-2-3-13M48 27v6l2 14 5-2-5-13',
+  temple_bell: 'M6 14l26-9 26 9-26 3ZM12 16v40M52 16v40M29 17v5h6v-5M17 48Q22 45 22 32Q22 21 32 21Q42 21 42 32Q42 45 47 48ZM21 40h22M23 31h18M19 44h26M29 49q3 7 6 0',
+  lighthouse_gulls: 'M13 52l5-31h13l6 31ZM17 35h16M17 40h16M15 21h19l-9-7ZM20 14v-4h9v5M39 20q4-6 10 1q3-7 11-6M38 30q3-4 7 0q4-6 9-4M4 55q9-3 18 0t18 0t19 0',
+  singing_sand: 'M18 48l4-22h16l5 24M18 26l12-9 12 9ZM30 24L17 6l-5 5ZM30 24L48 11l4 5ZM30 24l13 18 5-5ZM30 24L12 37l-4-5ZM4 52q16-8 32-2t25 1M12 58q11-5 23 0',
+}
+
+function voiceStamp(spec: SoundPostcardSpec) {
+  const ink = colours[spec.island]
+  return `<svg class="voice-motif" aria-hidden="true" viewBox="0 0 64 64" opacity="0.14">
+    <path fill="${ink}" opacity=".55" d="M7 27Q9 5 33 7Q62 4 57 40Q52 61 25 54Q-2 56 7 27"/>
+    <path d="${voiceMotifs[spec.timbre]}" fill="${ink}" fill-opacity=".35" stroke="#42645b" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"/>
+  </svg>`
+}
+function pitchContour(spec: SoundPostcardSpec) {
+  const { notes } = spec
+  const phrase = postcardPhrase(spec)
+  // A fixed MIDI range preserves register as well as intervals between cards.
+  const points = notes.map((note, i) => ({ x: 11 + i * 110 / (notes.length - 1), y: 39 - (note - 57) * 1.08 }))
+  return `<svg class="voice-score" viewBox="0 0 132 46" aria-hidden="true" style="width:48%;max-width:165px">
+    ${[7, 15, 23, 31, 39].map(y => `<line x1="2" x2="130" y1="${y}" y2="${y}" stroke="#8d7858" opacity=".4"/>`).join('')}
+    <polyline points="${points.map(p => p.x + ',' + p.y.toFixed(2)).join(' ')}" fill="none" stroke="#be8142" stroke-width="1.4" stroke-linejoin="round"/>
+    ${points.map(({ x, y }, i) => `<g transform="translate(${x} ${y.toFixed(2)})" data-pitch="${notes[i]}" style="--attack:${phrase[i].at}s">
+      <path d="${y < 19 ? 'M-3.5 0v12' : 'M3.5 0v-12'}" stroke="#88422e" stroke-width="1.4"/>
+      <ellipse rx="4.3" ry="3" transform="rotate(-23)" fill="#984831"/></g>`).join('')}
+  </svg>`
+}
+
+const sketches: Record<WildlifeId, string> = {
+  tit: 'M7 27l9-8q2-12 12-8t6 16q-5 10-18 3L5 36l8-9ZM33 16l6 3-5 1M27 16h1M14 25q11 4 10-6M17 32l-2 4m10-4v4',
+  gull: 'M2 13Q15 10 22 21Q28 9 42 10L28 22L24 28L20 27L16 22ZM7 33q8-4 16 0t14-1',
+  calico: 'M9 17L8 6L18 13Q23 11 27 13L35 6L34 17Q42 33 22 35Q1 33 9 17ZM13 22q3 4 6 0m6 0q3 4 6 0M21 27h2l-1 2ZM12 28L3 26M32 28l9-2M19 13l-2 5',
+  capybara: 'M7 28Q6 14 14 13Q13 6 18 9L21 13Q29 12 32 20L38 24V30H7ZM23 21h2m8 4h1M4 34q8-3 16 0t18 0M26 11q-3-3 1-7',
+  koi: 'M4 23Q16 8 31 20L41 13L39 29L31 24Q18 35 4 23ZM15 15Q21 24 13 28M10 22h1M17 16l6-6 4 7M20 23l6 2',
+  butterfly: 'M21 21C6-4-3 17 13 23C1 29 14 41 22 25C31 41 43 29 31 23C47 17 38-4 23 21ZM22 18V30M22 18l-4-8m4 8 4-8',
+  crab: 'M10 24Q22 14 34 24Q32 34 22 33Q12 34 10 24ZM11 24L5 18L3 10L9 14L12 9Q15 15 8 19M33 24L39 18L41 10L35 14L32 9Q29 15 36 19M16 20v-4m12 4v-4M11 27l-7 4m10 0-6 5m25-9 7 4m-10 0 6 5',
+  firefly: 'M18 18q4-9 8 0l1 11q-5 8-10 0ZM18 18Q1 9 9 24L17 27M26 18Q43 9 35 24L27 27M18 26h8M8 7v6M5 10h6m22 21v6m-3-3h6',
+}
+const escapeText = (text: string) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
+const season = { dawn: '朝雾', day: '晴昼', sunset: '晚霞', night: '星宵' }
+function scrapbook(j: Expedition) {
+  const wildlife = WILDLIFE_SPECIES.map(s => {
+    const seen = j.photographedWildlife.has(s.id)
+    return `<section data-wildlife="${s.id}" class="${seen ? 'mastered' : 'rumor'}">
+      <svg viewBox="0 0 44 42" width="50" height="48" aria-hidden="true" style="float:right" opacity="${seen ? 1 : .4}">
+        <path d="${sketches[s.id]}" stroke="#305a54" stroke-linejoin="round" stroke-linecap="round" stroke-width="1.7" fill="${colours[s.island]}" fill-opacity=".47"/>
+      </svg><small>${seen ? '已留影' : '候影'}</small><h4>${s.name}</h4>
+      <p>${s.habitat}</p>${seen ? `<p>${s.note}</p>` : ''}</section>`
+  }).join('')
+  const commissions = PHOTO_COMMISSIONS.map(c => {
+    const done = j.completedCommissions.has(c.id)
+    const status = !done ? c.client + ' · 待写生' : j.acknowledgedCommissions.has(c.id)
+      ? '已亲手交稿 ✓' : '已拍得 · 可拿给' + c.client + '看'
+    return `<section data-commission="${c.id}" class="${done ? 'mastered' : 'rumor'}"><small>${status}</small>
+      <h4>《${c.title}》</h4><p>${c.request}</p></section>`
+  }).join('')
+  const prints = j.photoAlbum.map(photo => `<figure class="photo-print">
+    ${photo.dataUrl ? `<img width="160" height="90" loading="lazy" src="${escapeText(photo.dataUrl)}" alt="${escapeText(photo.title)}">` : ''}
+    <figcaption>${escapeText(photo.title)}<br><small>${season[photo.mood]}${photo.title.includes(photo.area) ? '' : ' · ' + escapeText(photo.area)}</small></figcaption></figure>`).join('')
+  return `<h3>《海岛生灵与写生留影帖》</h3>
+    <p class="voice-tip">按 P 打开相机。等金框落定，按空格留影。C 招手，V 拍一张空镜。</p>
+    <h3>生灵图鉴　${j.photographedWildlife.size} / ${WILDLIFE_SPECIES.length}</h3><div class="field-notes">${wildlife}</div>
+    <h3>邻里写生委托　${j.completedCommissions.size} / ${PHOTO_COMMISSIONS.length}</h3><div class="field-notes">${commissions}</div>
+    <h3>禾风的留影　${j.photoAlbum.length} / 14</h3>
+    ${prints ? `<div class="photo-prints">${prints}</div>` : '<p class="voice-tip">给第一张照片留了一角。这里会贴上最近的十四张留影。</p>'}`
+}
+
+const albumStyle = `<style>
+  .voice-album .voice-card{position:relative;isolation:isolate;overflow:hidden}
+  .voice-card .voice-motif{position:absolute;z-index:-1;right:6px;bottom:5px;width:min(16%,50px);transform:rotate(-7deg);pointer-events:none}
+  .voice-card.misty p{padding-right:12%}
+  .voice-card footer{padding-right:10%}
+  .voice-score.playing ellipse{transform-box:fill-box;transform-origin:center;animation:voice-note .52s ease-out var(--attack)}
+  @keyframes voice-note{18%{fill:#e98b25;stroke:#ce7940;stroke-width:1.3;scale:1.34}100%{scale:1}}
+  @media(prefers-reduced-motion:reduce){.voice-score.playing ellipse{scale:1!important}}
+  .voice-album .voice-card.misty{
+    background:var(--fiber),radial-gradient(ellipse at 90% 28%,#f3d69b73,transparent 58%),#fff3d9;
+    color:#665134;border:1px dashed #b79057;outline:1px dashed #be935b99;outline-offset:-6px;
+    clip-path:polygon(0 2%,14% 0,37% 1%,59% 0,83% 1.5%,100% 0,99.4% 36%,100% 71%,99.5% 99%,72% 100%,54% 98.6%,29% 100%,0 99%,.6% 63%,0 33%)
+  }
+  .voice-card.misty :is(h4,small){color:#795b39;border-color:#b9915b80}
+  .photo-prints{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(178px,100%),1fr));gap:23px 13px;padding:12px 3px 24px}
+  .photo-prints .photo-print{position:relative;justify-self:center;margin:0;padding:9px;width:min(178px,100%);background:var(--fiber),#fffbef;box-shadow:0 2px 7px #5c45273d;transform:rotate(-1deg);overflow-wrap:anywhere}
+  .photo-prints .photo-print:nth-child(even){transform:rotate(1.5deg)}
+  .photo-print:before{content:"";position:absolute;top:-6px;left:31%;width:39%;height:16px;background:repeating-linear-gradient(45deg,#e4cc8caa 0 4px,#ecd8aabb 4px 8px);transform:rotate(-4deg)}
+  .photo-print img{display:block;width:100%;height:auto}
+  .photo-print figcaption{padding:7px 0 2px;text-align:center;color:#294f4a;font:16px/1.4 var(--hand)}
+  .photo-print small{color:#855433}
+</style>`
+
+function voiceAlbum(j: Expedition) {
+  const cards = SOUND_POSTCARDS.map((spec, index) => {
+    const heard = j.recordedVoices.has(spec.id)
+    return `<section class="voice-card ${heard ? 'recorded' : 'misty'}" data-voice="${spec.id}">
+      ${voiceStamp(spec)}
+      <header><small>${islands[spec.island].name}</small><span>№ ${String(index + 1).padStart(2, '0')}</span></header>
+      ${heard ? `<h4>${spec.title}</h4><p>${spec.poem}</p><footer>${pitchContour(spec)}
+        <button data-play-voice="${spec.id}">试听旬音 ♪</button></footer>`
+      : `<h4>雾中候音</h4><p>${listeningHints[index]}</p>`}</section>`
+  }).join('')
+  return `${albumStyle}<h3>已收录海岛旬音　${j.recordedVoices.size} / 12 景</h3>
+    <p class="voice-tip">在群岛风物处按 R 呼风倾听，即可采录夏声（满四景获赠绀青风语领巾）</p>
+    <div class="voice-album">${cards}</div>${scrapbook(j)}`
+}
+
 export function pageContent(page: Page, j: Expedition, includeEncounters = false) {
   if (page === 'gyotaku') return j.tools.fishingRod ? renderGyotakuGalleryHTML(j.gyotaku) : ''
-  if (page === 'map') return `${travelMap(j)}${kit(j)}
-    <h3>随身写生夹<small>最远连续滑翔　${Math.floor(j.longestGlide)} m</small></h3><div class="album">${easels.map((e, i) => postcard(i, j.postcards.has(e.name))).join('')}</div>`
+  if (page === 'voices') return voiceAlbum(j)
+  if (page === 'map') return `${travelMap(j)}${windPins(j)}${kit(j)}
+    <h3>随身写生夹<small>最远连续滑翔　${Math.floor(j.longestGlide)} m</small></h3><div class="album">${postcardNames.map((name, i) => postcard(i, j.postcards.has(name))).join('')}</div>`
   const travelers = [...j.metTravelers].filter(name => includeEncounters || travelerNews(j, name))
   const notes = [...j.met, ...travelers].map(name => `<section><h3>${name}</h3><small>${neighborsBook[name].role}</small>
     <p>${neighborsBook[name].note}</p><em>${neighborWish(j, name)}</em></section>`).join('')
@@ -174,13 +337,22 @@ export function pageContent(page: Page, j: Expedition, includeEncounters = false
     <p>${note.text}</p>${note.name === '墨墨' ? sketch : note.name === '团子' ? pawPrint : note.name === '黑太' ? cocoaToast : ''}<b>—— ${note.name}</b></section>`).join('')
   const letters = mail ? '<h3>寄到港口的信</h3><div class="letters">' + mail + '</div>' : ''
   const wishes = `${j.quests.flowersPressed ? flowerCard : ''}<div class="notes">${notes || '<p>青瓦屋檐下，有人在向我招手。</p>'}</div>`
-  return j.quests.homecoming ? letters + wishes : wishes + letters
+  const photoProgress = j.hasMainChime || j.photoAlbum.length
+    ? `<h3>海岛留影</h3><p class="voice-tip">生灵图鉴　${j.photographedWildlife.size} / ${WILDLIFE_SPECIES.length}　·　邻里写生委托　${j.completedCommissions.size} / ${PHOTO_COMMISSIONS.length}</p>
+      <p class="voice-tip">${journalPages(j).includes('voices') ? '翻到《夏云寄声录》，查看委托与留影。' : '按 P 拍下第一张照片，就能翻开留影帖。'}</p>` : ''
+  return (j.quests.homecoming ? letters + wishes : wishes + letters) + fieldNotes(j) + photoProgress
 }
-export function journal(book: HTMLDialogElement, journey: Expedition, showLetters = false) {
+export function journal(book: HTMLDialogElement, journey: Expedition,
+  options: boolean | { showLetters?: boolean; onPlayVoice?: (spec: SoundPostcardSpec) => void } = false) {
+  const { showLetters, onPlayVoice } = typeof options === 'boolean' ? { showLetters: options } : options
   const pages = journalPages(journey)
   book.innerHTML = `<div class="book-top"><div class="seal">汐</div><h2>禾风的夏日手账</h2><button class="close" aria-label="合上手账">×</button></div>
     <nav aria-label="手账目录">${pages.map(key => `<button data-page="${key}">${titles[key]}</button>`).join('')}</nav>
-    <article tabindex="0"></article><div class="book-hints"></div>`
+    <article tabindex="0"></article><div class="book-hints"></div>
+    <style>
+      #journal>article{-webkit-mask-image:linear-gradient(to bottom,transparent 0,#000 14px,#000 calc(100% - 14px),transparent 100%);mask-image:linear-gradient(to bottom,transparent 0,#000 14px,#000 calc(100% - 14px),transparent 100%);scroll-padding-block:20px;padding-top:15px}
+      #journal article button:focus{outline:2px solid #bf532f;outline-offset:3px}
+    </style>`
   const article = book.querySelector('article')!
   const buttons = book.querySelectorAll<HTMLButtonElement>('nav button')
   const hints = book.querySelector<HTMLElement>('.book-hints')!
@@ -193,14 +365,38 @@ export function journal(book: HTMLDialogElement, journey: Expedition, showLetter
     article.innerHTML = (welcome ? '<h3>欢迎回到汐见港，禾风！</h3>' : '') + pageContent(page, journey, true)
     article.scrollTop = 0
     const hat = article.querySelector<HTMLButtonElement>('[data-outfit="hat"]')
-    if (hat) hat.onclick = () => {
-      journey.wearingHat = !journey.wearingHat
-      hat.setAttribute('aria-pressed', String(journey.wearingHat))
-      hat.lastChild!.textContent = journey.wearingHat ? '摘下' : '戴上'
+    for (const button of article.querySelectorAll<HTMLButtonElement>('[data-outfit]')) button.onclick = () => {
+      const outfit = KEEPSAKE_OUTFITS.find(o => o.id === button.dataset.outfit)
+      if (!outfit) return
+      const worn = journey.toggleOutfit(outfit.id)
+      button.setAttribute('aria-pressed', String(worn))
+      button.querySelector('small')!.textContent = worn ? '摘下' : '戴上'
+      if (!journey.saved) hints.textContent = journey.saveWarning
+    }
+    const pins = article.querySelectorAll<HTMLButtonElement>('[data-guide]')
+    for (const button of pins) button.onclick = () => {
+      const id = button.dataset.pin
+      journey.guidingTargetId = id === 'summit' || id === 'harbor' ? id : islandIds.find(island => island === id) ?? null
+      pins.forEach(pin => pin.setAttribute('aria-pressed', String(pin === button)))
       journey.save()
       if (!journey.saved) hints.textContent = journey.saveWarning
     }
-    hints.textContent = journey.saveWarning || '← → 翻页　' + (hat ? 'E 穿脱草帽　' : '') + 'Tab / Esc 合上'
+    for (const button of article.querySelectorAll<HTMLButtonElement>('[data-play-voice]')) button.onclick = () => {
+      const spec = SOUND_POSTCARDS.find(v => v.id === button.dataset.playVoice)
+      if (!spec || !journey.recordedVoices.has(spec.id)) return
+      const score = button.closest('.voice-card')!.querySelector<SVGSVGElement>('.voice-score')!
+      // Restart even when the same postcard is played twice in quick succession.
+      score.classList.remove('playing')
+      score.getBoundingClientRect()
+      score.classList.add('playing')
+      score.onanimationend = event => {
+        if (event.target === score.querySelector('g:last-child ellipse')) score.classList.remove('playing')
+      }
+      onPlayVoice?.(spec)
+    }
+    const controls = [...article.querySelectorAll<HTMLButtonElement>('[data-pin], [data-outfit], [data-play-voice]')]
+    hints.textContent = journey.saveWarning || '← → 翻页　↑ ↓ ' + (controls.length ? '选择　A 确认　' : '滚动　') +
+      (hat ? 'E 穿脱草帽　' : '') + 'B / Tab / Esc 合上'
     book.onkeydown = event => {
       const code = event.code
       const direction = ['ArrowRight', 'KeyD'].includes(code) ? 1 : ['ArrowLeft', 'KeyA'].includes(code) ? -1 : 0
@@ -210,7 +406,20 @@ export function journal(book: HTMLDialogElement, journey: Expedition, showLetter
         if (!event.repeat) flip(pages[(pages.indexOf(page) + direction + pages.length) % pages.length])
       } else if (['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp'].includes(code)) {
         event.preventDefault()
-        article.scrollTop += (code.startsWith('Page') ? article.clientHeight * .85 : 60) * (code.endsWith('Down') ? 1 : -1)
+        event.stopPropagation()
+        const step = code.endsWith('Down') ? 1 : -1
+        if (code.startsWith('Arrow') && controls.length) {
+          const active = controls.findIndex(button => button === book.ownerDocument.activeElement)
+          const next = controls[active < 0 ? (step > 0 ? 0 : controls.length - 1) : active + step]
+          if (next) {
+            next.focus({ preventScroll: true })
+            const card = next.closest('.voice-card') ?? next
+            card.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' })
+            return
+          }
+        }
+        // At the ends keep the drawings and scrapbook below the controls reachable.
+        article.scrollTop += (code.startsWith('Page') ? article.clientHeight * .85 : 60) * step
       } else if (code === 'KeyE' && !event.repeat && hat) {
         event.preventDefault()
         hat.click()
@@ -247,6 +456,8 @@ export class TravelHud {
 export function activityHint(j: Expedition, game?: Minigame, phase: AnglingPhase = 'idle') {
   if (game?.kind === 'battledore' && j.tools.hagoita)
     return game.canHit(j.player) ? '现在按空格挥拍！' : game.incoming ? '走到亮圈旁，等球落进手边' : '小浪接球中'
+  if (game?.kind === 'regatta') return '顺着海面风铃浮标穿行，冲过白石拱门！'
+  if (game?.kind === 'skyglide') return '穿过云海风圈俯冲掠浪，按 Shift 加速、S 拉升！'
   if (game?.kind === 'flightTrial')
     return game.finished ? '六阵风都收到啦，按 E 继续旅行' : game.failed ? '按 R 再飞一趟，或按 E 离开' : '用 A、D 顺着风圈转向'
   if (!j.tools.fishingRod || phase === 'idle') return ''

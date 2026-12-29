@@ -21,7 +21,7 @@ function meet(name: Neighbor) {
 describe('禾风的第一天', () => {
   it('开场交还控制时正对松伯，首句交付主风铃和船匙，菜单与对话分别混音', async () => {
     expect(state()).toMatchObject({
-      version: '2.4.0', residentCount: 16, visited: ['main'], nearbyNPCs: ['松伯'], met: [], ensembleVoices: 1,
+      version: '2.7.0', residentCount: 16, visited: ['main'], nearbyNPCs: ['松伯'], met: [], ensembleVoices: 1,
       tools: { fishingRod: false, sailboat: false, hagoita: false, reedFlute: false },
       journal: { pages: ['map', 'letters'] }, player: { mode: 'walk', bank: 0, wing: 0 },
     })
@@ -929,4 +929,195 @@ describe('实模握持与离港', () => {
     tap('Escape')
     expect(journey.player.song).toBe(0)
   })
+  it('v2.5 引路风与夏云寄声录从首秒可用，三大原生 1x 日系画风切换，P 键开启和纸写生相机，W+S 空中优先拉升', () => {
+    // 1. First-second R key records harbor Sound Postcard & triggers Guiding Wind without flute tool
+    expect(state().tools.reedFlute).toBe(false)
+    tap('KeyR')
+    expect(state().journal.recordedVoices).toContain('voice-harbor-bell')
+    expect(state().journal.pages).toContain('voices')
+    tap('Tab')
+    expect(state().journalOpen).toBe(true)
+    const voiceBtn = [...control('journal').querySelectorAll<HTMLButtonElement>('nav button')].find(b => b.dataset.page === 'voices')!
+    expect(voiceBtn).toBeTruthy()
+    voiceBtn.click()
+    const playBtn = control('journal').querySelector<HTMLButtonElement>('[data-play-voice="voice-harbor-bell"]')!
+    expect(playBtn).toBeTruthy()
+    const beforePreviewScheduled = state().audio.scheduled
+    playBtn.click()
+    expect(state().audio.state).toBe('running')
+    expect(state().audio.scheduled).toBeGreaterThan(beforePreviewScheduled)
+    tap('Escape')
+    expect(state().journalOpen).toBe(false)
+
+    // 2. F1 cycles 3 pure full-res (scale 1) Japanese painterly styles (order-independent under test shuffle)
+    const initialStyle = state().style.id
+    const visitedStyles = [initialStyle]
+    expect(state().style.scale).toBe(1)
+    for (let i = 0; i < 3; i++) {
+      tap('F1')
+      expect(state().style.scale).toBe(1)
+      visitedStyles.push(state().style.id)
+    }
+    expect(visitedStyles[3]).toBe(initialStyle)
+    expect(new Set(visitedStyles)).toEqual(new Set(['gouache', 'ukiyoe', 'washi']))
+
+    // 3. KeyP opens and closes Washi Photo Camera cleanly
+    tap('KeyP')
+    expect(state()).toMatchObject({ photoActive: true, paused: true, camera: { view: 'photo' } })
+    tap('KeyP')
+    expect(state()).toMatchObject({ photoActive: false, paused: false, camera: { view: 'follow' } })
+
+    // 4. Holding W + Shift + S simultaneously in glide prioritizes pull-up flare over dive
+    standAt(buildings.tower, Math.PI)
+    send('KeyW')
+    send('Space')
+    advance(1500)
+    send('ShiftLeft')
+    advance(1500)
+    const low = journey.player.y
+    send('KeyS') // W and ShiftLeft are STILL held!
+    for (let i = 0; i < 12; i++) advance(50)
+    expect(journey.player.y).toBeGreaterThan(low + .5)
+    release('KeyW', 'KeyS', 'ShiftLeft', 'Space')
+
+    // 5. Gamepad can open and exit menu, journal, and photo camera cleanly without getting stuck
+    const makePad = (buttons: number[], axes = [0, 0, 0, 0]) => [{
+      index: 0, connected: true, id: 'xbox', axes,
+      buttons: Array.from({ length: 16 }, (_, i) => ({ pressed: buttons.includes(i), value: buttons.includes(i) ? 1 : 0 })),
+    }] as unknown as Gamepad[]
+    let activePad: Gamepad[] = []
+    Object.defineProperty(navigator, 'getGamepads', { configurable: true, value: () => activePad })
+    const pressPad = (btn: number) => { activePad = makePad([btn]); advance(30); activePad = makePad([]); advance(30) }
+    pressPad(9) // Start -> open menu
+    expect(control('menu').hasAttribute('open')).toBe(true)
+    pressPad(9) // Start -> close menu
+    expect(control('menu').hasAttribute('open')).toBe(false)
+    pressPad(8) // Back -> open journal
+    expect(state().journalOpen).toBe(true)
+    pressPad(1) // B -> close journal
+    expect(state().journalOpen).toBe(false)
+    pressPad(10) // L3 -> open photo camera
+    expect(state().photoActive).toBe(true)
+    pressPad(1) // B -> close photo camera
+    expect(state().photoActive).toBe(false)
+
+    // 6. v2.6 Gamepad B casts fishing rod cleanly on frame 1 without self-cancelling
+    journey.tools.fishingRod = true
+    standAt({ x: docks[0].x, y: 1.32, z: docks[0].end - 1.2 }, Math.PI)
+    activePad = makePad([1]) // B -> cast!
+    advance(30)
+    expect(state().fishing.phase).not.toBe('idle')
+    activePad = makePad([])
+    advance(30)
+    tap('Escape')
+    expect(state().fishing.phase).toBe('idle')
+
+    // 7. v2.6 Bench sitting recovers stamina/dew and opens KeyP photo camera directly from bench
+    standAt(benches[0], benches[0].yaw)
+    journey.player.fluff = .2
+    journey.player.dew = .5
+    tap('KeyE')
+    expect(state().rest).toBe(benches[0].name)
+    advance(600)
+    expect(journey.player.fluff).toBeGreaterThan(.8)
+    expect(journey.player.dew).toBeLessThan(.4)
+    tap('KeyP')
+    expect(state()).toMatchObject({ photoActive: true, rest: benches[0].name })
+    tap('KeyP')
+    expect(state().photoActive).toBe(false)
+    tap('KeyE')
+    expect(state().rest).toBeNull()
+
+    // 8. v2.6 4-mood KeyT cycle includes dawn ('朝雾清晓') & recordedVoices flows into summit perform()
+    const seenMoods = new Set([state().daylight.mood])
+    for (let i = 0; i < 4; i++) { tap('KeyT'); seenMoods.add(state().daylight.mood) }
+    expect(seenMoods).toEqual(new Set(['day', 'sunset', 'night', 'dawn']))
+    journey.hasMainChime = true
+    standAt(buildings.tower, 0)
+    const performSpy = vi.spyOn(sound, 'perform')
+    tap('KeyE', 200)
+    expect(performSpy).toHaveBeenCalledWith(true, journey.ensembleVoices, journey.recordedVoices)
+    tap('Escape')
+
+    // 9. v2.7 Regatta Gamepad B exits race cleanly instead of casting fishingRod & freezing race timer
+    journey.tools.sailboat = true
+    journey.tools.fishingRod = true
+    journey.hooks.play?.('regatta')
+    expect(state().minigame?.kind).toBe('regatta')
+    pressPad(1) // B -> exit regatta!
+    expect(state().minigame).toBeNull()
+    expect(state().fishing.phase).toBe('idle')
+
+    // 10. v2.7 Photo camera Gamepad LB cycles painterly style once & refreshes toolbar without changing FOV
+    pressPad(10) // L3 -> open photo camera
+    expect(state().photoActive).toBe(true)
+    const styleBeforeLb = state().style.name
+    const fovBeforeLb = document.querySelector('.photo-camera output')?.textContent
+    pressPad(4) // LB -> cycle style once
+    const styleAfterLb = state().style.name
+    expect(styleAfterLb).not.toBe(styleBeforeLb)
+    expect(document.querySelector('[data-photo="style"] span')?.textContent).toBe(styleAfterLb)
+    expect(document.querySelector('.photo-camera output')?.textContent).toBe(fovBeforeLb)
+    pressPad(1) // B -> close photo camera
+    expect(state().photoActive).toBe(false)
+
+    // 11. v2.7 Menu range slider responds to Gamepad D-pad Left/Right without losing focus
+    pressPad(9) // Start -> open menu
+    const volSlider = control('volume') as HTMLInputElement
+    volSlider.focus()
+    const startVol = Number(volSlider.value)
+    pressPad(15) // D-pad Right -> +5
+    expect(document.activeElement).toBe(volSlider)
+    expect(Number(volSlider.value)).toBe(Math.min(100, startVol + 5))
+    pressPad(9) // close menu
+
+    // 12. v2.7 Creek shallow wading (0.25 & 0.40 analog stick) unifies walk physics, 'water' footsteps & single-source tilted ripples; dry flume bank & deep creek slots match 3D water mesh
+    const footSpy = vi.spyOn(sound, 'stepFoot')
+    const rippleMesh = world.scene.getObjectByName('MotionRippleRings') as { count: number } | undefined
+    // Dry bank outside narrowed 0.6m mill flume (-108.75, -111.515697) must NOT emit water sound or ripples
+    footSpy.mockClear()
+    standAt({ x: -108.75, y: walkingSurface(-108.75, -111.86), z: -111.86 }, Math.PI)
+    activePad = makePad([], [0, -.25, 0, 0])
+    for (let i = 0; i < 28 && state().player.z < -111.42; i++) advance(25)
+    activePad = makePad([])
+    expect(footSpy.mock.calls.some(([surface]) => surface === 'water')).toBe(false)
+    expect(rippleMesh?.count ?? 0).toBe(0)
+    // Inside actual shallow stream meshes (-108.75,-111.15 -> -110.6 and 261.2,97.9 -> 99), 0.25 and 0.40 stick emit 0 ripples before 1st step and >=2 on every water step
+    for (const stick of [.25, .4] as const) {
+      for (const [sx, sz, yaw] of [[-108.75, -111.15, Math.PI], [261.2, 97.9, Math.PI]] as const) {
+        advance(800) // allow previous ripples to decay cleanly
+        footSpy.mockClear()
+        standAt({ x: sx, y: walkingSurface(sx, sz), z: sz }, yaw)
+        activePad = makePad([], [0, -stick, 0, 0])
+        let waterFootsteps = 0, matchedRipples = 0, preStepRipples = 0
+        for (let i = 0; i < (stick > .3 ? 28 : 56) && waterFootsteps < 2; i++) {
+          const before = footSpy.mock.calls.filter(([surface]) => surface === 'water').length
+          const beforeRings = rippleMesh?.count ?? 0
+          advance(25)
+          const after = footSpy.mock.calls.filter(([surface]) => surface === 'water').length
+          const afterRings = rippleMesh?.count ?? 0
+          if (after === 0 && afterRings > 0) preStepRipples++
+          if (after > before) {
+            const stepsNow = after - before
+            waterFootsteps += stepsNow
+            if (afterRings - beforeRings === 2 * stepsNow) matchedRipples += stepsNow
+          }
+        }
+        activePad = makePad([])
+        expect(preStepRipples).toBe(0)
+        expect(waterFootsteps).toBeGreaterThan(0)
+        expect(matchedRipples).toBe(waterFootsteps)
+      }
+    }
+    for (const [cx, cz] of [
+      [-108.75, -109.4], [-108.5, -108], [-108.5616667, -101.7],
+      [266.24, 164.7], [265, 169], [266.4, 169], [264.0389517, 96.5527903],
+    ] as const) {
+      standAt({ x: cx, y: walkingSurface(cx, cz), z: cz }, 0)
+      expect(state().player.mode).toBe('swim')
+    }
+    footSpy.mockRestore()
+
+    Object.defineProperty(navigator, 'getGamepads', { configurable: true, value: undefined })
+  }, 15000)
 })

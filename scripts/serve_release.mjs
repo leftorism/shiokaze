@@ -37,15 +37,29 @@ const server = createServer((req, res) => {
   })
   res.end(req.method === 'HEAD' ? undefined : file.data)
 })
+const open = process.argv.includes('--open')
+const explicitPort = process.argv.slice(2).find(arg => arg !== '--open')
+const basePort = Number(explicitPort ?? '5280')
+let currentPort = basePort
+const maxFallbackPort = explicitPort !== undefined ? basePort : basePort + 10
+
 server.on('error', err => {
-  console.error(err.code === 'EADDRINUSE' ? 'Port busy. Try node serve_release.mjs 5281' : err.message)
+  if (err.code === 'EADDRINUSE' && currentPort < maxFallbackPort) {
+    currentPort += 1
+    server.listen(currentPort, '127.0.0.1')
+    return
+  }
+  console.error(err.code === 'EADDRINUSE' ? `端口 ${currentPort} 已被占用，请尝试 node serve_release.mjs 5291` : err.message)
   process.exitCode = 1
 })
-const open = process.argv.includes('--open')
-const port = process.argv.slice(2).find(arg => arg !== '--open') ?? '5280'
-server.listen(Number(port), '127.0.0.1', () => {
-  const url = 'http://127.0.0.1:' + server.address().port + '/'
+
+server.listen(currentPort, '127.0.0.1', () => {
+  const actualPort = server.address().port
+  const url = 'http://127.0.0.1:' + actualPort + '/'
   console.log('Open ' + url + '   (Ctrl+C to stop)')
+  if (explicitPort === undefined && actualPort !== basePort) {
+    console.log(`提示：默认端口 ${basePort} 已占用，已自动切换至 ${actualPort}（浏览器存档按站点端口独立保存）。`)
+  }
   if (open && process.platform === 'win32') {
     execFile('rundll32.exe', ['url.dll,FileProtocolHandler', url], { windowsHide: true }, error => {
       if (error) console.log('Please open the address above in your browser.')

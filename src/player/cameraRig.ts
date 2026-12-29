@@ -1,7 +1,8 @@
 import * as THREE from 'three'
-import { bridges, spawn, blockers, board, buildings, docks, easels, onPier, trailMarkers,
-  clamp, distance, islands, lookout, neighbors, obstructed, onsenSource, signs, smooth, sunflowerMeadow, teaSeat,
+import { benches, bridges, spawn, blockers, board, buildings, docks, easels, onPier, trailMarkers,
+  clamp, distance, islands, lookout, neighbors, obstructed, onsenSource, overArch, seaArch, signs, smooth, summits, sunflowerMeadow, teaSeat,
   terrainHeight, travelers, waterwheel, windSites, type Position } from '../world/archipelagoV2'
+import type { CameraMode } from '../game/v25Contracts'
 import { heading } from './boatController'
 import type { PlayerPhysics } from './playerPhysics'
 
@@ -64,9 +65,56 @@ function portraitHeight(site: Position) {
   return 1.12
 }
 
+// Trace from Hefeng's upper body, below the framing pivot, so a clear
+// composition also leaves the character visible. Stop before the first hit.
+function clearBoom(x: number, y: number, z: number, dx: number, dy: number, dz: number) {
+  const samples = Math.max(1, Math.ceil(Math.hypot(dx, dz) / .18))
+  for (let i = 1; i <= samples; i++) {
+    const t = i / samples, px = x + t * dx, pz = z + t * dz
+    const ray = y + t * dy
+    if (ray < Math.max(0, terrainHeight(px, pz)) + .42 + .4 * t) return (i - 1) / samples
+    for (const b of blockers) {
+      if (Math.abs(px - b.x) < b.width / 2 + .38 && Math.abs(pz - b.z) < b.depth / 2 + .38 &&
+          ray >= b.y - .25 && ray < b.y + b.height + .4) return (i - 1) / samples
+    }
+  }
+  return 1
+}
+
+// Probe the full, unshortened arm. Testing the already ducked pose would
+// release the camera while the trailing end was still under the stone.
+function archDuck(focus: THREE.Vector3, eye: THREE.Vector3) {
+  if (focus.y >= 9.4) return 0
+  const dx = eye.x - focus.x, dz = eye.z - focus.z
+  if (Math.abs(focus.x - seaArch.x) > Math.abs(dx) + 15 ||
+      Math.abs(focus.z - seaArch.z) > Math.abs(dz) + 11) return 0
+  const samples = Math.max(1, Math.ceil(Math.hypot(dx, dz) / .15))
+  const approaching = (focus.x - seaArch.x) * dx + (focus.z - seaArch.z) * dz >= 0
+  let approach = 0
+  for (let i = 0; i <= samples; i++) {
+    const t = i / samples, x = focus.x + dx * t, z = focus.z + dz * t
+    const y = focus.y + (eye.y - focus.y) * t
+    if (obstructed(x, y, z) || (y > 7.35 && overArch(x, z))) return 1
+    if (!approaching) continue
+    // Start dipping six metres before the rim. The conservative envelope
+    // covers even the wider outer courses of the arch and a moving near plane.
+    const gap = Math.max(Math.abs(x - seaArch.x) - 8.25, Math.abs(z - seaArch.z) - 4.2)
+    approach = Math.max(approach, (1 - smooth(0, 6, gap)) * smooth(7.15, 7.35, y))
+  }
+  return approach
+}
+
 export class CameraRig {
   camera = new THREE.PerspectiveCamera(50, (globalThis.innerWidth || 16) / (globalThis.innerHeight || 9), .16, 2400)
   focus = new THREE.Vector3()
+  mode: CameraMode = 'drag'
+  nearbySpeaker: Position | null = null
+  fishingActive = false
+  private shoulder = 0
+  private leadX = 0
+  private leadZ = 0
+  private duck = 0
+  private cue = new THREE.Vector3()
   yaw = spawn.yaw
   pitch = .064
   zoom = 1
@@ -74,6 +122,14 @@ export class CameraRig {
   index = 0
   orbit = 0
   resting = false
+  get seated() { return this.resting }
+  set seated(value: boolean) { this.resting = value }
+  private bench?: typeof benches[number]
+  private boom = 1
+  private slide = 0
+  private lift = 0
+  private lastYaw = this.yaw
+  private level = 0
   private distance = 8.7
   private manual = 0
   private initialized = false
@@ -94,6 +150,28 @@ export class CameraRig {
     this.camera.aspect = innerWidth / innerHeight
     this.camera.updateProjectionMatrix()
   }
+  recenter(player: PlayerPhysics) {
+    this.yaw = player.yaw
+    this.pitch = player.mode === 'glide' ? .34 : .12
+    this.manual = 0
+  }
+
+  /** NDC uses +Y up. Angle is clockwise from screen right, in radians. */
+  projectCue(target: Position) {
+    const c = this.camera
+    c.updateWorldMatrix(true, false)
+    const v = this.cue.set(target.x, target.y, target.z).applyMatrix4(c.matrixWorldInverse)
+    // Keep left/right correct behind the eye. Project onto the frame edge
+    // without dividing by a negative (or zero) perspective depth.
+    const depth = -v.z, m = c.projectionMatrix.elements
+    const x = v.x * m[0], y = v.y * m[5]
+    const extent = Math.max(Math.abs(x), Math.abs(y))
+    const onScreen = depth >= c.near && depth <= c.far && extent <= depth
+    if (!onScreen && extent < 1e-6) return { onScreen, nx: 0, ny: -1, angle: Math.PI / 2 }
+    const scale = onScreen ? depth : extent
+    return { onScreen, nx: x / scale, ny: y / scale, angle: Math.atan2(-y, x) }
+  }
+
   rotate(dx: number, dy: number) {
     if (this.view) return
     this.yaw += dx
@@ -137,11 +215,11 @@ export class CameraRig {
       eye.y = Math.max(eye.y, terrainHeight(eye.x, eye.z) + 1.4)
       this.focus.lerp(this.aim, blend)
     } else {
-      const site = easels[this.index]
+      const site = easels[this.index] ?? (this.index === 6 ? buildings.lighthouse : this.index === 7 ? summits.east : easels[0])
       const wide = this.index === 5
       const angle = (wide ? 0 : Math.atan2(site.x, site.z - islands.main.z)) + this.orbit
-      const radius = [55, 46, 39, 57, 58, 256][this.index]
-      const height = [35, 43, 36, 62, 69, 660][this.index]
+      const radius = [55, 46, 39, 57, 58, 256, 54, 62][this.index] ?? 55
+      const height = [35, 43, 36, 62, 69, 660, 48, 56][this.index] ?? 48
       this.focus.set(wide ? 0 : site.x, wide ? 106 : site.y + 2.2, wide ? 5 : site.z)
       eye.set(Math.sin(angle) * radius, height, Math.cos(angle) * radius)
       eye.multiplyScalar(clamp(1.19 / this.camera.aspect, 1, 3)).add(this.focus)
@@ -225,12 +303,12 @@ export class CameraRig {
   }
   panorama(time: number, duration: number) {
     const { x, y, z } = buildings.tower
-    const phase = time / duration, rise = smooth(.1, .66, phase), home = smooth(.79, 1, phase)
+    const phase = duration > 0 ? clamp(time / duration, 0, 1) : 1, rise = smooth(.1, .66, phase), home = smooth(.79, 1, phase)
     const wide = clamp(1.25 / this.camera.aspect, 1, 2.35)
     const angle = smooth(.045, .98, phase) * Math.PI * 2 + .31
-    const radius = 15 + rise * 364 * wide
-    this.focus.set(x, y + 4 - rise * 97, z + rise * 171)
-    this.camera.position.set(this.focus.x + Math.sin(angle) * radius, y + 5 + rise * 545 * wide, this.focus.z + Math.cos(angle) * radius)
+    const radius = 14 + rise * 44 * wide
+    this.focus.set(x, y + 3.2 - rise * 6, z + rise * 14)
+    this.camera.position.set(x + Math.sin(angle) * radius, y + 4.5 + rise * 24, z + Math.cos(angle) * radius)
     const weight = 1 - smooth(0, .12, phase) + home
     this.camera.position.lerp(this.origin, weight)
     this.focus.lerp(this.aim, weight)
@@ -244,31 +322,118 @@ export class CameraRig {
     if (this.view) { this.frame(dt); return }
     this.manual = Math.max(0, this.manual - dt)
     const follow = this.initialized ? 1 - Math.exp(-6 * dt) : 1
-    if ((boat || flying) && !this.manual) {
+    if (this.resting) {
+      const seat = benches.find(b => distance(player, b) < 1.7)
+      if (seat && seat !== this.bench) {
+        // sit() has already framed this bench's horizon independently of the avatar.
+        this.leadX = this.leadZ = this.duck = 0
+        this.pitch = .17
+        this.manual = 0
+      }
+      this.bench = seat
+    } else this.bench = undefined
+    if (!this.resting && (boat || flying) && !this.manual) {
       const angle = player.yaw - this.yaw
       this.yaw += Math.atan2(Math.sin(angle), Math.cos(angle)) * follow
       this.pitch += ((flying ? .39 : .17) - this.pitch) * follow
+    } else if (!this.resting && this.mode === 'comfort' && player.mode === 'walk' && !boat && !this.manual &&
+        Math.hypot(player.vx, player.vz) > .35) {
+      const angle = player.yaw - this.yaw
+      this.yaw += Math.atan2(Math.sin(angle), Math.cos(angle)) * follow * .22
     }
+    const onFoot = !boat && !flying && player.mode === 'walk'
+    if (this.fishingActive && onFoot) this.pitch = Math.max(.24, this.pitch)
+    const framing = !this.resting && onFoot && this.nearbySpeaker && distance(player, this.nearbySpeaker) <= 5.2
+    this.shoulder += ((framing ? .48 : 0) - this.shoulder) * follow
     const direction = heading(this.yaw)
-    this.distance += ((boat ? 14.8 : flying ? 12.3 : this.resting ? 12.4 : 8.7) * this.zoom - this.distance) * follow
-    const length = this.distance * Math.cos(this.pitch)
-    const rise = this.distance * Math.sin(this.pitch) + (boat ? 3.8 : 2.18)
-    const eye = this.camera.position
-    const x = player.x - length * direction.x, z = player.z - length * direction.z
-    let high = player.y + rise
-    for (let step = 1; step <= 12; step++) {
-      const amount = step / 12, east = player.x + (x - player.x) * amount, south = player.z + (z - player.z) * amount
-      let level = Math.max(0, terrainHeight(east, south))
-      for (const site of blockers) {
-        if (Math.abs(east - site.x) < site.width * .5 + .85 && Math.abs(south - site.z) < site.depth * .5 + .9) level = Math.max(level, site.y + site.height)
-      }
-      high = Math.max(high, player.y + 1 + (level + .46 - player.y - 1) / amount)
-    }
+    const centerX = player.x - direction.z * this.shoulder, centerZ = player.z + direction.x * this.shoulder
+    if (this.resting) this.distance = clamp(5.4 * this.zoom, 4.8, 5.8)
+    else this.distance += ((boat ? 14.8 : flying ? 12.3 : 8.7) * this.zoom - this.distance) * follow
+    // Casting checks the line of sight before fishingActive can become true.
+    // Look over the pier edge when stopped broadside, without changing the
+    // player's chosen pitch when they walk away.
+    const casting = onFoot && player.tools.fishingRod && !this.manual && !this.resting &&
+      Math.abs(direction.x) > .65 && Math.hypot(player.vx, player.vz) < .35 &&
+      docks.some(d => onPier(d, player.x, player.z))
+    const pitch = casting ? Math.max(.24, this.pitch) : this.pitch
+    const length = this.distance * Math.cos(pitch)
     const pivot = player.y + (boat ? 3.8 : this.resting ? 1.59 : 2.18)
-    high = Math.min(high, player.y + 23)
-    eye.set(x, this.initialized ? THREE.MathUtils.lerp(eye.y, high, 1 - Math.exp(-dt * 14)) : high, z)
-    eye.y = Math.max(eye.y, terrainHeight(x, z) + .82, .72)
-    this.focus.set(player.x, pivot, player.z)
+    // A seated sailor's body has zero velocity. Use the hull's signed speed.
+    const lead = (boat || flying) && !this.resting && !this.fishingActive && !this.nearbySpeaker
+    const vx = boat ? Math.sin(player.boat.yaw) * player.boat.speed : player.vx
+    const vz = boat ? -Math.cos(player.boat.yaw) * player.boat.speed : player.vz
+    const speed = Math.hypot(vx, vz)
+    const scale = lead && speed > 8 ? 2.1 * smooth(8, 22, speed) / speed : 0
+    const drift = 1 - Math.exp(-4.5 * dt)
+    this.leadX += (vx * scale - this.leadX) * drift
+    this.leadZ += (vz * scale - this.leadZ) * drift
+    this.focus.set(centerX + this.leadX, pivot, centerZ + this.leadZ)
+    const eye = this.camera.position
+    const ceiling = player.y + (this.resting ? 4.15 : boat ? 12 : 6.4)
+    const desired = Math.min(ceiling, pivot + this.distance * Math.sin(pitch))
+    const ease = this.initialized ? 1 - Math.exp(-14 * dt) : 1
+    // Smooth the intended level independently from the shortened arm. Feeding
+    // the corrected eye back into this filter would accumulate lift at a cliff.
+    const height = this.level = clamp(THREE.MathUtils.lerp(this.level, desired, ease), Math.max(.85, player.y + .85), ceiling)
+    const head = player.y + (this.resting ? .9 : 1)
+    const trace = (side: number, lift: number) => clearBoom(centerX, head, centerZ,
+      -direction.x * length - direction.z * side, height + lift - head, -direction.z * length + direction.x * side)
+
+    let slide = 0, clear = trace(0, 0)
+    if (!this.resting && clear < 1) {
+      // Prefer the current shoulder on ties. Avoid jitter around narrow ridges.
+      const first = this.slide < 0 ? -.35 : .35
+      for (const side of [first, -first]) {
+        const reach = trace(side, 0)
+        if (reach > clear + .015) { slide = side; clear = reach }
+      }
+    }
+    this.slide += (slide - this.slide) * ease
+    if (Math.abs(slide - this.slide) < .001) this.slide = slide
+    if (this.slide !== slide) clear = trace(this.slide, 0)
+    // Only resort to a small vertical correction if pulling in would crowd
+    // the subject. Re-test the damped pose, never interpolate through a wall.
+    const minArm = this.resting ? .55 : .38
+    const extra = clear < minArm ? Math.max(0, Math.min(ceiling - height, 1.25)) : 0
+    this.lift += (extra - this.lift) * ease
+    const lift = Math.min(this.lift, ceiling - height)
+    if (lift > .001) clear = trace(this.slide, lift)
+    // Start drawing in just before a rotating boom sweeps into a ridge.
+    // The current ray remains a hard limit even on a sudden mouse turn.
+    const delta = this.yaw - this.lastYaw
+    this.lastYaw = this.yaw
+    let goal = clear
+    if (this.initialized && !this.resting && dt > 0 && Math.abs(delta) > .0001 && Math.abs(delta) < .2) {
+      const turn = clamp(.18 * delta / dt, -.35, .35)
+      const next = heading(this.yaw + turn)
+      goal = Math.min(goal, clearBoom(centerX, head, centerZ, -next.x * length, height + lift - head, -next.z * length))
+    }
+    const blend = goal < this.boom ? ease : follow
+    this.boom = this.initialized ? Math.min(clear, THREE.MathUtils.lerp(this.boom, goal, blend)) : clear
+    const arm = this.boom
+    eye.set(centerX - (length * direction.x + this.slide * direction.z) * arm,
+      pivot + (height + lift - pivot) * arm,
+      centerZ - (length * direction.z - this.slide * direction.x) * arm)
+    const dip = archDuck(this.focus, eye)
+    this.duck = Math.max(dip, this.duck * (1 - follow))
+    if (this.duck > .001) {
+      const reach = 1 - .58 * this.duck
+      eye.x = centerX + (eye.x - centerX) * reach
+      eye.z = centerZ + (eye.z - centerZ) * reach
+      eye.y = THREE.MathUtils.lerp(eye.y, Math.min(eye.y, 7.15), this.duck)
+      this.focus.y = THREE.MathUtils.lerp(pivot, Math.min(pivot, 7.15), this.duck)
+      // At oblique angles the shortened arm can still graze a support.
+      const samples = Math.ceil(Math.hypot(eye.x - centerX, eye.z - centerZ) / .12)
+      for (let i = 1; i <= samples; i++) {
+        const t = i / samples
+        const x = centerX + (eye.x - centerX) * t, z = centerZ + (eye.z - centerZ) * t
+        if (!obstructed(x, head + (eye.y - head) * t, z)) continue
+        const clear = (i - 1) / samples
+        eye.x = centerX + (eye.x - centerX) * clear
+        eye.z = centerZ + (eye.z - centerZ) * clear
+        break
+      }
+    }
     this.camera.lookAt(this.focus)
     this.initialized = true
   }

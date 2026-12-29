@@ -1,5 +1,12 @@
 # 汐风风铃群岛：夏云寄声 v2.4.0
 
+[![在线游玩](https://img.shields.io/badge/%E5%9C%A8%E7%BA%BF%E7%9B%B4%E7%8E%A9-GitHub_Pages-2ea44f)](https://leftorism.github.io/shiokaze/)
+[![MIT License](https://img.shields.io/badge/License-MIT-f59f00)](./LICENSE)
+[![LINUX DO](https://img.shields.io/badge/LINUX_DO-%E7%A4%BE%E5%8C%BA%E8%AE%A4%E5%8F%AF%E4%B8%8E%E5%8F%8B%E9%93%BE-1c7ed6)](https://linux.do/)
+
+- **浏览器直接游玩（无需下载安装）**：https://leftorism.github.io/shiokaze/
+- **社区认可与友链**：感谢 [LINUX DO 社区](https://linux.do/)（真诚、友善、团结、专业，共建你我引以为荣之社区）佬友们的试玩反馈与支持。
+
 汐见港的屋檐下，松伯在等蜜袋鼯·禾风。领上夏祭主风铃，沿茶道爬到 180m 云顶天风台，把铃声送过海湾。下山时可以顺着五枚金色风铃环滑翔，也可以在岛上多留几天，看看谁往港口寄了信。
 
 五倍四季群岛的海域为 1100m × 1100m，边界在东西南北各 550 米。汐风本岛、樱见汤岛、红叶岚岛、白鸥灯台岛和鸣砂东岛都可以自由探索。九套 GLB 模型、画面和 Web Audio 音源均随游戏提供。
@@ -99,3 +106,8 @@ python scripts/package_release.py verify
 ```
 
 `release/SHA256SUMS.txt` 记录两包摘要。[发行说明](release/RELEASE_NOTES.md) 列出本版变化。运行时可用 `window.render_game_to_text()` 读取 JSON 状态，用 `window.advanceTime(ms)` 按 120 Hz 固定步长推进模拟。
+
+## 开源协议与社区友链
+
+- **完整开源协议**：本项目全部源码、Blender 资产构建脚本、模型与音效生成代码均采用 [MIT License](./LICENSE) 完整开源，无任何未开源部分。
+- **社区认可与友链**：[LINUX DO - 新的理想型社区](https://linux.do/)

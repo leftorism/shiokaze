@@ -56,7 +56,7 @@ def contents(kind):
                 if path.is_file() and not BLOCKED.intersection(rel.parts) and path.suffix not in {'.pyc', '.log', '.tmp'}:
                     yield rel.as_posix(), path.read_bytes()
         for name in ('index.html', 'package.json', 'package-lock.json', 'tsconfig.json', 'vite.config.ts',
-                     'vitest.config.ts', 'README.md', '.gitignore'):
+                     'vitest.config.ts', 'README.md', 'LICENSE', '.gitignore'):
             yield name, (ROOT / name).read_bytes()
 
 

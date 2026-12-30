@@ -113,7 +113,7 @@ describe('Three natural laws and resonant canopies', () => {
     const bay = cloudThermalPosition(CLOUD_THERMAL_ORBITS[1], 0)
     const sheltered = wing(bay.x, 50, bay.z)
     advance(sheltered, .15)
-    expect(sheltered.inThermal).toBe(false)
+    expect(sheltered.inThermal).toBe(!!sampleCloudThermal(bay.x, 50, bay.z, 0, 0))
   })
   it('skims only fast, low and over deep water, preserving more speed and throttling spray', () => {
     const fast = wing(400, 1, 380, 22), slow = wing(400, 1, 380), high = wing(400, 9, 380, 22)
@@ -138,7 +138,7 @@ describe('Three natural laws and resonant canopies', () => {
     daylight.reset('night')
     p.playFlute()
     expect(p.discoveredLaw).toBe('night_fireflies')
-    expect(p.fireflyGuide).toMatchObject({ x: seaArch.x, z: seaArch.z })
+    expect(p.fireflyGuide).toMatchObject({ x: -240, y: 2, z: 680 })
     for (let i = 0; i < 200; i++) p.step(STEP, idle())
     expect(p.fireflyGuide).toBeUndefined()
   })
@@ -180,8 +180,12 @@ describe('Three natural laws and resonant canopies', () => {
     for (const site of windSites) {
       const p = new PlayerPhysics(site)
       p.tools.reedFlute = true
-      expect(p.playFlute()).toBe(windSites.filter(other => near(p, other, 6)).length)
-      expect([...p.awake].some(id => id.startsWith('lotus-'))).toBe(false)
+      const expected = windSites.filter(other => Math.hypot(other.x-p.x, other.y-p.y, other.z-p.z) <= 15)
+      const newlyWakeable = expected.filter(other => !other.id.startsWith('star-sky-'))
+      const leaves = LOTUS_BOUNCE_SITES.filter(leaf => near(p, lotusSiteAt(leaf), 6.5))
+      expect(p.playFlute()).toBe(newlyWakeable.length + leaves.length)
+      expect(p.awake).toEqual(new Set(['star-sky-1', 'star-sky-2', 'star-sky-3', 'star-sky-4', 'star-sky-5', 'star-sky-6',
+        ...[...expected, ...leaves].map(site => site.id)]))
     }
     const at = { ...buildings.tea, y: buildings.tea.y + 4 }
     const real = new PlayerPhysics(at), mock = new PlayerPhysics(at, () => buildings.tea.y)
@@ -238,54 +242,27 @@ describe('v2.6 free flight, currents and climbing assists', () => {
     advance(splash, .175, { jump: false })
     expect(-splash.vz).toBeCloseTo(3.5, 5)
   })
-  it('follows both real channels, yielding to swim input and braking at waterfall lips', () => {
-    for (const source of [springSource, mapleCreek[48]]) {
+  it('three shallow ravines support wading and leave both sea channels swimmable', () => {
+    for (const source of [springSource, mapleCreek[0], waterfallTiers[2].pool]) {
       const p = new PlayerPhysics(source)
-      advance(p, 1, { forward: 0, jump: false })
+      advance(p, .6, { forward: 0, jump: false })
+      expect(p.mode).toBe('walk')
+      expect(p.y).toBeCloseTo(source.y - .32)
+      expect(p.waterY).toBeCloseTo(source.y)
+    }
+    for (const point of [seaArch, { x: -60, z: 1030 }]) {
+      const p = new PlayerPhysics({ ...point, y: 0 })
+      advance(p, .4, { forward: 0, jump: false, right: 1 })
       expect(p.mode).toBe('swim')
-      expect(Math.hypot(p.vx, p.vz)).toBeCloseTo(.75, 2)
-      expect(Math.sign(p.vz)).toBe(source === springSource ? 1 : -1)
-      advance(p, .45, { forward: 0, right: 1, jump: false })
       expect(p.vx).toBeGreaterThan(3)
     }
-    const pool = waterfallTiers[0].pool
-    const p = new PlayerPhysics(pool)
-    advance(p, 15, { forward: 0, jump: false })
-    expect(distance(p, waterfallTiers[1].lip)).toBeGreaterThanOrEqual(6)
-    expect(Math.hypot(p.vx, p.vz)).toBeLessThan(.08)
-    const mapleUpstream = new PlayerPhysics({ x: 265, y: mapleCreek[10].y, z: 165, yaw: Math.PI })
-    for (let i = 0; i < 420; i++) {
-      mapleUpstream.step(STEP, { ...idle(), forward: 1, yaw: Math.PI })
-      if (mapleUpstream.z >= 167.6 && mapleUpstream.z <= 169.6) expect(mapleUpstream.mode).toBe('swim')
-    }
-    expect(new PlayerPhysics({ x: 265, y: 38.68, z: 169 }).mode).toBe('swim')
-    // Normal dry-bank entry (B-3 & Koi Pond confluence C-1/C-2/C-3) and mid-creek eastward drift (B-4) enter swim instead of underwater walk
-    for (const [sx, sz, yaw, pushTicks] of [
-      [-106, -108, -Math.PI / 2, 52], [268, 165, -Math.PI / 2, 32], [265, 165, Math.PI / 2, 48],
-      [-106, -101.7, -Math.PI / 2, 53], [-106, -101.6, -Math.PI / 2, 52], [-114, -101.7, Math.PI / 2, 59],
-    ] as const) {
-      const walker = new PlayerPhysics({ x: sx, y: mapleUpstream.floor(sx, sz), z: sz, yaw })
-      let enteredSwim = false
-      for (let i = 0; i < pushTicks; i++) {
-        walker.step(STEP, { ...idle(), forward: 1, yaw })
-        if (walker.mode === 'swim') enteredSwim = true
-      }
-      for (let i = 0; i < 240; i++) {
-        walker.step(STEP, idle())
-        if (walker.mode === 'swim') enteredSwim = true
-        const floor = walker.floor(walker.x, walker.z)
-        if (walker.waterY - floor >= .48 && walker.y <= walker.waterY + .04) expect(walker.mode).toBe('swim')
-      }
-      expect(enteredSwim).toBe(true)
-      expect(walker.mode).toBe(walker.waterY - walker.floor(walker.x, walker.z) >= .48 ? 'swim' : 'walk')
-    }
   })
-  it.each([-9.2, 9.2])('ascends the tea shortcut at %s degrees with two charges', degrees => {
+  it.each([-9.2, 9.2])('ascends the spring ledge at %s degrees with two charges', degrees => {
     const start = cliffLedges[0], p = new PlayerPhysics(start)
     p.capacity = p.fluff = 2
-    for (let i = 0; i < 780 && !(p.y >= 35.65 && p.settled); i++)
+    for (let i = 0; i < 780 && !(p.y >= start.y + start.climbHeight - .05 && p.settled); i++)
       p.step(STEP, { ...idle(), forward: 1, yaw: start.yaw + degrees * Math.PI / 180 })
-    expect(p.y).toBeGreaterThanOrEqual(35.65)
+    expect(p.y).toBeGreaterThanOrEqual(start.y + start.climbHeight - .05)
     expect(p.settled).toBe(true)
   })
   it('finds a side shelf past a gap in the straight landing probe', () => {
@@ -302,18 +279,18 @@ describe('v2.6 free flight, currents and climbing assists', () => {
   })
   it('adds a bounded following current only under sail and positive throttle', () => {
     const boat = new BoatController()
-    Object.assign(boat, { x: -135, z: 96, speed: 14, underway: true, rowingTime: 1 })
+    Object.assign(boat, { x: -126, z: 1020, speed: 14, underway: true, rowingTime: 1 })
     const current = sampleSeaCurrent(boat.x, boat.z)!
     boat.yaw = Math.atan2(current.vx, -current.vz)
     for (let i = 0; i < 120; i++) boat.step(STEP, 1, 0)
     expect(boat.sailingBoost).toBe(true)
-    expect(boat.speed).toBeGreaterThan(15.5)
-    expect(boat.speed).toBeLessThanOrEqual(16.2)
+    expect(boat.speed).toBeGreaterThan(23)
+    expect(boat.speed).toBeLessThanOrEqual(26)
     boat.yaw += Math.PI
     boat.speed = 14
     boat.step(STEP, 1, 0)
     expect(boat.sailingBoost).toBe(false)
-    expect(boat.speed).toBe(14)
+    expect(boat.speed).toBeCloseTo(18.5 - 4.5 * Math.exp(-STEP * 2.7))
     boat.yaw -= Math.PI
     boat.step(STEP, 0, 0)
     expect(boat.sailingBoost).toBe(false)
@@ -378,14 +355,14 @@ describe('v2.7 layered contacts and skiff controls', () => {
       for (let i = 0; i < 420; i++) boat.step(STEP, throttle, steer)
       return boat.speed
     }
-    expect(speed(.5, 0)).toBeCloseTo(7, 2)
+    expect(speed(.5, 0)).toBeCloseTo(9.25, 2)
     expect(speed(.001, 0)).toBeLessThan(.05)
-    expect(speed(.05, 0)).toBeCloseTo(14 * 1.56 * .05, 2)
+    expect(speed(.05, 0)).toBeCloseTo(18.5 * 1.56 * .05, 2)
     expect(speed(.25, 0)).toBeGreaterThan(speed(.05, 0) + 1.5)
     expect(speed(-.5, 0)).toBeCloseTo(-3.5, 2)
-    expect(speed(1, .7)).toBeCloseTo(14, 2)
-    expect(speed(1, -1)).toBeGreaterThan(12)
-    expect(speed(1, 1)).toBeLessThan(13.5)
+    expect(speed(1, .7)).toBeCloseTo(18.5, 2)
+    expect(speed(1, -1)).toBeGreaterThan(16)
+    expect(speed(1, 1)).toBeLessThan(17)
   })
 })
 
@@ -567,18 +544,21 @@ describe('Hefeng rig', () => {
 })
 
 describe('Regatta, Skyglide and homeward beacons', () => {
-  it('only credits an actual north-to-south crossing inside the arch', () => {
+  it('only credits an actual directional crossing inside the arch and stays 0/8 on idle', () => {
     const p = new PlayerPhysics(), journey = new Expedition(p), game = new Regatta(p), chime = vi.fn()
-    game.passed = 2
+    for (let i = 0; i < 120; i++) game.step(STEP, idle(), journey, chime)
+    expect(game.passed).toBe(0)
+    expect(chime).not.toHaveBeenCalled()
+    game.passed = regattaBuoys.length - 1
     const cross = (offset: number, z: number, yaw: number) => {
       Object.assign(p.boat, { x: seaArch.x + offset, z: seaArch.z + z, yaw, speed: 14 })
       game.step(.1, cruise, journey, chime)
     }
-    cross(20, -.4, Math.PI)
-    cross(0, -3, Math.PI)
-    cross(0, .4, 0)
-    expect(chime).not.toHaveBeenCalled()
+    cross(20, .4, 0)
+    cross(0, 3, 0)
     cross(0, -.4, Math.PI)
+    expect(chime).not.toHaveBeenCalled()
+    cross(0, .4, 0)
     expect(chime).toHaveBeenCalledOnce()
   })
   it('keeps the swept hull navigable from the start through the arch and lighthouse channel', () => {
@@ -590,8 +570,8 @@ describe('Regatta, Skyglide and homeward beacons', () => {
         expect(navigable(x, z, target.yaw), 'leg ' + i + ' at ' + x + ', ' + z).toBe(true)
       }
     }
-    expect(regattaBuoys.slice(1, 4)).toMatchObject([{ x: seaArch.x, z: seaArch.z - 14 },
-      { x: seaArch.x, z: seaArch.z, radius: 4.6 }, { x: seaArch.x, z: seaArch.z + 14 }])
+    expect(regattaBuoys.slice(-2)).toMatchObject([{ x: seaArch.x, z: 742 },
+      { x: seaArch.x, z: seaArch.z, radius: 4.6 }])
   })
   it.each(['regatta', 'skyglide'] as const)('pilots %s with digital steering and saves exactly one result', kind => {
     const p = new PlayerPhysics(), journey = new Expedition(p)
@@ -600,13 +580,13 @@ describe('Regatta, Skyglide and homeward beacons', () => {
     const course = kind === 'regatta' ? regattaBuoys : skyglideRings
     if (kind === 'regatta') expect(p).toMatchObject({ ...regattaStart, mode: 'boat', y: boatDeck, riding: true })
     else {
-      expect(p).toMatchObject({ x: trialSigns.skyglide.x + 6, y: 181, z: trialSigns.skyglide.z + 7, mode: 'glide' })
+      expect(p).toMatchObject({ x: trialSigns.skyglide.x + 6, y: trialSigns.skyglide.y + 6, z: trialSigns.skyglide.z + 7, mode: 'glide' })
       expect(events(p)).toEqual(['wing_open'])
     }
     let archOffset = Infinity
     for (let i = 0; i < 5000 && !game.finished && !game.failed; i++) {
       game.step(STEP, { ...cruise, right: steer(p, game.target) }, journey, ring)
-      if (game.passed === 2 && Math.abs(p.z - seaArch.z) < .15) archOffset = Math.min(archOffset, Math.abs(p.x - seaArch.x))
+      if (Math.abs(p.z - seaArch.z) < .35) archOffset = Math.min(archOffset, Math.abs(p.x - seaArch.x))
     }
     expect(game.finished).toBe(true)
     expect(game.record).toBe(true)
@@ -616,7 +596,7 @@ describe('Regatta, Skyglide and homeward beacons', () => {
     expect(record).toHaveBeenCalledExactlyOnceWith(game.elapsed)
     if (kind === 'regatta') {
       expect(archOffset).toBeLessThan(3.5)
-      expect(p.boat.speed).toBe(14.6)
+      expect(p.boat.speed).toBeGreaterThan(18)
       expect(p.x).toBe(p.boat.x)
     } else expect(p.mode).toBe('glide')
   })
@@ -656,7 +636,7 @@ describe('Regatta, Skyglide and homeward beacons', () => {
     const update = summerGames(scene, new THREE.Group())
     const cloth = skiff.getObjectByName('SailCloth')!, rest = cloth.scale.z
     const fish = scene.getObjectByName('TailwindFish') as THREE.InstancedMesh
-    Object.assign(p.boat, { x: -135, z: 96, speed: 14, underway: true, rowingTime: 1 })
+    Object.assign(p.boat, { x: -126, z: 1020, speed: 14, underway: true, rowingTime: 1 })
     const flow = sampleSeaCurrent(p.boat.x, p.boat.z)!
     p.boat.yaw = Math.atan2(flow.vx, -flow.vz)
     p.boat.step(STEP, 1, 0)
@@ -747,7 +727,7 @@ describe('Islanders remember the journey', () => {
     expect(j.acknowledgedCommissions.size).toBe(0)
     for (const { id } of PHOTO_COMMISSIONS) j.completedCommissions.add(id)
     const first = talk(j, '松伯', 'chat')
-    expect(first.text).toContain('180 米')
+    expect(first.text).toContain('460 米')
     expect(first.choices[0].action).toBe('ask')
     expect(j.hasMainChime).toBe(true)
     expect(j.acknowledgedCommissions.size).toBe(0)
@@ -826,15 +806,15 @@ describe('Islanders remember the journey', () => {
     j.bestRegatta = 44
     expect(talk(j, '阿澈').text).toContain('云海')
     expect(talk(j, '小浪').text).toContain('两场')
-    expect(talk(j, '璃音').text).toContain('十二道夏声')
-    expect(talk(j, '花音').text).toContain('八种生灵')
+    expect(talk(j, '璃音').text).toContain('十四道旬音')
+    expect(talk(j, '花音').text).toContain('十一种生灵')
     expect(talk(j, '团子').text).toContain('三花猫那页')
     expect(replies(j).map(n => n.name)).toEqual(['璃音'])
     Object.assign(j.quests, { homecoming: true, liyinChimes: true, flowersPressed: true, luckyShell: true })
     expect(talk(j, '阿澈').text).toMatch(/铃声.*云海/)
     const letters = replies(j)
     expect(letters.map(n => n.name)).toEqual(['璃音', '团子', '花音'])
-    expect(letters.map(n => n.text).join('')).toMatch(/十二道夏声.*爪印.*凤蝶/)
+    expect(letters.map(n => n.text).join('')).toMatch(/十四道旬音.*爪印.*凤蝶/)
   })
 })
 

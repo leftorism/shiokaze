@@ -1,87 +1,173 @@
+import { MEGA_BRIDGES, MIRROR_CAUSEWAY, SKY_ISLANDS_V3 } from '../game/v30Contracts'
 import { postcardPhrase } from '../audio/ghibliComposer'
 import { finds, postcardNames, type Expedition } from '../game/expedition'
 import { neighborWish, neighborsBook, replies, travelerNews } from '../game/dialogue'
-import type { Minigame } from '../game/activities'
+import { SKIM_TARGET_METERS, SKIM_TARGET_SECONDS, type Minigame } from '../game/activities'
 import { renderGyotakuGalleryHTML, type AnglingPhase } from '../game/anglingAndGyotaku'
 import { KEEPSAKE_OUTFITS, LOTUS_BOUNCE_SITES, NATURAL_LAWS, SOUND_POSTCARDS, type SoundPostcardSpec } from '../game/v25Contracts'
 import { PHOTO_COMMISSIONS, WILDLIFE_SPECIES, type WildlifeId } from '../game/v26Contracts'
-import { flowers, islandAt, islandIds, islands, region, roads, shore, summits, winds,
+import { flowers, islandAt, islandIds, islands, region, roads, winds,
   type Island, type Point } from '../world/archipelagoV2'
 import { postcard } from './postcards'
 import { staminaCount } from './staminaWheel'
 
-const titles = { map: '群岛旅图', letters: '邻里书信', gyotaku: '和纸鱼拓', voices: '夏云寄声录' }
+const titles = { map: '群岛旅图', letters: '邻里书信', gyotaku: '和纸鱼拓', voices: '四时寄声录' }
 export type Page = keyof typeof titles
-export function journalPages(journey: Expedition): Page[] {
-  const pages: Page[] = ['map', 'letters']
-  if (journey.tools.fishingRod) pages.push('gyotaku')
-  if (journey.recordedVoices.size || journey.photoAlbum.length || journey.photographedWildlife.size || journey.completedCommissions.size) pages.push('voices')
-  return pages
+export function journalPages(_journey: Expedition): Page[] {
+  return ['map', 'letters', 'gyotaku', 'voices']
 }
-export const paperPoint = (p: Point) => [380 + .34 * p.x, 210 + .34 * p.z]
-const xy = (p: Point) => paperPoint(p).map(n => n.toFixed(1)).join(' ')
-const colours = { main: '#79ab83', spring: '#dc879b', autumn: '#d37445', reef: '#73a49e', east: '#dcb862' }
-// Fit an ink contour to the actual coastline. Cache only geography, never progress.
-function coastline(id: Island) {
-  const center = islands[id]
-  const edge = Array.from({ length: 96 }, (_, i) => {
-    const a = i * Math.PI / 48
-    const point = (r: number) => ({ x: center.x + r * Math.sin(a), z: center.z - r * Math.cos(a) })
-    let r: number = center.radius
-    for (let pass = 0; pass < 3; pass++) {
-      const p = point(r)
-      r += shore(id, p.x, p.z)
-    }
-    return xy(point(r))
-  })
-  return 'M' + edge.join('L') + 'Z'
+// One scale for coastlines, soundings, trails and the traveller. At the far
+// limits of the ocean the entire drawing zooms out, keeping true bearings.
+const metresToInk = .098
+export const paperPoint = (p: Point) => [380 + metresToInk * p.x, 210 + metresToInk * (p.z + 120)]
+const xy = (p: Point) => paperPoint(p).join(' ')
+const colours = { winter: '#94bdd0', main: '#7db596', spring: '#e49ca9', autumn: '#dc894f', reef: '#78b1a5', east: '#dfbd6a' }
+
+// Individual pen outlines, in local units of 1/50 island radius. The inlets
+// at the spring pier, summer post office and waterfall are left open to sea.
+const shoreSketches: Record<Island, string> = {
+  spring: 'M-49-3 Q-52-15-43-18L-40-27Q-30-23-34-36L-23-42L-20-36Q-13-32-12-46L2-49L9-45L17-46Q27-44 20-34Q24-28 34-36L40-30L38-24Q46-20 46-11L42-7L49-3L49 3Q34 2 34 9L37 16L43 14Q44 28 32 29L27 40Q18 40 11 46L3 42L-3 49L-15 45Q-11 35-21 34L-27 40L-37 34L-35 27Q-47 26-43 15L-49 13L-43 5Z',
+  main: 'M-49 1L-45-10L-48-16Q-40-17-37-26L-30-24Q-21-30-29-36L-18-43L-13-40L-6-47L2-49L10-41Q13-47 26-40L31-31Q26-24 37-25L43-22L42-14L48-11L49 3L42 6Q37 16 46 18L36 30L29 28Q27 42 15 43L9 39L9 19Q3 10 0 23L-3 47L-13 46L-18 34L-23 32L-29 40L-39 31Q-36 23-44 19L-42 12L-48 10Z',
+  autumn: 'M-49 5Q-46-3-49-11L-42-17Q-33-11-31-24L-38-29L-29-39L-22-37Q-19-48-8-44L-3-49L10-47L7-40Q14-31 21-45L32-39L32-30L41-27L43-19Q34-12 45-10L50 2L45 9L48 13L42 22L36 21Q25 26 33 34L27 40L19 37Q16 50 2 48L-7 42L-13 47L-20 40Q-14 32-23 30L-31 38L-39 32L-39 25Q-46 22-44 14L-38 10Z',
+  winter: 'M-48-6L-43-16L-47-22L-35-28Q-39-36-29-38L-24-33L-16-45L-9-43L-3-49L8-46L12-38L20-45L26-40L24-29Q29-24 36-36L42-30L38-20L48-17L43-8L50-2L47 8Q33 6 32 12L45 18L40 26L30 22Q24 23 36 33L23 42L16 36L9 47L-3 50L-10 42L-19 45L-16 32Q-22 30-29 40L-36 34L-32 26Q-43 30-45 20L-39 15L-46 10L-42 5L-50 0Z',
+  east: 'M-48-4Q-32-7-37-18L-41-25L-28-38L-16-33Q-12-31-8-47L8-45L16-36L30-38L27-31Q24-24 40-21L36-11L48-4L43 14Q22 12 36 28L20 39L9 32L-1 49L-16 45Q-10 28-22 35L-32 34L-41 20L-35 13L-47 11Z',
+  reef: 'M-48 6L-39-22Q-16-18-18-31L-8-48L12-41L15-33L34-28L30-20L46-9Q26-3 44 12L34 32L16 29L1 45L-17 39Q1 16-22 15L-35 29L-46 19Z',
 }
-const edges = islandIds.map(coastline)
-const landmarks = {
-  main: '<path d="M-30 7l15-18 6 6 8-12 19 24M-14-4l4 4 6-4"/><path d="M-6 5V-9H6V5M-12-9L0-16 12-9Z" fill="#b6623d"/>',
-  spring: '<path d="M-10 6v-22m-14 7q12-14 28 0z" fill="#cd615a"/><ellipse rx="20" ry="5" cy="6" fill="#9fc8c4"/><path d="M4 0q-5-5 0-10t0-8M10 0q-4-4 0-9"/>',
-  autumn: '<path d="M-10 7v-19h20V7M-15-8h30M-18-13q18 4 36 0" stroke="#934632" stroke-width="3"/><path d="M-5 1q5-16 10 0Z" fill="#d8a535"/>',
-  east: '<g data-landmark="windmill"><path d="M-6 7L-4-9H4L6 7Z" fill="#fff4cf"/><path d="M-7-9L0-16L7-9Z" fill="#ce5341"/><path d="M-10-16L10 4M10-16L-10 4M-10-16l-2 3 8 5M10-16l-3-2-5 8M10 4l2-3-8-5M-10 4l3 2 5-8" fill="#ffecbc"/><circle cy="-6" r="1.8" fill="#925434"/></g>',
-  reef: '<path d="M-6 6l2-18h8L6 6Z" fill="ivory"/><path d="M-5-4H5M-7-12H7L0-18Z" fill="#cf5944" stroke="#b74c3a"/>',
+// Round each headland with a short brush turn. The hand-cut fjords retain
+// their own quadratic curves instead of being averaged into the next cape.
+function inkCoast(path: string) {
+  const segments = path.match(/[MLQ][^MLQZ]+/g)!.map(segment => ({
+    curve: segment[0] === 'Q',
+    coords: segment.slice(1).match(/-?\d+/g)!.map(Number),
+  }))
+  const point = (i: number) => segments[(i + segments.length) % segments.length].coords.slice(-2)
+  // Long headlands round off more slowly than short, rocky inlets.
+  const blend = (a: number[], b: number[]) => {
+    const weight = .25 + .13 * Math.sin(a[0] * .51 + b[1] * .73)
+    return a.map((v, i) => (v + (b[i] - v) * weight).toFixed(2)).join(' ')
+  }
+  return segments.map(({ curve, coords }, i) => {
+    const p = point(i), next = segments[(i + 1) % segments.length]
+    if (curve) return 'Q' + coords.join(' ')
+    const move = i ? 'L' : 'M'
+    if (next.curve) return move + p.join(' ')
+    return move + blend(p, point(i - 1)) + 'Q' + p.join(' ') + ' ' + blend(p, point(i + 1))
+  }).join('') + 'Z'
 }
-function drawIsland(journey: Expedition, id: Island, index: number) {
-  const at = islands[id], [x, y] = paperPoint(at)
-  const outline = edges[index]
-  if (!journey.visited.has(id)) return `<g opacity=".65">
-    <path d="${outline}" stroke="#688784" stroke-dasharray="4 5" fill="#b7c8bc"/>
-    <g transform="translate(${x} ${y})" opacity=".52" fill="#fdf9e9" filter="url(#mist)">
-      <ellipse rx="${at.radius * .31}" ry="${at.radius * .17}"/><ellipse cx="-6" cy="-6" rx="${at.radius * .19}" ry="${at.radius * .11}"/>
-    </g></g>`
+const shores = Object.fromEntries(islandIds.map(id => [id, inkCoast(shoreSketches[id])]))
+const sails = [0, 90, 180, 270].map(angle =>
+  `<path transform="rotate(${angle})" d="M0 0L-3-11L1-14L2-5Z" fill="#fff5ce"/>`).join('')
+const landmarks: Record<Island, string> = {
+  spring: `<g data-landmark="sakura"><path d="M-28 15Q-18 9-10 13T25 12" stroke="#984e51"/>
+    <path d="M-16 12Q-15-9-24-13M-16 5Q-11-8-4-11" stroke="#834e41" stroke-width="3"/>
+    <path d="M-30-8Q-34-16-25-16Q-26-23-17-20Q-9-26-7-17Q2-18 0-10L-9-8L-13-10Q-18-4-26-9Z" fill="#fff0e4" stroke="#ac5b65"/>
+    <path d="M-28-11q3 7 0 14M-23-10q4 6 1 10M-7-11q2 11-1 14M-3-10l1 7" stroke="#bb596d" stroke-dasharray="2 2" stroke-width="2"/>
+    <path d="M4 13L7-8H18L22 13Z" fill="#fff0c3"/><path d="M3-7L12-17L21-7Z" fill="#bf4c40"/><path d="M10 13V6H15V13" fill="#885747"/>
+    <g transform="translate(12 -6) rotate(26)">${sails}<circle r="2" fill="#bd5746"/></g></g>`,
+  main: `<g data-landmark="post"><path d="M-26 8V-6H6V8Z" fill="#ffedb7"/>
+    <path d="M-31-5L-21-15H1L12-5Z" fill="#3a7575"/><path d="M-26-9H5M-18-14L-23-6M-12-14L-14-6M-3-14L1-6" stroke="#d7e6ce" stroke-width=".9"/>
+    <path d="M-21 8V0H-14V8M-9-1H-2V4H-9Z" fill="#9c6045"/>
+    <path d="M-13-4V-20L-5-17L-13-15" fill="#c14f36"/>
+    <path d="M-24 13Q-15 10-4 13T27 12M1 17H22" stroke="#2f817c"/>
+    <path d="M10 12L11-8M22 12L21-8M5-9Q16-6 27-9M6-3H26" stroke="#b84b31" stroke-width="2.8"/><path d="M4-11Q16-8 28-11" stroke="#5a4741"/></g>`,
+  autumn: `<g data-landmark="kiyomizu"><path d="M-31 15L-20-9L-8 15Z" fill="#fcdf9e"/><path d="M-34 14L-20-12L-6 14M-21 0H-18M-23 6H-16" stroke="#784838" stroke-width="3"/>
+    <path d="M-5-1V17M4-1V14M13-1V17M22-1V13M-6 6H24M-5 2L4 13L13 2L22 12" stroke="#844d32" stroke-width="1.7"/>
+    <path d="M-9 0H28M-8-4H27" stroke="#9a392a" stroke-width="2.5"/><path d="M-3-4V-14H21V-4Z" fill="#ffd796"/>
+    <path d="M-9-13Q1-14 5-21H13Q20-14 29-13L25-10H-6Z" fill="#52645a"/><path d="M2-10V-4M8-10V-4M15-10V-4"/>
+    <path d="M-26-13l-4-7 6 3 3-7 2 8 7-2-6 7Z" fill="#c54b29" stroke="#b3412a"/></g>`,
+  winter: `<g data-landmark="ginzan" transform="translate(0 -16)"><path d="M-35 3L-14-26L-7-17L1-22L10-10L18-20L34 4Z" fill="#aec3d0"/>
+    <path d="M-28-7L-14-26L-7-17L1-22L13-5L1-11L-4-7L-12-16L-19-8L-21-12Z" fill="#fffef6"/>
+    <path d="M-19 19V-6H17V19Z" fill="#945540"/>
+    ${[0, 1, 2].map(row => `<g transform="translate(0 ${row * 8})"><path d="M-24-5Q-8-8-3-12H3Q9-8 22-5L19-3H-21Z" fill="#fafbfb"/>
+      <path d="M-15-1h4v4h-4zM-7-1h4v4h-4zM2-1h4v4H2zM10-1h4v4h-4z" fill="#ffdf86" stroke="#ffe5a1" stroke-width=".5"/></g>`).join('')}
+    <path d="M-29 19Q-21 16-9 20T30 18" stroke="#f4feff" stroke-width="3"/><path d="M25 12q-6-6 0-10t0-10M30 8q-3-4 1-8" stroke="#f4feff"/></g>`,
+  east: `<g data-landmark="windmill"><path d="M-19 10V1H-15V-6H-10V-1H-6V11Z" fill="#b49368"/>
+    <path d="M-15 2V10M-10 0V10M-21 12H17"/><path d="M-2 10L2-7H9L14 10Z" fill="#fffce5"/><path d="M-2-6L6-14L13-6Z" fill="#c65437"/>
+    <g transform="translate(6 -6) rotate(37)">${sails}<circle r="1.7" fill="#945239"/></g></g>`,
+  reef: `<g data-landmark="lighthouse"><path d="M-10 7Q-4 3 9 7M-7 10H5" stroke="#357a77"/><path d="M-5 6L-3-9H3L5 6Z" fill="#fffdf1"/>
+    <path d="M-4-1H4M-6-8H6" stroke="#c54d35" stroke-width="2"/><path d="M-3-9V-14H3V-9" fill="#ffe387"/><path d="M-5-14L0-18L5-14Z" fill="#b74933"/></g>`,
+}
+function drawIsland(journey: Expedition, id: Island) {
+  const at = islands[id], known = journey.visited.has(id)
+  const size = at.radius * metresToInk / 50, outline = shores[id]
   let penDown = false, path = ''
-  if (id !== 'reef') for (const p of roads[id]) {
+  if (known && id !== 'reef') for (const p of roads[id]) {
     if (!journey.charted(p)) { penDown = false; continue }
     path += (penDown ? 'L' : 'M') + xy(p)
     penDown = true
   }
   const trail = path ? `<path d="${path}" stroke="#fef1bb" stroke-width="2.2" fill="none" stroke-dasharray="3 2"/>` : ''
-  return `<g class="charted">
-    <path d="${outline}" stroke="#81b4aa" stroke-width="8" stroke-opacity=".3" fill="#efdea6"/>
-    <path d="${outline}" fill="${colours[id]}" opacity=".86" filter="url(#pigment)"/>
-    <path d="${outline}" fill="none" stroke="#416258" stroke-width="1.5" stroke-dasharray="54 3 11 2"/>
-    ${trail}<g transform="translate(${xy(summits[id])})" stroke="#454e43" stroke-width="1.6" stroke-linejoin="round" fill="none">${landmarks[id]}</g>
+  const contours = [.82, .65, .49].map((k, i) => `<path transform="translate(${i * 1.7} ${-i * 2}) scale(${k})"
+    d="${outline}" fill="none" stroke="#48594b" stroke-width="1.1" stroke-dasharray="17 2 28 3" opacity=".38"/>`).join('')
+  return `<g data-continent="${id}" class="${known ? 'charted' : 'uncharted'}" opacity="${known ? 1 : .65}">
+    <g transform="translate(${xy(at)}) scale(${size})" stroke-linejoin="round">
+      <path d="${outline}" stroke="#6bb3af" stroke-width="9" stroke-opacity=".34" fill="#f5e5b9"/>
+      <path d="${outline}" stroke="#fff8dc" stroke-width="4" stroke-opacity=".83" fill="${known ? colours[id] : '#bdcfc5'}"/>
+      <path d="${outline}" fill="url(#islandWash)" filter="url(#pigment)"/>
+      <path d="${outline}" fill="none" stroke="#416258" stroke-width="1.25" stroke-dasharray="${known ? '52 2 15 1' : '5 4'}" vector-effect="non-scaling-stroke"/>
+      ${contours}
+      <path d="M-27-17l8-8 4 4 6-9 6 7M-22-18l3-3 2 2M12 27l4-6 3 2 4-6 5 7" fill="none" stroke="#455c51" opacity=".45"/>
+    </g>${trail}
+    <g transform="translate(${xy(at)})" stroke="#504c3f" stroke-width="1.25" stroke-linejoin="round" stroke-linecap="round" fill="none" opacity="${known ? 1 : .48}">${known ? landmarks[id] : '<path d="M-15 3H7q7-2 3-7q-2-2-6-1q-3-9-10-3q-5-2-6 4H-17M-6 7H15" stroke="#fffdf6" stroke-width="3"/>'}</g>
   </g>`
 }
-function islandLabel(id: Island, player: Point) {
-  const island = islands[id], [x, y] = paperPoint(island), [px, py] = paperPoint(player)
-  // The northern pair have open sea above them. Leave a full line of
-  // separation from the southern shores, even at the mobile font size.
-  const north = id === 'main' || id === 'east'
-  const labelX = x + (id === 'spring' ? -60 : id === 'autumn' ? 60 : id === 'east' ? 12 : 0)
-  const baseline = north ? y - .34 * island.radius - 14 : y + .34 * island.radius + (id === 'reef' ? 27 : 32)
-  const overlap = Math.abs(px - labelX) < (id === 'reef' ? 84 : 71) && py > baseline - 40 && py < baseline + 18
-  const dx = overlap && north ? (id === 'east' ? 148 : -148) : 0
-  const dy = overlap && !north ? 58 : 0
-  return `<text class="island-name" x="${labelX + dx}" y="${baseline + dy}" paint-order="stroke">${island.name}</text>`
+
+// Short ink leaders start on the named coast. Keep the secondary position on
+// the same side of that coast when the player sails underneath the caption.
+const labelPositions: Record<Island, [number, number, number, number]> = {
+  winter: [204, 96, 320, 95], east: [598, 155, 518, 155],
+  spring: [151, 278, 226, 271], autumn: [611, 271, 534, 264],
+  main: [288, 361, 350, 293], reef: [482, 370, 388, 357],
+}
+function islandLabel(id: Island, px: number, py: number, known: boolean) {
+  const [x, y, ax, ay] = labelPositions[id]
+  const ty = Math.abs(px - x) < 86 && Math.abs(py - y + 6) < 24 ? y - 43 : y
+  const name = known ? islands[id].name : bearings[id]
+  const end = x + Math.sign(ax - x) * (name.length * 8 + 5)
+  return `<g data-label="${id}"><path d="M${ax} ${ay}L${end} ${ty - 6}" fill="none" stroke="#587575" stroke-width="1.1"/>
+    <circle cx="${ax}" cy="${ay}" r="2.1" fill="#9c6535"/>
+    <text class="island-name" x="${x}" y="${ty}" paint-order="stroke">${name}</text></g>`
+}
+const seaRoutes = MEGA_BRIDGES.map(b => `<g data-bridge="${b.id}"><title>${b.name}</title>
+  <path d="M${xy(b.from)}L${xy(b.to)}" stroke="#924738" stroke-width="5"/>
+  <path d="M${xy(b.from)}L${xy(b.to)}" stroke="#ffe1a2" stroke-width="2" stroke-dasharray="3 1"/></g>`).join('')
+const causeway = MIRROR_CAUSEWAY
+// Offsets in paper units, fanning out between the snow peaks and the post office.
+const skyLabels = [[-68, -3], [51, -5], [-87, -10], [50, -8], [-66, -11], [-55, -2], [58, -14]]
+function skyChart(journey: Expedition) {
+  const charted = journey.visitedGardens.size > 0
+  return `<g fill="none" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M${SKY_ISLANDS_V3.map(xy).join('L')}" stroke="#fff6d9" stroke-width="3" opacity=".75"/>
+    <path d="M${SKY_ISLANDS_V3.map(xy).join('L')}" stroke="#bc9050" stroke-width="1.5" stroke-dasharray="2 4"/>
+    ${SKY_ISLANDS_V3.map((s, i) => {
+      const [dx, dy] = skyLabels[i], side = Math.sign(dx)
+      const lit = journey.visitedGardens.has(s.id)
+      return `<g ${charted ? 'data-sky' : 'data-sky-outline'}="${s.id}" data-visited="${lit}" transform="translate(${xy(s)})">
+        <title>${s.name} · ${s.deckY} m · ${lit ? '已登庭' : '未登庭'}</title>
+        <path d="M${side * 10} 0L${dx - side * 25} ${dy}" stroke="#876530" stroke-width="1.3"/>
+        <text class="sky-height" x="${dx}" y="${dy + 5}">${s.deckY}m</text>
+        <g stroke="${lit ? '#a66128' : '#466f70'}" stroke-width="1.35">
+          <path d="M-10 4C-15 2-12-4-7-4C-5-10 4-10 6-4C13-6 15 4 9 5Q0 8-10 4Z"
+            fill="${lit ? '#ffe4a2' : '#fff9e7'}" stroke-dasharray="${lit ? 'none' : '6 2'}"/>
+          <path d="M-10 2H-4C3 2 2-5-2-4Q-5-3-3-1M0 4H7Q12 2 8 0H5"/>
+        </g>
+        ${lit ? '<path d="M5-10L7-6L11-5L7-4L5 0L4-4L0-5L4-6Z" fill="#b9572a" stroke="#fff7d4"/>' : ''}
+      </g>`
+    }).join('')}</g>`
 }
 export function travelMap(journey: Expedition) {
   const p = journey.player, awake = p.awake
-  const lanes = winds.filter(w => awake.has(w.id)).map(w =>
-    `<path d="M${xy(w)} Q${paperPoint(w.to)[0]} ${paperPoint(w)[1]} ${xy(w.to)}" fill="none" stroke="#247d89" stroke-dasharray="6 4" stroke-width="2.5" marker-end="url(#arrow)"/>`).join('')
+  const [px, py] = paperPoint(p)
+  const extent = Math.abs(p.z + 120)
+  const zoom = extent <= 1480 ? 1 : (1480 + (extent - 1480) * .34) / extent
+  const lanes = winds.filter(w => awake.has(w.id)).map(w => {
+    // Both washes use the exact affine projection of the physics segment.
+    const d = `M${xy(w)}L${xy(w.to)}`
+    return `<g data-wind="${w.id}" fill="none" stroke-linecap="round">
+      <path d="${d}" stroke="#60cfc5" stroke-width="6" opacity=".42"/>
+      <path d="${d}" stroke="#166f78" stroke-dasharray="8 3 2 3" stroke-width="2" marker-end="url(#arrow)"/>
+    </g>`
+  }).join('')
   const gusts = flowers.filter(f => awake.has(f.id)).map(f =>
     `<path transform="translate(${xy(f)})" d="M-5 2q1-10 8-6t-3 6q-4-2 0-3M-5 6h9" fill="none" stroke="#176b7e" stroke-width="2"/>`).join('')
   const leaves = LOTUS_BOUNCE_SITES.filter(site => awake.has(site.id) && journey.visited.has(site.island)).map(site =>
@@ -105,7 +191,10 @@ export function travelMap(journey: Expedition) {
         <feDisplacementMap in="SourceGraphic" in2="grain" scale="12" xChannelSelector="R" yChannelSelector="G"/>
         <feGaussianBlur stdDeviation="1.7"/>
       </filter>
-      <filter id="mist"><feGaussianBlur stdDeviation="6"/></filter>
+      <linearGradient id="islandWash" x2=".35" y2="1">
+        <stop stop-color="#fff4c5" stop-opacity=".72"/><stop offset=".51" stop-color="#fff2bf" stop-opacity=".08"/>
+        <stop offset="1" stop-color="#685e55" stop-opacity=".33"/>
+      </linearGradient>
       <marker id="arrow" viewBox="0 0 8 8" refX="6" refY="4" markerWidth="4" markerHeight="4" orient="auto"><path d="M0 0L8 4 0 8 2 4Z" fill="#247d89"/></marker>
       <pattern id="waves" width="78" height="56" patternUnits="userSpaceOnUse">
         <path d="M10 12q9 6 18 0t19 0M17 17q6 4 11 0M47 43q6 4 12 0t12 0" stroke="#528e91" stroke-width="1.2" fill="none" opacity=".32"/>
@@ -115,10 +204,15 @@ export function travelMap(journey: Expedition) {
     <path d="M10 10H750V410H10Z" fill="url(#waves)"/>
     <g transform="translate(70 70)" fill="none" stroke="#456660"><circle r="25" stroke-dasharray="1 4"/><path d="M-35 0h70M0 33v-66M-6 8L0-26 6 8 0 3Z" fill="#bb583d"/><text y="-38">北</text></g>
     <g fill="none" stroke="#517471" stroke-width="2"><path d="M602 81q13-5 20 6q4-12 18-13M632 106q9-8 18 0q3-10 15-13M592 96q6-4 11 0l8-6"/></g>
-    ${islandIds.map((id, i) => drawIsland(journey, id, i)).join('')}${lanes}${gusts}${leaves}${residents}${clues}
-    ${islandIds.filter(id => journey.visited.has(id)).map(id => islandLabel(id, p)).join('')}
-    <g transform="translate(${xy(p)}) rotate(${p.yaw * 180 / Math.PI})"><circle r="10" fill="#fff7d9" stroke="#b03a2d"/>
-      <path d="M0-13L7 6 0 3 -7 6Z" fill="#bc3828" stroke="#fff4d4" stroke-width="1.3"/></g>
+    <g transform="translate(380 210) scale(${zoom}) translate(-380 -210)">
+    ${islandIds.map(id => drawIsland(journey, id)).join('')}${seaRoutes}
+    <g data-causeway="mirror" stroke="#754735"><title>千寻镜海漫道 · 海中大鸟居</title>
+      <path d="M${xy({x: causeway.x,z: causeway.zStart})}L${xy({x: causeway.x,z: causeway.zEnd})}" stroke="#fff1bd" stroke-width="4"/>
+      <path transform="translate(${xy(causeway.torii)})" d="M-5 5V-4M5 5V-4M-8-5Q0-3 8-5M-7-1H7" stroke="#bc4a35" stroke-width="2" fill="none"/>
+    </g>${lanes}${gusts}${leaves}${residents}${clues}${skyChart(journey)}
+    ${islandIds.map(id => islandLabel(id, px, py, journey.visited.has(id))).join('')}
+    <g transform="translate(${px} ${py}) rotate(${p.yaw * 180 / Math.PI})"><circle r="10" fill="#fff7d9" stroke="#b03a2d"/>
+      <path d="M0-13L7 6 0 3 -7 6Z" fill="#bc3828" stroke="#fff4d4" stroke-width="1.3"/></g></g>
   </svg>`
 }
 
@@ -133,11 +227,11 @@ const drawings = {
   羽子板: 'M4 5L23 2 26 23 21 26 24 40 18 41 15 27 9 25ZM13 15l3-5 5 5-4 5Z',
   青芦苇笛: 'M5 37L25 3 31 6 11 41ZM18 20l4 2m-7 3 4 2m-7 3 4 2M25 11q12 7 5 22',
 }
-const bearings = { main: '本岛', spring: '西南岛影', autumn: '东南岛影', reef: '正南岛影', east: '东侧岛影' }
+const bearings = { main: '镜海本洲', spring: '西方樱洲', autumn: '东方红叶', winter: '极北雪岳', reef: '正南岛影', east: '东北群礁' }
 function windPins(j: Expedition) {
   const pin = (id: Island | 'summit' | 'harbor' | 'auto', label: string) =>
     `<button data-pin="${id}" data-guide="${id}" aria-pressed="${(j.guidingTargetId ?? 'auto') === id}">${label}</button>`
-  return `<div class="wind-pins" role="group" aria-label="引路风目标"><strong>引路风目标 · R</strong>
+  return `<div class="wind-pins" role="group" aria-label="引路风目标"><strong>引路风目标 · F / R</strong>
     ${pin('auto', '自动')}${pin('summit', '云顶')}${pin('harbor', '归港')}${islandIds.map(id => pin(id, j.visited.has(id) ? islands[id].name : bearings[id])).join('')}</div>`
 }
 function kit(j: Expedition) {
@@ -149,7 +243,7 @@ function kit(j: Expedition) {
     ${item('便携开罐器', j.quests.canOpener)}${item('朝露茶篓', j.quests.teaBasket)}
     ${item('猫爪幸运贝', j.quests.luckyShell)}${item('小铜铃', j.quests.leafBoatFound && !j.quests.bellDelivered)}
     ${j.quests.waterfallPostcardFound && !j.quests.waterfallPostcardDelivered ? '<span>油布旧明信片 · 寄给松伯</span>' : ''}
-    <em>风绒灯果　${j.player.capacity - 1} / 15</em></div>
+    <em>四时风绒露　${j.player.capacity - 1} / 30</em></div>
     <div class="keepsakes">${KEEPSAKE_OUTFITS.filter(o => j.rewards.has(o.id)).map(o =>
       `<button data-outfit="${o.id}" title="${o.desc}" aria-pressed="${j.outfits.has(o.id)}">${o.name}<small>${j.outfits.has(o.id) ? '摘下' : '戴上'}</small></button>`).join('')}</div>`
 }
@@ -200,16 +294,29 @@ function fieldNotes(j: Expedition) {
   const time = (value: number) => value ? value.toFixed(2) + ' 秒' : '未挑战'
   return `<h3>海岛自然法则与试炼纪录</h3><div class="field-notes">${cards}</div>
     <dl class="trial-records"><div><dt>夏滨连拍</dt><dd>${j.bestRally ? j.bestRally + ' 拍' : '未挑战'}</dd></div>
-    <div><dt>竹圈试飞</dt><dd>${time(j.bestFlight)}</dd></div><div><dt>青岚扬帆乘风赛</dt><dd>${time(j.bestRegatta)}</dd></div>
+    <div><dt>竹溪御风</dt><dd>${time(j.bestFlight)}</dd></div><div><dt>青岚扬帆乘风赛</dt><dd>${time(j.bestRegatta)}</dd></div>
     <div><dt>云海掠浪长翔</dt><dd>${time(j.bestSkyglide)}</dd></div></dl>`
 }
 
-const listeningHints = [
-  '退潮时，去邮便舍檐下等一阵风。', '沿试飞坡往东，在葵花间停一停。', '茶垄尽头有根竹筒，一直在点头。',
-  '顺着溪水，找到慢慢转动的木轮。', '水帘外白雾弥漫，岩壁深处有回声。', '暮色落进杉林，听听苔石旁的动静。',
-  '在落樱飘进热汤时，靠近泉眼。', '坐在浅湾的足汤边，等下一朵浪。', '听听回廊里，哪一枚琉璃响得最迟。',
-  '黄昏穿过枫林，循着鸟居上山。', '在白塔上迎风站一会儿。', '白色帆翼下，退潮的沙子会唱歌。',
-]
+const listeningPlaces: Record<Island, string> = {
+  spring: '春渠', main: '夏港', autumn: '秋涧', winter: '雪谷', reef: '孤礁', east: '鸣砂',
+}
+const listeningHints: Record<string, string> = {
+  'voice-harbor-bell': '去汐见夏港，在青瓦邮便舍檐下等一阵风。',
+  'voice-meadow-cicada': '沿试飞坡往东，在葵花间停一停。',
+  'voice-tea-shishi': '茶垄尽头有根竹筒，一直在点头。',
+  'voice-mill-wheel': '秋洲合掌村的水渠旁，木轮把溪水一捧捧舀起来。',
+  'voice-waterfall-veil': '春洲竹溪上游，水帘外白雾弥漫，岩壁深处有回声。',
+  'voice-mist-frogs': '暮色落进杉林，听听苔石旁的动静。',
+  'voice-spring-onsen': '在落樱飘进热汤时，靠近泉眼。',
+  'voice-spring-footbath': '坐在浅湾的足汤边，等下一朵浪。',
+  'voice-autumn-chimes': '听听回廊里，哪一枚琉璃响得最迟。',
+  'voice-autumn-bell': '黄昏穿过枫林，循着鸟居上山。',
+  'voice-reef-lighthouse': '在白塔上迎风站一会儿。',
+  'voice-east-sand': '白色帆翼下，退潮的沙子会唱歌。',
+  'voice-winter-ginzan': '银山汤街的桥上，听雪灯下的暖流穿过桥洞。',
+  'voice-winter-monkey': '循热溪往雪谷深处走，雪猴泡汤时会轻轻哼歌。',
+}
 // Each wash is drawn in a 64-unit square. The same stamp shows faintly
 // through the blank paper before a sound has been collected.
 const voiceMotifs: Record<SoundPostcardSpec['timbre'], string> = {
@@ -249,6 +356,9 @@ function pitchContour(spec: SoundPostcardSpec) {
 }
 
 const sketches: Record<WildlifeId, string> = {
+  monkey: 'M11 18Q2 11 5 23L10 25Q11 36 23 35Q35 34 35 24Q43 19 38 14L33 16Q22 1 11 18ZM15 19q4-5 7 0q8-7 9 3q0 9-9 9t-7-12M16 23h2m7 0h2m-7 4h4M4 34q8 5 17 3t20-2M8 10q-4-3 0-7',
+  origami: 'M2 23L12 17L16 19L13 4L28 17L42 9L32 25L41 33L19 29L12 21ZM13 4L24 27L28 17M16 19L24 27L32 25M12 17V21',
+  sky_koi: 'M3 27Q11 8 29 16L36 7L41 8L36 19L42 27Q35 28 29 22Q14 35 3 27ZM9 23h1M15 16Q19 20 14 29M17 15L22 8L27 15M20 23L24 29L27 23M6 28Q0 32 5 36M3 14Q7 10 12 12M19 36q9-4 18-2',
   tit: 'M7 27l9-8q2-12 12-8t6 16q-5 10-18 3L5 36l8-9ZM33 16l6 3-5 1M27 16h1M14 25q11 4 10-6M17 32l-2 4m10-4v4',
   gull: 'M2 13Q15 10 22 21Q28 9 42 10L28 22L24 28L20 27L16 22ZM7 33q8-4 16 0t14-1',
   calico: 'M9 17L8 6L18 13Q23 11 27 13L35 6L34 17Q42 33 22 35Q1 33 9 17ZM13 22q3 4 6 0m6 0q3 4 6 0M21 27h2l-1 2ZM12 28L3 26M32 28l9-2M19 13l-2 5',
@@ -267,14 +377,15 @@ function scrapbook(j: Expedition) {
       <svg viewBox="0 0 44 42" width="50" height="48" aria-hidden="true" style="float:right" opacity="${seen ? 1 : .4}">
         <path d="${sketches[s.id]}" stroke="#305a54" stroke-linejoin="round" stroke-linecap="round" stroke-width="1.7" fill="${colours[s.island]}" fill-opacity=".47"/>
       </svg><small>${seen ? '已留影' : '候影'}</small><h4>${s.name}</h4>
-      <p>${s.habitat}</p>${seen ? `<p>${s.note}</p>` : ''}</section>`
+      <p>${s.habitat.replace('汐见港', '汐见夏港')}</p>${seen ? `<p>${s.note.replace('盛夏花穗', '山野花穗')}</p>` : ''}</section>`
   }).join('')
   const commissions = PHOTO_COMMISSIONS.map(c => {
     const done = j.completedCommissions.has(c.id)
     const status = !done ? c.client + ' · 待写生' : j.acknowledgedCommissions.has(c.id)
       ? '已亲手交稿 ✓' : '已拍得 · 可拿给' + c.client + '看'
     return `<section data-commission="${c.id}" class="${done ? 'mastered' : 'rumor'}"><small>${status}</small>
-      <h4>《${c.title}》</h4><p>${c.request}</p></section>`
+      <h4>《${c.title}》</h4><p>${c.id === 'comm-harbor-post' ? '从汐见夏港的栈桥尽头或海上，回望青瓦邮便舍的屋檐。' :
+        c.request.replace('朝雾清晓或盛夏晴昼', '朝雾初樱或晴昼流云').replace('夏祭星宵', '星宵雪灯')}</p></section>`
   }).join('')
   const prints = j.photoAlbum.map(photo => `<figure class="photo-print">
     ${photo.dataUrl ? `<img width="160" height="90" loading="lazy" src="${escapeText(photo.dataUrl)}" alt="${escapeText(photo.title)}">` : ''}
@@ -318,42 +429,74 @@ function voiceAlbum(j: Expedition) {
       <header><small>${islands[spec.island].name}</small><span>№ ${String(index + 1).padStart(2, '0')}</span></header>
       ${heard ? `<h4>${spec.title}</h4><p>${spec.poem}</p><footer>${pitchContour(spec)}
         <button data-play-voice="${spec.id}">试听旬音 ♪</button></footer>`
-      : `<h4>雾中候音</h4><p>${listeningHints[index]}</p>`}</section>`
+      : `<h4>${listeningPlaces[spec.island]}候音</h4><p>${listeningHints[spec.id] ?? spec.poem}</p>`}</section>`
   }).join('')
-  return `${albumStyle}<h3>已收录海岛旬音　${j.recordedVoices.size} / 12 景</h3>
-    <p class="voice-tip">在群岛风物处按 R 呼风倾听，即可采录夏声（满四景获赠绀青风语领巾）</p>
+  return `${albumStyle}<h3>已收录四时旬音　${j.recordedVoices.size} / ${SOUND_POSTCARDS.length} 景</h3>
+    <p class="voice-tip">在群岛风物处按 F / R 呼风倾听，即可采录旬音（满四景获赠绀青风语领巾）</p>
     <div class="voice-album">${cards}</div>${scrapbook(j)}`
 }
 
+const windSeal = `<div class="wind-seal"><svg viewBox="0 0 110 86" role="img" aria-label="四时风神 · 朱砂闲章">
+  <g fill="none" stroke="currentColor" stroke-linecap="round">
+    <path d="M5 58q15-9 30-3M77 22q16-8 27-3M81 28q10-4 17-3M11 63q9-5 17-4" opacity=".48"/>
+    <g transform="rotate(-7 55 43)">
+      <path d="M25 14Q54 12 84 14L85 70Q60 74 26 71Z" stroke-width="3.2" stroke-dasharray="69 2 82 1 72 2 17"/>
+      <path d="M29 17H81V68H29ZM55 18V67M30 43H80" stroke-width="1.2"/>
+      <text x="68" y="39">四</text><text x="68" y="64">时</text>
+      <text x="42" y="39">风</text><text x="42" y="64">神</text>
+    </g>
+  </g></svg></div>`
+
 export function pageContent(page: Page, j: Expedition, includeEncounters = false) {
-  if (page === 'gyotaku') return j.tools.fishingRod ? renderGyotakuGalleryHTML(j.gyotaku) : ''
+  if (page === 'gyotaku') return (j.tools.fishingRod ? '' :
+    '<p class="voice-tip">先去汐见夏港东岸的渔舍，找波波借一支钓竿。十景鱼拓的寻访线索都留在纸上了。</p>') +
+    renderGyotakuGalleryHTML(j.gyotaku)
   if (page === 'voices') return voiceAlbum(j)
-  if (page === 'map') return `${travelMap(j)}${windPins(j)}${kit(j)}
-    <h3>随身写生夹<small>最远连续滑翔　${Math.floor(j.longestGlide)} m</small></h3><div class="album">${postcardNames.map((name, i) => postcard(i, j.postcards.has(name))).join('')}</div>`
+  if (page === 'map') return `<div class="chart-column">${travelMap(j)}${windPins(j)}${kit(j)}</div>
+    <div class="sketch-column"><h3>随身写生夹<small>最远连续滑翔　${Math.floor(j.longestGlide)} m</small></h3><div class="album" role="region" tabindex="0" aria-label="随身写生夹">${postcardNames.map((name, i) => postcard(i, j.postcards.has(name))).join('')}${windSeal}</div></div>`
   const travelers = [...j.metTravelers].filter(name => includeEncounters || travelerNews(j, name))
   const notes = [...j.met, ...travelers].map(name => `<section><h3>${name}</h3><small>${neighborsBook[name].role}</small>
     <p>${neighborsBook[name].note}</p><em>${neighborWish(j, name)}</em></section>`).join('')
-  const mail = replies(j).map(note => `<section><small>${note.paper}</small>
+  const tidalLetter = j.mirrorEchoComplete ? `<section class="tidal-letter" data-keepsake="mirror-echo">
+    <small>《镜海余波 · 潮汐回音笺》</small>
+    <p>那年雾大，望不见灯塔。我吹了两声笛，海上回了第三声。今天你站的地方，正是我当年停下脚步，等他答我的地方。</p>
+    <b>—— 松伯，写在一张旧潮汐表背面</b></section>` : ''
+  const mail = tidalLetter + replies(j).map(note => `<section><small>${note.paper}</small>
     <p>${note.text}</p>${note.name === '墨墨' ? sketch : note.name === '团子' ? pawPrint : note.name === '黑太' ? cocoaToast : ''}<b>—— ${note.name}</b></section>`).join('')
   const letters = mail ? '<h3>寄到港口的信</h3><div class="letters">' + mail + '</div>' : ''
   const wishes = `${j.quests.flowersPressed ? flowerCard : ''}<div class="notes">${notes || '<p>青瓦屋檐下，有人在向我招手。</p>'}</div>`
   const photoProgress = j.hasMainChime || j.photoAlbum.length
     ? `<h3>海岛留影</h3><p class="voice-tip">生灵图鉴　${j.photographedWildlife.size} / ${WILDLIFE_SPECIES.length}　·　邻里写生委托　${j.completedCommissions.size} / ${PHOTO_COMMISSIONS.length}</p>
-      <p class="voice-tip">${journalPages(j).includes('voices') ? '翻到《夏云寄声录》，查看委托与留影。' : '按 P 拍下第一张照片，就能翻开留影帖。'}</p>` : ''
-  return (j.quests.homecoming ? letters + wishes : wishes + letters) + fieldNotes(j) + photoProgress
+      <p class="voice-tip">翻到《四时寄声录》，查看委托与留影。</p>` : ''
+  return (j.quests.homecoming || tidalLetter ? letters + wishes : wishes + letters) + fieldNotes(j) + photoProgress
 }
 export function journal(book: HTMLDialogElement, journey: Expedition,
   options: boolean | { showLetters?: boolean; onPlayVoice?: (spec: SoundPostcardSpec) => void } = false) {
   const { showLetters, onPlayVoice } = typeof options === 'boolean' ? { showLetters: options } : options
   const pages = journalPages(journey)
-  book.innerHTML = `<div class="book-top"><div class="seal">汐</div><h2>禾风的夏日手账</h2><button class="close" aria-label="合上手账">×</button></div>
+  book.innerHTML = `<div class="book-top"><div class="seal">汐</div><h2>四时风语手账</h2><button class="close" aria-label="合上手账">×</button></div>
     <nav aria-label="手账目录">${pages.map(key => `<button data-page="${key}">${titles[key]}</button>`).join('')}</nav>
-    <article tabindex="0"></article><div class="book-hints"></div>
+    <article tabindex="0"></article><div class="washi-scrollbar" aria-hidden="true" hidden><i></i></div><div class="book-hints"></div>
     <style>
-      #journal>article{-webkit-mask-image:linear-gradient(to bottom,transparent 0,#000 14px,#000 calc(100% - 14px),transparent 100%);mask-image:linear-gradient(to bottom,transparent 0,#000 14px,#000 calc(100% - 14px),transparent 100%);scroll-padding-block:20px;padding-top:15px}
+      #journal>article{-webkit-mask-image:linear-gradient(to bottom,transparent 0,#000 14px,#000 calc(100% - 14px),transparent 100%);mask-image:linear-gradient(to bottom,transparent 0,#000 14px,#000 calc(100% - 14px),transparent 100%);scroll-padding-block:20px;padding-top:15px;scrollbar-gutter:stable}
       #journal article button:focus{outline:2px solid #bf532f;outline-offset:3px}
     </style>`
   const article = book.querySelector('article')!
+  const scrollBar = book.querySelector<HTMLElement>('.washi-scrollbar')!
+  const scrollThumb = scrollBar.querySelector('i')!
+  const syncScrollbar = () => {
+    const sh = article.scrollHeight, ch = article.clientHeight
+    if (ch <= 0 || sh <= ch + 2) { scrollBar.hidden = true; return }
+    scrollBar.hidden = false
+    const trackH = Math.max(44, ch - 18)
+    scrollBar.style.top = `${article.offsetTop + 9}px`
+    scrollBar.style.height = `${trackH}px`
+    const thumbH = Math.max(30, Math.round(trackH * (ch / sh)))
+    const ratio = Math.min(1, Math.max(0, article.scrollTop / Math.max(1, sh - ch)))
+    scrollThumb.style.height = `${thumbH}px`
+    scrollThumb.style.transform = `translateY(${Math.round((trackH - thumbH) * ratio)}px)`
+  }
+  article.onscroll = syncScrollbar
   const buttons = book.querySelectorAll<HTMLButtonElement>('nav button')
   const hints = book.querySelector<HTMLElement>('.book-hints')!
   function flip(page: Page) {
@@ -362,8 +505,10 @@ export function journal(book: HTMLDialogElement, journey: Expedition,
     article.dataset.page = page
     article.setAttribute('aria-label', titles[page])
     const welcome = showLetters && page === 'letters' && journey.quests.homecoming
-    article.innerHTML = (welcome ? '<h3>欢迎回到汐见港，禾风！</h3>' : '') + pageContent(page, journey, true)
+    article.innerHTML = (welcome ? '<h3>欢迎回到春洲初航港，禾风！</h3>' : '') + pageContent(page, journey, true)
     article.scrollTop = 0
+    syncScrollbar()
+    book.ownerDocument.defaultView?.requestAnimationFrame?.(syncScrollbar)
     const hat = article.querySelector<HTMLButtonElement>('[data-outfit="hat"]')
     for (const button of article.querySelectorAll<HTMLButtonElement>('[data-outfit]')) button.onclick = () => {
       const outfit = KEEPSAKE_OUTFITS.find(o => o.id === button.dataset.outfit)
@@ -418,6 +563,11 @@ export function journal(book: HTMLDialogElement, journey: Expedition,
             return
           }
         }
+        const album = article.querySelector<HTMLElement>('.album')
+        if (album && album.scrollHeight > album.clientHeight && (step > 0 ? article.scrollTop + article.clientHeight >= article.scrollHeight - 1 : album.scrollTop > 0)) {
+          album.scrollTop += (code.startsWith('Page') ? album.clientHeight * .85 : 60) * step
+          return
+        }
         // At the ends keep the drawings and scrapbook below the controls reachable.
         article.scrollTop += (code.startsWith('Page') ? article.clientHeight * .85 : 60) * step
       } else if (code === 'KeyE' && !event.repeat && hat) {
@@ -456,8 +606,22 @@ export class TravelHud {
 export function activityHint(j: Expedition, game?: Minigame, phase: AnglingPhase = 'idle') {
   if (game?.kind === 'battledore' && j.tools.hagoita)
     return game.canHit(j.player) ? '现在按空格挥拍！' : game.incoming ? '走到亮圈旁，等球落进手边' : '小浪接球中'
-  if (game?.kind === 'regatta') return '顺着海面风铃浮标穿行，冲过白石拱门！'
-  if (game?.kind === 'skyglide') return '穿过云海风圈俯冲掠浪，按 Shift 加速、S 拉升！'
+  if (game?.kind === 'regatta') return game.finished
+    ? '按 E 返回春洲报名港，或按 Esc 留在海拱继续航行'
+    : '从正面穿过浮标门，沿南岸绕向白石拱门'
+  if (game?.kind === 'skyglide') {
+    if (game.finished) return '按 E 继续滑翔'
+    if (game.failed) return '按 R 重飞，或按 E 继续旅行'
+    if (game.passed >= 9 || game.skimDistance > 0 || game.target?.y <= 15) {
+      const metres = Math.min(SKIM_TARGET_METERS, Math.floor(game.skimDistance))
+      const seconds = Math.min(SKIM_TARGET_SECONDS, Math.floor(game.skimTime * 10) / 10).toFixed(1)
+      const progress = `${metres} / ${SKIM_TARGET_METERS}m · ${seconds} / ${SKIM_TARGET_SECONDS}s`
+      return game.skimDistance >= SKIM_TARGET_METERS && game.skimTime >= SKIM_TARGET_SECONDS
+        ? `✓ 贴海掠浪已达标（${progress}），冲向终环！` : `贴海掠浪 ${progress}`
+    }
+    return game.passed < 8 ? '穿过云庭八环 · A / D 转向，Shift 俯冲，S 拉升'
+      : '沿两道风圈俯冲向海面，接近浪尖时松开 Shift'
+  }
   if (game?.kind === 'flightTrial')
     return game.finished ? '六阵风都收到啦，按 E 继续旅行' : game.failed ? '按 R 再飞一趟，或按 E 离开' : '用 A、D 顺着风圈转向'
   if (!j.tools.fishingRod || phase === 'idle') return ''

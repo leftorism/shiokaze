@@ -1,18 +1,11 @@
 import * as THREE from 'three'
-import { MarchingCubes } from 'three/addons/objects/MarchingCubes.js'
 import { gouache } from '../render/pixelRenderer'
-import { sampleEcology } from './ecologyField'
-import { plantInstances } from './propBuilders'
-import { buildings, flightHill, gridStride, islandIds, islands, mix, onRockyCape, road, rockyCapes, shore, smooth,
-  terrainHeight, validateGrounding, type Island } from './islandTerrain'
-import { beam, group, part, pole, seeded, sheet } from './model'
+import { buildings, docks, flightHill, islandIds, islands, mix, reefRadius, road, shore, smooth, terrainHeight, validateGrounding,
+  skiAxis, skiStartZ, type Island, type Point } from './islandTerrain'
+import { batch, beam, cluster, group, part, pole, seeded, sheet } from './model'
 import { seaBreeze } from './breeze'
+import { MEGA_BRIDGES, MIRROR_CAUSEWAY } from '../game/v30Contracts'
 import type { Parent, XYZ } from './model'
-
-const ochre = new THREE.Color(0xe6c58a), rut = new THREE.Color(0xc98d53)
-const slate = new THREE.Color(0x74868b), limestone = new THREE.Color(0xc3a888)
-const basalt = new THREE.Color(0x53636a), salt = new THREE.Color(0x96a5a1)
-const heather = new THREE.Color(0x91a46a), moss = new THREE.Color(0x697e45), celadon = new THREE.Color(0x93a694)
 
 // Interpolate the same four pigment samples on either side of a tile seam.
 function washNoise(x: number, z: number) {
@@ -24,353 +17,320 @@ function washNoise(x: number, z: number) {
   return mix(mix(tap(i, j), tap(i + 1, j), u), mix(tap(i, j + 1), tap(i + 1, j + 1), u), v)
 }
 
-export function buildLand(scene: Parent) {
+
+const paints = {
+  spring: [0x78ae68,0xc8d982,0xf6b8bc], summer: [0x64a450,0xb3ce5d,0xf4d187],
+  autumn: [0x9c472e,0xe59639,0xffc658], winter: [0x8498c1,0xf8fbff,0xd1def2],
+}
+const sand=new THREE.Color(0xf0cf8e), cliff=new THREE.Color(0x85786c), rut=new THREE.Color(0xd4a165)
+const mossSlate=new THREE.Color(0x657e74)
+
+// Keep the first boards flush with the bank even in the distant index.
+const landings: Point[] = [
+  ...docks.map(d => ({ x: d.x, z: d.start })),
+  ...MEGA_BRIDGES.flatMap(b => [b.from, b.to]),
+  { x: MIRROR_CAUSEWAY.x, z: MIRROR_CAUSEWAY.zStart },
+  { x: MIRROR_CAUSEWAY.x, z: MIRROR_CAUSEWAY.zEnd },
+]
+function byLanding(x: number, z: number) {
+  return landings.some(p => Math.abs(x-p.x) < 16 && Math.abs(z-p.z) < 16)
+}
+
+// Classify 8 m cells before triangulation. At a density transition the
+// coarse cell fans out to the exact fine-edge vertices (no skirts or cracks).
+function spacing(id:Island,x:number,z:number) {
+  const d=shore(id,x,z)
+  if(Math.abs(d)<60 && byLanding(x,z)) return 1
+  if(d< -16) return 0
+  if(id==='reef' && Math.abs(Math.hypot(x-islands.reef.x,z-islands.reef.z)-reefRadius)<8) return 2
+  if(id==='spring' && x>=-764 && x<=-604 && Math.abs(z-420)<32) return 1
+  if(id==='winter' && (Math.abs(x+40)<32 && Math.abs(z+615)<64 ||
+    Math.abs(x+116)<32 && Math.abs(z+886)<32 || Math.abs(x-125)<14 && Math.abs(z+1020)<16 || Math.abs(x-skiAxis(z))<32 && Math.abs(z+1044)<32)) return 1
+  if(id==='winter' && Math.abs(x+116)<88 && Math.abs(z+886)<86) return 4
+  if(id==='autumn' && Math.abs(x-690)<46 && Math.abs(z-401)<32) return 1
+  if(id==='autumn' && (Math.abs(x-940)<36 && Math.abs(z-430)<28 ||
+    Math.abs(x-690)<40 && Math.abs(z-399)<24 || Math.abs(x-995)<18 && Math.abs(z-500)<32)) return 2
+  if(id==='autumn' && Math.abs(x-940)<174 && Math.abs(z-430)<148) return 4
+  if(id==='main' && (Math.abs(x-70)<12 && Math.abs(z-490)<12 || Math.abs(x-3)<12 && Math.abs(z-476)<14)) return 1
+  if(id==='main' && (Math.abs(x+26)<56 && Math.abs(z-550)<28 || Math.abs(x-183)<32 && Math.abs(z-380)<24)) return 2
+  if(id==='winter' && z>skiStartZ-12 && z< -1030 && Math.abs(x-skiAxis(z))<36) return 4
+  if(Math.abs(d)<11) return 4
+  const r=road(x,z)
+  return r.distance<6 ? 2 : r.distance<14 ? 4 : 8
+}
+type Surface = (x:number,z:number)=>number | undefined
+const terrainSurfaces = new WeakMap<Parent,Surface[]>()
+export function meshHeight(scene:Parent,x:number,z:number) {
+  const surfaces=terrainSurfaces.get(scene)
+  if(!surfaces) return terrainHeight(x,z)
+  for(const surface of surfaces){
+    const height=surface(x,z)
+    if(height!==undefined) return height
+  }
+  return -Infinity
+}
+export function rootHeight(scene:Parent,x:number,z:number,maxDrop=1.65) {
+  const base=terrainHeight(x,z)
+  if(base<.45 || Math.abs(meshHeight(scene,x,z)-base)>.17) return
+  let low=base,high=base
+  for(const sign of [-1,1]){
+    const east=terrainHeight(x+1.4*sign,z), south=terrainHeight(x,z+1.4*sign)
+    const eastFace=meshHeight(scene,x+1.4*sign,z),southFace=meshHeight(scene,x,z+1.4*sign)
+    low=Math.min(low,east,south,eastFace,southFace)
+    high=Math.max(high,east,south,eastFace,southFace)
+  }
+  if(high-low>maxDrop || base-low>.94 || low<0) return
+  // A flat root pad can sit on a knife edge between distant grid samples.
+  // Reject the 8 m crest and bury smaller shoulders into the lower chord.
+  let drop=0
+  for(const r of [8,6,10]){
+    const coarseAvg=.25*(terrainHeight(x+r,z)+terrainHeight(x-r,z)+terrainHeight(x,z+r)+terrainHeight(x,z-r))
+    if(base-coarseAvg>1.05) return
+    drop=Math.max(drop,base-coarseAvg)
+  }
+  return base-Math.max(.5+.18*(base-low),drop+.12)
+}
+export function buildLand(scene:Parent) {
+  const surfaces:Surface[]=[]
+  terrainSurfaces.set(scene,surfaces)
+  // The mineral wash overlays most of the cliff vertex colour. Tint both
+  // together, and omit the relief samples once their weight reaches zero.
+  const source=gouache(0xffffff,'land'),landPaint=source.clone()
+  landPaint.uniforms=source.uniforms
+  landPaint.fragmentShader=source.fragmentShader
+    .replace('vec3 rock = mix(vec3(.32, .29, .23), vec3(.49, .43, .32), facet);',
+      `vec3 rock = mix(vec3(.244,.279,.236), vec3(.346,.363,.29), facet);
+       float portMoss=(1.-smoothstep(15.,29.,abs(world.x+622.)))*(1.-smoothstep(5.,11.,abs(world.z-432.)));
+       rock=mix(rock,mix(vec3(.12,.225,.133),vec3(.246,.355,.147),dry),portMoss*.83);`)
+    .replace('vec2 warp = drift * .72;', 'if (dist >= 118.) return base; vec2 warp = drift * .72;')
+  const chunks: { mesh:THREE.Mesh; nearCount:number; farCount:number; isFar:boolean }[]=[]
+  let triangles=0
   for (const id of islandIds) {
-    const island = islands[id]
-    const stride = gridStride(id)
-    const half = Math.ceil((island.radius * 1.08 + 9) / stride), size = half * 2 + 1
-    const vertices = new Float32Array(size * size * 3), colors = new Float32Array(vertices.length)
-    const indices: number[] = []
-    for (let row = 0; row < size; row++) for (let col = 0; col < size; col++) {
-      const index = row * size + col
-      const x = island.x + (col - half) * stride, z = island.z + (row - half) * stride
-      const depth = shore(id, x, z)
-      const y = depth < -8 ? -11 : terrainHeight(x, z)
-      vertices.set([x, y, z], index * 3)
-      if (row && col && depth > -7.5) indices.push(index - size - 1, index - 1, index, index - size - 1, index, index - size)
-    }
-    const geometry = new THREE.BufferGeometry()
-    geometry.setAttribute('position', new THREE.BufferAttribute(vertices, 3))
-    geometry.setIndex(indices)
-    geometry.computeVertexNormals()
-    const normal = geometry.getAttribute('normal')
-    const shade = new THREE.Color(), rock = new THREE.Color()
-    for (let index = 0; index < vertices.length / 3; index++) {
-      const x = vertices[index * 3], y = vertices[index * 3 + 1], z = vertices[index * 3 + 2]
-      if (!normal.getY(index)) continue
-      const ecology = sampleEcology(x, z)
-      shade.fromArray(ecology.groundPigment)
-      const slope = normal.getY(index)
-      const cliff = (1 - smooth(.39, .74, slope)) * (1 - ecology.weights.coastal_dune)
-      if (cliff > 0) {
-        const warmth = washNoise((x + z * .47) / 23, (y + x * .24 - z * .17) / 12)
-        shade.lerp(rock.copy(slate).lerp(limestone, .48 + .44 * warmth), cliff * .55)
+    const island=islands[id], size=Math.ceil((island.radius+40)/8)*2
+    const ox=Math.round(island.x/8)*8-4*size, oz=Math.round(island.z/8)*8-4*size
+    const steps=new Uint8Array(size*size)
+    const firstIndex=new Uint32Array(steps.length), indexCount=new Uint16Array(steps.length)
+    const tileIndices=new Map<number,THREE.BufferAttribute>()
+    for(let i=0;i<steps.length;i++) steps[i]=spacing(id,ox+(i%size)*8+4,oz+Math.floor(i/size)*8+4)
+    const pos:number[]=[], lookup=new Map<number,number>()
+    const tiles=new Map<number,{ fine:number[]; coarse:number[] }>()
+    function vertex(x:number,z:number) {
+      const key=(x-ox)*4096+z-oz
+      let n=lookup.get(key)
+      if(n===undefined){
+        n=pos.length/3
+        lookup.set(key,n)
+        pos.push(x,terrainHeight(x,z),z)
       }
-      const path = id !== 'reef' && y > 0 && slope > .45 ? road(x, z) : null
-      if (path && path.distance < 2.2) {
-        const shift = .32 * washNoise(x / 3.8, z / 3.8)
-        const coverage = (1 - smooth(.83, 1.84, path.distance + shift)) *
-          smooth(.45, .76, slope) * smooth(1.6, 5, ecology.coastDistance) * (1 - ecology.weights.riparian_moss)
-        shade.lerp(ochre, .9 * coverage)
-        shade.lerp(rut, .24 * coverage * (1 - smooth(.08, .82, path.distance)))
-      }
-      if (id === 'reef' && y > 1.1) {
-        const seam = Math.sin(y * 1.83 + .23 * x + .7 * Math.sin(z * .42))
-        const grain = washNoise(x / 2.5, z / 3)
-        // Wave-cut faces can be only a metre inland but thirty metres
-        // above the water. Keep dune sand on the beach below them.
-        const face = smooth(1.1, 4.8, y) * (1 - smooth(.54, .87, slope))
-        shade.lerp(rock.copy(basalt).lerp(salt, .36 + .21 * grain + .27 * seam), Math.max(face * .94, cliff * .88))
-        shade.lerp(moss, smooth(.45, .92, slope) * smooth(3, 14, y) * .38)
-      } else if (id === 'main' && y > 173) {
-        const cap = smooth(173, 179.7, y) * smooth(.44, .88, slope)
-        const lichen = .42 + .4 * washNoise(x / 3, z / 3)
-        shade.lerp(rock.copy(heather).lerp(celadon, lichen), cap * .94)
-      } else if (x >= 37 && x <= 76 && z >= 8 && z <= 11 && id === 'main') {
-        shade.lerp(z === 11 && x >= 60 ? moss : celadon, .63 + .17 * washNoise(x, z))
-      }
-      shade.toArray(colors, index * 3)
+      return n
     }
-    geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3))
-    // Compute seamless normals once across all edges. Only the index lists
-    // and bounds differ between tiles, even in the shadow pass.
-    const land = group(scene)
-    land.name = island.name
-    const tiles = new Map<number, number[]>()
-    const positions = geometry.getAttribute('position')
-    const cells = id === 'reef' ? size : Math.round(64 / stride), columns = Math.ceil(size / cells)
-    for (let i = 0; i < indices.length; i += 6) {
-      const first = indices[i]
-      const key = Math.floor(first / size / cells) * columns + Math.floor(first % size / cells)
-      let tile = tiles.get(key)
-      if (!tile) tiles.set(key, tile = [])
-      for (let j = i; j < i + 6; j++) tile.push(indices[j])
+    for(let i=0;i<steps.length;i++){
+      const step=steps[i]
+      if(!step) continue
+      const col=i%size,row=Math.floor(i/size),x=ox+col*8,z=oz+row*8
+      const key=(col>>5)*64+(row>>5)
+      let tile=tiles.get(key)
+      if(!tile) tiles.set(key,tile={fine:[],coarse:[]})
+      const {fine,coarse}=tile
+      const left=Math.min(step,steps[i-1]||8), bottom=Math.min(step,steps[i+size]||8)
+      const right=Math.min(step,steps[i+1]||8),top=Math.min(step,steps[i-size]||8)
+      const first = fine.length
+      for(let a=x;a<x+8;a+=step) for(let b=z;b<z+8;b+=step){
+        const l=a===x?left:step, r=a+step===x+8?right:step
+        const t=b===z?top:step, s=b+step===z+8?bottom:step
+        if(Math.min(l,r,t,s)===step){
+          const A=vertex(a,b),B=vertex(a,b+step),C=vertex(a+step,b+step),D=vertex(a+step,b)
+          fine.push(A,B,C,A,C,D)
+        }else{
+          const m=vertex(a+step/2,b+step/2)
+          for(let j=0;j<step;j+=l) fine.push(m,vertex(a,b+j),vertex(a,b+j+l))
+          for(let j=0;j<step;j+=s) fine.push(m,vertex(a+j,b+step),vertex(a+j+s,b+step))
+          for(let j=0;j<step;j+=r) fine.push(m,vertex(a+step,b+j+r),vertex(a+step,b+j))
+          for(let j=0;j<step;j+=t) fine.push(m,vertex(a+j+t,b),vertex(a+j,b))
+        }
+      }
+      firstIndex[i]=first
+      indexCount[i]=fine.length-first
+      // Preserve all connecting strips in the distant mesh. Transition
+      // fans in the adjacent 8 m cells must retain their shared edges too.
+      if (step === 1 && byLanding(x+4,z+4)) {
+        for(let j=first;j<fine.length;j++) coarse.push(fine[j])
+        continue
+      }
+      // Keep all chunk boundary vertices for independent hysteretic swaps.
+      const l=col%32===0 || (left===1 && byLanding(x-4,z+4)) ? left : 8
+      const r=col%32===31 || (right===1 && byLanding(x+12,z+4)) ? right : 8
+      const t=row%32===0 || (top===1 && byLanding(x+4,z-4)) ? top : 8
+      const s=row%32===31 || (bottom===1 && byLanding(x+4,z+12)) ? bottom : 8
+      if(Math.min(l,r,t,s)===8){
+        coarse.push(vertex(x,z),vertex(x,z+8),vertex(x+8,z+8),vertex(x,z),vertex(x+8,z+8),vertex(x+8,z))
+      } else {
+        const m=vertex(x+4,z+4)
+        for(let j=0;j<8;j+=l) coarse.push(m,vertex(x,z+j),vertex(x,z+j+l))
+        for(let j=0;j<8;j+=s) coarse.push(m,vertex(x+j,z+8),vertex(x+j+s,z+8))
+        for(let j=0;j<8;j+=r) coarse.push(m,vertex(x+8,z+j+r),vertex(x+8,z+j))
+        for(let j=0;j<8;j+=t) coarse.push(m,vertex(x+j+t,z),vertex(x+j,z))
+      }
     }
-    const point = new THREE.Vector3()
-    for (const [key, tile] of tiles) {
-      const part = new THREE.BufferGeometry()
-      part.setAttribute('position', positions)
-      part.setAttribute('normal', normal)
-      part.setAttribute('color', geometry.getAttribute('color'))
-      part.setIndex(tile)
-      const bounds = new THREE.Box3()
-      for (const index of tile) bounds.expandByPoint(point.fromBufferAttribute(positions, index))
-      part.boundingBox = bounds
-      const center = bounds.getCenter(new THREE.Vector3())
-      let radiusSq = 0
-      for (const index of tile) radiusSq = Math.max(radiusSq, center.distanceToSquared(point.fromBufferAttribute(positions, index)))
-      part.boundingSphere = new THREE.Sphere(center, Math.sqrt(radiusSq))
-      const mesh = new THREE.Mesh(part, gouache(0xffffff, 'land'))
-      mesh.name = `${id}-land-${key}`
+    const geo=new THREE.BufferGeometry()
+    geo.setAttribute('position',new THREE.Float32BufferAttribute(pos,3))
+    geo.setIndex(Array.from(tiles.values()).flatMap(t=>t.fine))
+    geo.computeVertexNormals()
+    const normals=geo.getAttribute('normal'), colors=new Float32Array(pos.length)
+    const [dark,light,accent]=paints[island.season].map(n=>new THREE.Color(n)), shade=new THREE.Color()
+    const winter=id==='winter'
+    for(let i=0;i<pos.length;i+=3){
+      const x=pos[i],y=pos[i+1],z=pos[i+2], up=normals.getY(i/3)
+      const steep=smooth(.78,.54,up), contrast=1-.4*steep
+      const patch=washNoise(x/46,z/46)*contrast, stroke=washNoise(x/9,z/9)*contrast
+      shade.copy(dark).lerp(light,Math.min(1,Math.max(0,.22+.53*up+.25*patch+.1*stroke)))
+      shade.lerp(accent,smooth(.25,.97,stroke*.6+patch*.6)*(winter?.29:.73))
+      if(!winter) shade.lerp(cliff,1-smooth(.38,.83,up)).lerp(mossSlate,.45*steep).lerp(sand,1-smooth(.5,5,y))
+      const track=road(x,z)
+      if(track.distance<3 && y>.1) shade.lerp(winter?accent:rut,.78*(1-smooth(1,3,track.distance)))
+      shade.toArray(colors,i)
+    }
+    geo.setAttribute('color',new THREE.BufferAttribute(colors,3))
+    const land=group(scene)
+    land.name=island.name
+    const posArr=geo.getAttribute('position').array as Float32Array
+    const normArr=normals.array as Float32Array
+    const stamp=new Int32Array(posArr.length/3).fill(-1)
+    const remap=new Uint32Array(posArr.length/3)
+    let tileSeq=0
+    for(const [key,tile] of tiles){
+      const seq=tileSeq++
+      const fineLen=tile.fine.length, coarseLen=tile.coarse.length
+      tileIndices.set(key,new THREE.Uint32BufferAttribute(tile.fine,1))
+      let vCount=0
+      const mergedIdx=new Uint32Array(fineLen+coarseLen)
+      for(let pass=0;pass<2;pass++){
+        const src=pass===0?tile.fine:tile.coarse
+        const offset=pass===0?0:fineLen
+        for(let k=0;k<src.length;k++){
+          const oldV=src[k]
+          if(stamp[oldV]!==seq){
+            stamp[oldV]=seq
+            remap[oldV]=vCount++
+          }
+          mergedIdx[offset+k]=remap[oldV]
+        }
+      }
+      const lPos=new Float32Array(vCount*3), lNorm=new Float32Array(vCount*3), lCol=new Float32Array(vCount*3)
+      for(let pass=0;pass<2;pass++){
+        const src=pass===0?tile.fine:tile.coarse
+        for(let k=0;k<src.length;k++){
+          const oldV=src[k]
+          if(stamp[oldV]===seq){
+            stamp[oldV]=-2
+            const d3=remap[oldV]*3, s3=oldV*3
+            lPos[d3]=posArr[s3]; lPos[d3+1]=posArr[s3+1]; lPos[d3+2]=posArr[s3+2]
+            lNorm[d3]=normArr[s3]; lNorm[d3+1]=normArr[s3+1]; lNorm[d3+2]=normArr[s3+2]
+            lCol[d3]=colors[s3]; lCol[d3+1]=colors[s3+1]; lCol[d3+2]=colors[s3+2]
+          }
+        }
+      }
+      const g=new THREE.BufferGeometry()
+      g.setAttribute('position',new THREE.BufferAttribute(lPos,3))
+      g.setAttribute('normal',new THREE.BufferAttribute(lNorm,3))
+      g.setAttribute('color',new THREE.BufferAttribute(lCol,3))
+      g.setIndex(vCount<=65535
+        ? new THREE.Uint16BufferAttribute(new Uint16Array(mergedIdx),1)
+        : new THREE.Uint32BufferAttribute(mergedIdx,1))
+      g.setDrawRange(0,fineLen)
+      triangles+=fineLen/3
+      const box=new THREE.Box3(), point=new THREE.Vector3()
+      for(let vi=0;vi<lPos.length;vi+=3) box.expandByPoint(point.fromArray(lPos,vi))
+      g.boundingBox=box
+      g.boundingSphere=box.getBoundingSphere(new THREE.Sphere())
+      const mesh=new THREE.Mesh(g,landPaint)
+      mesh.name=id+'-land-'+key
       mesh.layers.enable(1)
       land.add(mesh)
+      chunks.push({mesh,nearCount:fineLen,farCount:coarseLen,isFar:false})
+    }
+    const vertices=posArr
+    surfaces.push((x,z)=>{
+      const col=Math.floor((x-ox)/8),row=Math.floor((z-oz)/8)
+      if(col<0 || row<0 || col>=size || row>=size) return
+      const cell=row*size+col, start=firstIndex[cell], end=start+indexCount[cell]
+      if(start===end) return
+      const indices=tileIndices.get((col>>5)*64+(row>>5))!.array
+      for(let index=start;index<end;index+=3){
+        const origin=3*indices[index], east=3*indices[index+1], south=3*indices[index+2]
+        const dx=x-vertices[origin],dz=z-vertices[origin+2]
+        const ex=vertices[east]-vertices[origin],ez=vertices[east+2]-vertices[origin+2]
+        const sx=vertices[south]-vertices[origin],sz=vertices[south+2]-vertices[origin+2]
+        const det=ex*sz-ez*sx, u=(dx*sz-dz*sx)/det, v=(dz*ex-dx*ez)/det
+        if(u>=-1e-6 && v>=-1e-6 && u+v<=1.000001)
+          return (1-u-v)*vertices[origin+1]+u*vertices[east+1]+v*vertices[south+1]
+      }
+    })
+  }
+  scene.userData.terrainTriangles=triangles
+  return (eye:Point & {y:number})=>{
+    for(const chunk of chunks){
+      const g=chunk.mesh.geometry, c=g.boundingSphere!.center
+      const d2=(eye.x-c.x)**2+(eye.y-c.y)**2+(eye.z-c.z)**2
+      if(d2>880**2 && !chunk.isFar){ chunk.isFar=true; g.setDrawRange(chunk.nearCount,chunk.farCount) }
+      else if(d2<810**2 && chunk.isFar){ chunk.isFar=false; g.setDrawRange(0,chunk.nearCount) }
     }
   }
 }
 
-export function vegetation(scene: Parent) {
-  const reef = islands.reef, random = seeded(3097)
-  const crags: THREE.Matrix4[] = [], stones: THREE.Matrix4[] = []
-  const rock = new THREE.Object3D()
-  // Poisson spacing between headlands, much smaller exclusion discs within
-  // each family. Seed the west skerry first, leaving the landing cove open.
-  for (const id of ['reef', 'spring'] as const) {
-    const site = islands[id], small = id === 'reef'
-    const families: THREE.Matrix4[] = []
-    const parents: THREE.Vector2[] = []
-    for (let i = 0; i < 240 && parents.length < (small ? 12 : 6); i++) {
-      const a = i ? random() * Math.PI * 2 : -Math.PI / 2
-      const dx = Math.sin(a), dz = Math.cos(a)
-      const radius = site.radius + shore(id, site.x + dx * site.radius, site.z + dz * site.radius)
-      if (radius < site.radius - .6) continue
-      const p = new THREE.Vector2(site.x + dx * radius, site.z + dz * radius)
-      if (!onRockyCape(id, p.x, p.y)) continue
-      if (small && (Math.hypot(p.x + 26, p.y - 256) < 10 || Math.hypot(p.x + 14, p.y - 303) < 7)) continue
-      if (parents.some(q => q.distanceTo(p) < (small ? 9 : 7))) continue
-      parents.push(p)
-      const family: THREE.Vector2[] = []
-      const count = 3 + Math.floor(random() * 3)
-      for (let trial = 0; family.length < count && trial < 32; trial++) {
-        const mother = !family.length
-        const along = mother ? 0 : (random() - .5) * 7
-        const across = mother ? (small && !i ? 1.25 : -.48) : (random() - .54) * 3.5
-        const child = new THREE.Vector2(p.x + dx * across + dz * along, p.y + dz * across - dx * along)
-        if (family.some((q, j) => q.distanceTo(child) < (j ? 1.15 : 1.95))) continue
-        family.push(child)
-        const scale = mother ? 1.04 + random() * .43 : .59 + random() * .58
-        rock.position.set(child.x, Math.min(.28, terrainHeight(child.x, child.y)) - .19 * scale, child.y)
-        rock.rotation.set((random() - .5) * .18, a + (random() - .5) * 1.3, (random() - .5) * .2)
-        rock.scale.set(scale, scale * (mother ? 1.06 + random() * .86 : .68 + random() * .48), scale * .81)
-        rock.updateMatrix()
-        const bank = mother || family.length === 2 ? families : stones
-        bank.push(rock.matrix.clone())
-      }
+export function vegetation(scene:Parent) {
+  const boulder=new THREE.DodecahedronGeometry(1), random=seeded(412)
+  for(const id of islandIds) {
+    const site=islands[id], rocks=new THREE.InstancedMesh(boulder,gouache(id==='winter'?0xbac9db:0x756657),92)
+    const pose=new THREE.Object3D()
+    rocks.name='CoastalOutcrops'
+    rocks.count=0
+    for(let i=0;i<(id==='winter'?23:92);i++){
+      const a=i*2.4, r=site.radius*(.83+random()*.15)
+      const x=site.x+Math.cos(a)*r,z=site.z+Math.sin(a)*r,y=terrainHeight(x,z)
+      if(y<.5 || road(x,z).distance<6 || Math.abs(z-420)<33 && id==='spring') continue
+      const bed=rootHeight(scene,x,z,1.85)
+      if(bed===undefined) continue
+      pose.position.set(x,bed+.2,z)
+      pose.scale.set(.7+random()*2,.55+random(),.7+random()*1.8)
+      pose.rotation.y=a
+      pose.updateMatrix()
+      rocks.setMatrixAt(rocks.count++,pose.matrix)
     }
-    // Cull each island independently in the mirror pass.
-    plantInstances(scene, 'LayeredCliffRock', families)
+    rocks.userData.noReflect=true
+    scene.add(rocks)
   }
-  // One submerged plinth per spur. Local +Z points out to sea, so pitching
-  // about local X leans the split summit inland. The eastern toes underpin
-  // the high boardwalk while the low northern landing stays open.
-  for (const [bearing, radius, width, rise, depth, lean] of [
-    [19, 25.35, 3.2, 12.7, 2.73, .27], [48, 30.3, 3.25, 14.35, 2.89, .28],
-    [77, 29.65, 2.98, 12.22, 2.65, .25], [108, 30.24, 2.85, 9.33, 2.41, .24],
-    [138, 31.58, 2.62, 8.64, 2.28, .24], [204, 18, 2.38, 11.7, 1.86, .22],
-    [237, 25.8, 3.47, 12.2, 3.18, .31], [279, 26.95, 3.31, 14.2, 2.99, .32],
-    [293, 24.97, 3.25, 10.7, 2.95, .23], [330, 24, 2.76, 13.6, 2.47, .29],
-  ]) {
-    const a = THREE.MathUtils.degToRad(bearing)
-    rock.position.set(reef.x + radius * Math.sin(a), -.42, reef.z + radius * Math.cos(a))
-    rock.rotation.set(-lean, a, 0, 'YXZ')
-    rock.scale.set(width, rise, depth)
-    rock.updateMatrix()
-    crags.push(rock.matrix.clone())
-  }
-  // Split toes above the bottle beach and the west inlet. The GLB plinth extends
-  // 0.55 local units below its origin, well below sea level at these scales.
-  for (const [bearing, radius, rise] of [[198, 18.42, 5.85], [214, 18.72, 6.4], [258, 24.25, 5.37]]) {
-    const a = THREE.MathUtils.degToRad(bearing)
-    rock.position.set(reef.x + radius * Math.sin(a), 2.08, reef.z + radius * Math.cos(a))
-    rock.rotation.set(-.29, a, 0, 'YXZ')
-    rock.scale.set(1.79, rise, 1.39)
-    rock.updateMatrix()
-    crags.push(rock.matrix.clone())
-  }
-  // Weathered alpine rim boulders softening the 180m summit edge and high cairn shoulder.
-  const summit = buildings.tower
-  for (const [ox, oz, sx, sy, yaw] of [
-    [-10.6, -6.4, 1.55, 1.15, .4], [-11.2, 1.8, 1.4, 1.05, 1.2], [-8.8, 7.6, 1.65, 1.2, 2.1],
-    [9.8, -7.4, 1.5, 1.1, -.7], [11.4, 2.4, 1.45, 1.1, .9], [14.8, -4.8, 1.7, 1.35, 1.7],
-    [15.6, 2.6, 1.6, 1.25, -.4], [19.4, -7.2, 1.5, 1.2, 2.5],
-    [-12.2, 9.7, 1.33, 1.1, 1.8], [-10.6, 13.6, 1.1, .83, .7], [-4, 13, 1.25, .9, .4],
-    [.4, 9.6, 1.8, 1.4, .83], [3, 8.9, 1.3, .87, -.48], [8, 7.5, 1.1, .88, 1.6],
-  ] as const) {
-    const x = summit.x + ox, z = summit.z + oz
-    const y = terrainHeight(x, z)
-    rock.position.set(x, y - .38, z)
-    rock.rotation.set(.08 * Math.sin(yaw), yaw, .08 * Math.cos(yaw))
-    rock.scale.set(sx, sy, sx * .84)
-    rock.updateMatrix()
-    stones.push(rock.matrix.clone())
-  }
-  // Bury the uphill half of each stone under the southwest Jizo shelf.
-  // The lower two overlap across the steep diagonal below the alcove.
-  for (const [x, z, width, rise, yaw] of [
-    [1.87, -149.6, 1.64, 1.55, .44], [2.1, -146.93, 2.05, 2.93, -.54],
-    [4.24, -145.05, 2.55, 4.48, .3], [7.31, -144.79, 2.31, 3.86, -.42],
-  ]) {
-    rock.position.set(x, terrainHeight(x, z) - .35 * rise, z)
-    rock.rotation.set(-.24, yaw, -.12, 'YXZ')
-    rock.scale.set(width, rise, width * .82)
-    rock.updateMatrix()
-    stones.push(rock.matrix.clone())
-  }
-  const beach: THREE.Matrix4[] = []
-  // Bearings from the island centres keep the landing lanes free. Find the
-  // wet sand on each bearing, then fan the smaller stones along the tide line.
-  const coves: [Island, number, number, number][] = [
-    ...rockyCapes.main.map((a, i): [Island, number, number, number] => ['main', a, 1.64 - i * .21, 4 - i]),
-    ...rockyCapes.east.map((a, i): [Island, number, number, number] => ['east', a, .97 + i * .18, 2 + i]),
-    ['autumn', -159, 1.57, 4],
-  ]
-  const up = new THREE.Vector3(0, 1, 0), incline = new THREE.Vector3()
-  for (const [id, bearing, size, children] of coves) {
-    const site = islands[id], angle = THREE.MathUtils.degToRad(bearing)
-    const dx = Math.sin(angle), dz = Math.cos(angle)
-    const r = site.radius + shore(id, site.x + dx * site.radius, site.z + dz * site.radius)
-    const x0 = site.x + dx * r, z0 = site.z + dz * r
-    const normal = sampleEcology(x0, z0).normal, yaw = Math.atan2(normal.x, normal.z)
-    const side = random() < .5 ? -1 : 1
-    for (let j = 0; j <= children; j++) {
-      const scale = j ? size * (.23 + .29 * random()) : size
-      const along = j ? side * (j === 2 ? -1.24 : .93 + .46 * j) * size * (.88 + .24 * random()) : 0
-      const across = j ? (random() - .39) * 2.2 : .31
-      const x = x0 + along * Math.cos(yaw) + across * Math.sin(yaw)
-      const z = z0 - along * Math.sin(yaw) + across * Math.cos(yaw)
-      const ground = validateGrounding(x, z, .6 * scale, 1.25 * scale)
-      // A footprint can straddle zero. Only reject a genuine scarp.
-      if (ground.drop > 1.25 * scale) continue
-      rock.position.set(x, mix(ground.baseY, ground.minY, .46) - .1 * scale, z)
-      incline.copy(sampleEcology(x, z).normal).lerp(up, .53).normalize()
-      rock.quaternion.setFromUnitVectors(up, incline)
-      rock.rotateY(yaw + (random() - .5) * 1.2)
-      rock.scale.set(scale, scale * (.53 + .38 * random()), scale * (.67 + .19 * random()))
-      rock.updateMatrix()
-      beach.push(rock.matrix.clone())
-    }
-  }
-  plantInstances(scene, 'LayeredCliffRock', crags)
-  plantInstances(scene, 'MossRock', stones)
-  plantInstances(scene, 'MossRock', beach)
 }
 
 export function skyline(parent: Parent) {
-  // Bearing, range, condensation level, summit, full width / height,
-  // summit offset and the height of the upwind shoulder.
-  const banks = [
-    [4, 975, 18, 249, 2.04, .18, .73],
-    // From the harbour, yaw 2.15–2.40 looks east of the lighthouse.
-    [52, 875, 19, 228, 2.24, -.12, .85],
-    [86, 1030, 21, 127, 2.49, .22, .61],
-    [125, 948, 18, 196, 2.29, .09, .81],
-    [184, 1010, 20, 231, 2.15, -.19, .66],
-    [247, 1050, 18, 139, 2.48, -.08, .88],
-    [309, 962, 19, 206, 2.07, .14, .77],
-  ]
-  const paint = gouache(0xffffff, 'cloud'), random = seeded(24196)
-  const n = 64, field = new MarchingCubes(n, paint, false, false, 32000)
-  field.isolation = 1
-  // Each directed edge of the closed surface contributes one neighbour.
-  // Accumulate before moving any vertex so the result is traversal independent.
-  const sums = new Float32Array(field.positionArray.length), degree = new Uint16Array(sums.length / 3)
-  function smoothSkin(count: number) {
-    const p = field.positionArray, index = field.indexArray
-    // Three Taubin pairs remove grid ridges without shrinking the domes.
-    for (let pass = 0; pass < 6; pass++) {
-      const weight = pass % 2 === 0 ? .5 : -.53
-      sums.fill(0, 0, 3 * count)
-      degree.fill(0, 0, count)
-      for (let i = 0; i < field.geometry.drawRange.count; i++) {
-        const a = index[i], b = index[i % 3 === 2 ? i - 2 : i + 1]
-        degree[a]++
-        for (let k = 0; k < 3; k++) sums[3 * a + k] += p[3 * b + k]
-      }
-      for (let i = 0; i < count; i++) if (degree[i]) {
-        for (let j = 3 * i; j < 3 * i + 3; j++) p[j] = mix(p[j], sums[j] / degree[i], weight)
-      }
+  const random=seeded(904)
+  for(let i=0;i<18;i++){
+    const angle=i*2.4
+    for(let k=-3;k<=3;k++){
+      const a=angle+k*.024
+      cluster(parent,0xc4d4e3,5400*Math.cos(a),110+random()*120,5400*Math.sin(a),
+        (175+random()*108)*1.85,100+(4-Math.abs(k))*55,302,true)
     }
   }
-  // Smooth union in a reusable density grid. Only the outer skin is meshed,
-  // so even a backlit cloud has no intersecting shells or dark interior rims.
-  function billow(x: number, y: number, z: number, rx: number, ry: number, rz: number) {
-    const cx = n * (.5 + x / 2.5), cy = n * (.5 + (y - .5) / 1.36), cz = n * (.5 + z / 2.5)
-    const sx = n * rx / 2.5, sy = n * ry / 1.36, sz = n * rz / 2.5
-    for (let k = Math.max(0, Math.floor(cz - 1.3 * sz)); k <= Math.min(n - 1, cz + 1.3 * sz); k++) {
-      for (let j = Math.max(0, Math.floor(cy - 1.3 * sy)); j <= Math.min(n - 1, cy + 1.3 * sy); j++) {
-        const d = ((j - cy) / sy) ** 2 + ((k - cz) / sz) ** 2
-        for (let i = Math.max(0, Math.floor(cx - 1.3 * sx)); i <= Math.min(n - 1, cx + 1.3 * sx); i++) {
-          const index = (k * n + j) * n + i
-          const a = field.field[index], b = 2 - Math.sqrt(d + ((i - cx) / sx) ** 2)
-          const blend = Math.max(0, .24 - Math.abs(a - b))
-          field.field[index] = Math.max(a, b) + blend * blend / .96
-        }
-      }
-    }
-  }
-  for (const [bearing, range, bottom, top, aspect, lean, shoulder] of banks) {
-    const angle = THREE.MathUtils.degToRad(bearing), sin = Math.sin(angle), cos = Math.cos(angle)
-    const height = top - bottom, span = height * aspect, wind = Math.sign(lean)
-    field.reset()
-    // A nearly level condensation shelf with low rolls along the near edge.
-    billow(0, .126, 0, 1, .126, .56)
-    billow(-.06 * wind, .236, .04, .78, .209, .61)
-    for (let i = -3; i <= 3; i++) {
-      const r = .145 + random() * .072
-      billow(i * .253, .155 + .046 * random(), -.21 - random() * .2, r, r * .7, r * 1.25)
-    }
-    // Radius is in units of bank height. Undo the unequal grid scales so
-    // each updraft has a round cap, overlapping lobes and a broad foot.
-    function crown(x: number, peak: number, z: number, r: number) {
-      const rx = 2 * r / aspect, rz = r / .76, y = peak - r
-      const lobe = .49 + .16 * random()
-      billow(.88 * x, .5 * y + .087, .68 * z, 1.10 * rx, .5 * y + .028, 1.02 * rz)
-      billow(x, y, z, rx, r, rz)
-      billow(x - wind * .76 * rx, y - .09 * r, z - .42 * rz, lobe * rx, lobe * r, lobe * rz)
-      billow(x + wind * .71 * rx, y - .36 * r, z - .65 * rz, .66 * rx, .65 * r, .71 * rz)
-      billow(x + wind * .42 * rx, y + .46 * r, z - .55 * rz, .47 * rx, .46 * r, .5 * rz)
-    }
-    crown(lean, 1, .08, .294 + .035 * random())
-    crown(lean - wind * .5, shoulder, -.055, .226 + .04 * random())
-    crown(lean + wind * .43, .52 + .2 * random(), -.09, .197 + .04 * random())
-    crown(-wind * .69, .39 + .09 * random(), -.05, .165)
-    crown(lean - wind * .16, .5 + .13 * random(), -.365, .195)
+}
 
-    field.update()
-    const indices = field.indexArray.subarray(0, field.geometry.drawRange.count)
-    let count = 0
-    for (const index of indices) count = Math.max(count, index + 1)
-    smoothSkin(count)
-    const positions = new Float32Array(3 * count)
-    for (let i = 0; i < positions.length; i += 3) {
-      const x = field.positionArray[i] * .625 * span
-      const y = .5 + field.positionArray[i + 1] * .68
-      const radius = range + field.positionArray[i + 2] * 1.25 * .76 * height
-      positions[i] = sin * radius + cos * x
-      positions[i + 1] = bottom + y * height
-      positions[i + 2] = cos * radius - sin * x
+// A low anvil, receding shoulders and a single bright convective tower.
+// Set it beyond the winter range so the flight corridor stays unobstructed.
+export function summerThunderhead(scene: Parent) {
+  const bank=group(scene,-455,0,-1810)
+  bank.scale.set(1.18,1.22,1)
+  bank.name='SummerCumulonimbus'
+  const rand=seeded(7701)
+  for(const [x,y,width,height] of [[0,156,660,69],[-143,237,376,116],[117,305,282,164],
+    [-64,392,219,146],[43,468,153,152],[24,534,172,85],[192,430,118,104]]) {
+    cluster(bank,0xfff9ec,x,y,0,width,height,width*.63,true)
+    for(let i=0;i<6;i++){
+      const a=i*2.4, r=.32+rand()*.26
+      cluster(bank,0xfff9ec,x+width*.71*Math.sin(a),y+height*.72*Math.cos(a),width*(.29+rand()*.23),
+        width*r,height*(r+.13),width*r*.7,true)
     }
-    const geometry = new THREE.BufferGeometry()
-    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3))
-    geometry.setIndex(new THREE.BufferAttribute(new Uint16Array(indices), 1))
-    geometry.computeVertexNormals()
-    // Work in bank heights, before the bearing rotation. The gradient of
-    // one broad ellipsoid lifts the seams between updrafts without moving
-    // the silhouette. Its centre is just behind and below the shelf.
-    const normals = geometry.getAttribute('normal')
-    const localNormal = new THREE.Vector3(), macroNormal = new THREE.Vector3()
-    const halfWidth = .5 * aspect, rise = 1.09, depth = .66
-    for (let i = 0; i < count; i++) {
-      const px = positions[3 * i], py = positions[3 * i + 1], pz = positions[3 * i + 2]
-      const x = (cos * px - sin * pz) / height / (halfWidth * halfWidth)
-      const y = ((py - bottom) / height + .08) / (rise * rise)
-      const z = ((sin * px + cos * pz - range) / height - .10) / (depth * depth)
-      macroNormal.set(cos * x + sin * z, y, cos * z - sin * x).normalize()
-      localNormal.fromBufferAttribute(normals, i).lerp(macroNormal, .62).normalize()
-      normals.setXYZ(i, localNormal.x, localNormal.y, localNormal.z)
-    }
-    parent.add(new THREE.Mesh(geometry, paint))
   }
-  field.geometry.dispose()
+  batch(bank)
 }
 
 export function portDetails(parent: Parent) {

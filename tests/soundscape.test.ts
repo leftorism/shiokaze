@@ -527,3 +527,43 @@ describe('邮船实帧与邻里合奏', () => {
     }
   })
 })
+
+describe('风神庭院回音', () => {
+  it('95 米内延迟 380 ms，转身后声像反向，超过范围不再安排音源', () => {
+    const { sound, audio, oscillators } = audioFixture()
+    const panner = vi.spyOn(audio, 'createStereoPanner')
+    sound.playSecretSonarEcho(95.01, 0, 0, 76)
+    expect(panner).not.toHaveBeenCalled()
+    for (const yaw of [0, Math.PI]) {
+      const before = oscillators.length
+      sound.playSecretSonarEcho(95, 0, yaw, 76)
+      const pan = panner.mock.results.at(-1)!.value.pan
+      expect(pan.setValueAtTime).toHaveBeenCalledWith(yaw ? -.85 : .85, audio.currentTime + .38)
+      const echo = oscillators.slice(before)
+      expect(echo).toHaveLength(4)
+      expect(Math.min(...echo.map(o => o.start.mock.calls[0][0]))).toBeCloseTo(audio.currentTime + .38, 8)
+    }
+    sound.end(true)
+  })
+  it('连续通过同音环也重新奏响，云鲤只在进入尾流时起音', () => {
+    const { sound, player, audio } = audioFixture()
+    const chord = vi.spyOn(sound, 'ringResonanceChord')
+    const frame = (time: number) => {
+      audio.advance(time)
+      sound.update(player, false, time)
+    }
+    frame(1)
+    player.lastResonanceMidi = 74
+    player.resonanceBoostTimer = 2.8
+    frame(2)
+    player.resonanceBoostTimer = 2.2
+    frame(2.6)
+    player.resonanceBoostTimer = 2.8
+    frame(3)
+    player.koiDrafting = true
+    frame(4)
+    frame(5)
+    expect(chord.mock.calls.map(([pitch]) => pitch)).toEqual([74, 74, 81])
+    sound.end(true)
+  })
+})

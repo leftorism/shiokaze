@@ -1,16 +1,17 @@
 import * as THREE from 'three'
 import { gouache } from '../render/pixelRenderer'
 import { houseModels } from '../render/models'
+import { launchPad, rings } from '../game/activities'
 import { seaBreeze } from './breeze'
-import { sampleEcology, type EcologySample } from './ecologyField'
-import { camp, cedarPerch, clearForExpansion, wildlifeSpeed, type WildlifePlayer } from './expansionScene'
+import { cedarPerch, clearForExpansion, wildlifeSpeed, type WildlifePlayer } from './expansionScene'
 import { daylight } from './daylightMoods'
 import * as archipelago from './archipelagoV2'
 import * as islandLayout from './islandLayout'
-import { distance, islandIds, islands, shore, steps, teaField, terrainHeight, validateGrounding, sunflowerMeadow, waterwheel, seaArch, terraces, road, roads } from './islandTerrain'
+import { distance, islandIds, islands, steps, teaField, terrainHeight, validateGrounding, sunflowerMeadow, waterwheel, seaArch, terraces } from './islandTerrain'
 import type { Island, Point, Position } from './islandTerrain'
-import { batch, box, group, seeded } from './model'
-import { pierPiling, registerRockInstance, rockTint } from './propBuilders'
+import { batch, box, group, rock, seeded } from './model'
+import { pierPiling } from './propBuilders'
+import { meshHeight, rootHeight } from './landscape'
 
 export const glbLibraries = ['architecture', 'flora', 'props', 'wildlife'] as const
 export type GLBLibrary = typeof glbLibraries[number]
@@ -153,6 +154,7 @@ export function placeGLBArchitecture(scene: THREE.Object3D, kits: Kit<'architect
   const bridges = layout.bridges.map(site => {
     const bridge = place(scene, spawn('TaikoBridge'), site)
     bridge.scale.x = site.span / 10
+    bridge.scale.z = site.halfWidth
     return bridge
   })
   const benches = layout.benches.filter(site => validateGrounding(site.x, site.z, 1.05, .25).ok)
@@ -161,7 +163,25 @@ export function placeGLBArchitecture(scene: THREE.Object3D, kits: Kit<'architect
   const parasol = place(scene, spawn('NodateParasol'), buildings.tea, Math.PI / 2)
   const arch = place(scene, spawn('SeaArch'), { ...seaArch, y: 0 })
   const aqueduct = place(scene, spawn('MillAqueduct'), buildings.mill)
+  // Lower just the front coping at the mooring. The shared waterwheel,
+  // its animated flume and the stone channel bed retain their geometry.
+  const masonry = aqueduct.getObjectByName('MillAqueduct_Pigment')
+  if (masonry instanceof THREE.Mesh) {
+    const stone = masonry.geometry.clone()
+    const p = stone.getAttribute('position')
+    const west = archipelago.aqueductPath[0].x - buildings.mill.x
+    for (let i = 0; i < p.count; i++) {
+      const y = p.getY(i), z = p.getZ(i)
+      if (z < 3.62 || z > 4.96 || y < -.32 || y > .68) continue
+      const notch = 1 - archipelago.smooth(1.38, 2.55, Math.abs(p.getX(i) - (west + .18)))
+      p.setY(i, y - notch * (y + .32) * .92)
+    }
+    stone.computeVertexNormals()
+    masonry.geometry = stone
+  }
   const wheel = place(scene, spawn('Waterwheel'), waterwheel)
+  const eastWheel = place(scene, spawn('Waterwheel'), archipelago.secondWheel)
+  eastWheel.scale.setScalar(archipelago.secondWheel.radius/waterwheel.radius)
   const current = meshOf(aqueduct, 'MillCurrent')
   const weights = current.morphTargetInfluences!
   const flow = THREE.AnimationClip.findByName(aqueduct.animations, 'MillFlow')
@@ -175,6 +195,7 @@ export function placeGLBArchitecture(scene: THREE.Object3D, kits: Kit<'architect
     // The upper chute spills west of the axle (local X = -2.17).
     // Positive rotation about +Z carries those overshot paddles down.
     wheel.rotation.z = seconds * .47
+    eastWheel.rotation.z = -seconds*.38
     if (flow) mixer.setTime(seconds % flow.duration)
     else {
       // Standalone GLTF scenes may be supplied without the animation library.
@@ -206,7 +227,7 @@ const stone = (name: Flora) => name === 'MossRock' || name === 'LayeredCliffRock
 // Distant foliage uses a smaller index list over the same GLB attributes.
 // Grid planes through the trunk axis keep opposite sides of a thin trunk
 // separate. Never merge a buried tip with a wind-displaced vertex.
-export function distantFlora(source: THREE.BufferGeometry, step: number) {
+export function distantFlora(source: THREE.BufferGeometry, step: number, architecture=false) {
   const p = source.getAttribute('position'), uv = source.getAttribute('uv'), indices = source.index!
   const uv1 = source.getAttribute('uv1')
   const cells = new Map<string, number>(), remap = new Int32Array(p.count)
@@ -216,16 +237,19 @@ export function distantFlora(source: THREE.BufferGeometry, step: number) {
     if (uv1 && uv1.getY(i) > .25) { remap[i] = -1; continue }
     const y = p.getY(i)
     const xCell = Math.floor(p.getX(i) / step), zCell = Math.floor(p.getZ(i) / step)
-    // Retain the height profile of short grass as well as the two tree
-    // wind bands, with a dedicated cell below the soil line.
-    const yCell = y < 0 ? -1 : y <= .65 ? Math.floor(y / step) : 1 + Math.floor(.65 / step) + Math.floor((y - .65) / step)
+    // Keep the two wind bands separate. Only buried roots can collapse
+    // below the pivot: the negative half of a pier or bell stays visible.
+    const yCell = architecture || y >= 0 && y <= .65 ? Math.floor(y / step) :
+      y < 0 ? -1 : 1 + Math.floor(.65 / step) + Math.floor((y - .65) / step)
     const tileBucket = uv ? Math.floor(uv.getX(i) / 32) : 0
     const key = `${xCell},${yCell},${zCell},${tileBucket}`
     if (!cells.has(key)) cells.set(key, i)
     remap[i] = cells.get(key)!
   }
   const reduced: number[] = [], faces = new Set<string>()
-  for (let i = 0; i < indices.count; i += 3) {
+  // In particular, the farmhouse shell excludes its mill wheel by drawRange.
+  const end=Math.min(indices.count,source.drawRange.start+source.drawRange.count)
+  for (let i = source.drawRange.start; i < end; i += 3) {
     const a = remap[indices.getX(i)], b = remap[indices.getX(i + 1)], c = remap[indices.getX(i + 2)]
     if (a < 0 || b < 0 || c < 0 || a === b || b === c || c === a) continue
     const lo = Math.min(a, b, c), hi = Math.max(a, b, c)
@@ -262,19 +286,203 @@ function foliageView(source: THREE.BufferGeometry, ground?: THREE.InstancedBuffe
   return geometry
 }
 
+// The two reduced canopies have no alpha cards. Reuse the painted wind
+// vertex stage and light the solid crowns without per-pixel atlas or PCF taps.
+function horizonLeaves(){
+  const paint=foliage.tree
+  const material=new THREE.ShaderMaterial({
+    uniforms:paint.uniforms,vertexShader:paint.vertexShader,vertexColors:true,
+    side:THREE.DoubleSide,defines:{LEAF_LIGHTING:1,USE_GOUACHE_ATLAS:1},
+    fragmentShader:`
+      varying vec3 world,pigment,norm;
+      varying vec2 vAtlasUv,vCrownShade;
+      uniform vec3 sun,warmTint,coolShadowTint,shadowLift,warmLift,hazeColor,cloudHighlight,skyHorizon;
+      uniform float moonGlow,mist;
+      void main(){
+        vec3 n=normalize(norm),eye=cameraPosition-world;
+        float d=length(eye);
+        float bark=1.-step(.5,abs(floor(vAtlasUv.x/32.)-4.));
+        float l=dot(n,sun);
+        float w=clamp((l+.44)/1.44,0.,1.);
+        float light=.31*smoothstep(.18,.28,w)+.43*smoothstep(.46,.57,w)+.26*smoothstep(.78,.88,w);
+        vec3 color=mix(pigment*coolShadowTint+shadowLift*(.72+n.y*.23),pigment*warmTint+warmLift,light);
+        float maple=1.-smoothstep(265.,325.,distance(world.xz,vec2(940.,430.)));
+        color+=maple*(1.-bark)*pigment*vec3(.54,.39,.09)*(.47+.53*max(0.,-l));
+        color*=1.-.23*vCrownShade.y-.19*bark*vCrownShade.x;
+        color*=mix(vec3(1.),vec3(.47,.54,.71),moonGlow);
+        float height=smoothstep(168.,460.,cameraPosition.y);
+        float haze=smoothstep(mix(150.,600.,height),mix(2600.,5600.,height),d);
+        haze=mix(haze,1.,mist*.72*smoothstep(8.,245.,d));
+        color=mix(color,mix(hazeColor,cloudHighlight,mist*.48),haze);
+        color=mix(color,skyHorizon,.34*(1.-height)*smoothstep(510.,1040.,d));
+        gl_FragColor=vec4(color,.03);
+      }`,
+  })
+  Object.assign(material.defaultAttributeValues,paint.defaultAttributeValues)
+  return material
+}
+
+// Small cells answer proximity queries. Neighbouring cells share draw buffers
+// only *after* choosing detail, so a near crown never promotes its neighbours.
+function canopyDetail(flora:THREE.InstancedMesh[]) {
+  const tiles=new Map<string,THREE.InstancedMesh[]>()
+  for(const mesh of flora){
+    if(!tall.has(mesh.name)) continue
+    const {x,z}=mesh.boundingSphere!.center
+    const key=[mesh.userData.island,mesh.name,Math.floor(x/300),Math.floor(z/300)].join(':')
+    if(!tiles.has(key)) tiles.set(key,[])
+    tiles.get(key)!.push(mesh)
+  }
+  const cache=new Map<THREE.BufferGeometry,THREE.BufferGeometry>()
+  const matrix=new THREE.Matrix4(),silhouette=horizonLeaves()
+  const stands=Array.from(tiles.values(),cells=>{
+    const source=cells[0],full=source.geometry,horizon=source.userData.reflectGeometry
+    const autumn=source.name==='AutumnMaple' || source.name==='GoldenGinkgo'
+    if(!cache.has(full)) cache.set(full,distantFlora(full,autumn?.72:.8))
+    const capacity=cells.reduce((n,m)=>n+m.count,0)
+    // Keep culled trees in a fourth, unsubmitted buffer so scene queries and
+    // photo tools can still enumerate every trunk exactly once.
+    const draws=[full,cache.get(full)!,horizon,horizon].map(geometry=>{
+      const mesh=new THREE.InstancedMesh(geometry,geometry===horizon?silhouette:source.material,capacity)
+      mesh.name=source.name
+      mesh.userData.island=source.userData.island
+      mesh.userData.reflectGeometry=horizon
+      mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
+      mesh.instanceColor=new THREE.InstancedBufferAttribute(new Float32Array(capacity*3),3).setUsage(THREE.DynamicDrawUsage)
+      mesh.count=0
+      mesh.boundingSphere=new THREE.Sphere()
+      mesh.matrixAutoUpdate=false
+      source.parent!.add(mesh)
+      return mesh
+    })
+    const bounds=new THREE.Sphere()
+    // Shade large, overlapping stands only after the foreground architecture.
+    draws[1].renderOrder=2
+    draws[2].renderOrder=3
+    const groups=cells.map(cell=>{
+      bounds.union(cell.boundingSphere!)
+      cell.removeFromParent()
+      const crowns=Array.from({length:cell.count},(_,i)=>{
+        cell.getMatrixAt(i,matrix)
+        const crown=full.boundingSphere!.clone().applyMatrix4(matrix)
+        crown.radius+=.55
+        return crown
+      })
+      return {cell,crowns,levels:new Uint8Array(cell.count).fill(4),outside:false}
+    })
+    draws[3].boundingSphere!.copy(bounds)
+    // The sightline through the gorge ends on the main island's east ridge.
+    // Retain its real camphor crowns even across the intervening open sea.
+    const range=source.name==='SummerCamphorA'?1060:575
+    return {bounds,groups,draws,range,outside:false}
+  })
+  // Expose the actual render batches, never detached cells with stale layers.
+  const undergrowth=flora.filter(mesh=>!tall.has(mesh.name))
+  flora.splice(0,flora.length,...undergrowth,...stands.flatMap(stand=>stand.draws))
+  const eyePos=new THREE.Vector3(),view=new THREE.Frustum(),mirror=new THREE.Frustum()
+  const flipY=new THREE.Matrix4().makeScale(1,-1,1)
+  const previous=new THREE.Matrix4(),lastEye=new THREE.Vector3()
+  let hasView=false
+  return (eye?:Point & {y?:number},camera?:THREE.Camera)=>{
+    // At the port the land shader cuts a moving, noise-shaped horizon. Use
+    // the identical sky and discard path there, including in the reflection.
+    const port=eye && Math.abs(eye.y??0)<38 && (eye.x+26)**2+(eye.z-558)**2<98**2
+    if(camera){
+      camera.updateWorldMatrix(true,false)
+      matrix.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse)
+      if(eye && eye.y!==undefined){
+        eyePos.set(eye.x,eye.y,eye.z)
+        if(hasView && previous.equals(matrix) && lastEye.equals(eyePos)) return
+        previous.copy(matrix)
+        lastEye.copy(eyePos)
+      }
+      view.setFromProjectionMatrix(matrix)
+      mirror.setFromProjectionMatrix(matrix.multiply(flipY))
+    }
+    hasView=!!camera && eye?.y!==undefined
+    for(const stand of stands){
+      const {bounds,groups,draws,range}=stand
+      eyePos.set(eye?.x??0,eye?.y??bounds.center.y,eye?.z??0)
+      const distance2=bounds.center.distanceToSquared(eyePos)
+      const reflect=eyePos.y<108 && distance2<(112+bounds.radius)**2
+      const visible=!eye || (distance2<=(range+bounds.radius)**2 && (!camera ||
+        distance2<=(28+bounds.radius)**2 || view.intersectsSphere(bounds) || (reflect && mirror.intersectsSphere(bounds))))
+      if(!visible && stand.outside) continue
+      stand.outside=!visible
+      draws[1].material=draws[2].material=port ? draws[0].material : silhouette
+      // Rotation typically changes only the horizon and hidden lists.
+      // Leave stable, high-detail GPU buffers and their bounds untouched.
+      let dirty=0
+      for(const group of groups){
+        const {cell,crowns,levels}=group
+        const sphere=cell.boundingSphere!, d2=sphere.center.distanceToSquared(eyePos)
+        // Do not frustum-cull shadow casters behind the eye. Test the reflected
+        // frustum too, since a crown can appear only in the sea below the lens.
+        if(eye && (!visible || d2>(range+sphere.radius)**2 || (camera && d2>(28+sphere.radius)**2 && !view.intersectsSphere(sphere) &&
+           !(reflect && mirror.intersectsSphere(sphere))))){
+          if(!group.outside){
+            for(const level of levels) dirty|=1<<level
+            levels.fill(3)
+            dirty|=8
+            group.outside=true
+          }
+          continue
+        }
+        group.outside=false
+        for(let i=0;i<crowns.length;i++){
+          const crown=crowns[i],d2=crown.center.distanceToSquared(eyePos)
+          const level=!eye || d2<=28**2 ? 0 :
+            d2>range*range || (camera && !view.intersectsSphere(crown) && !(reflect && d2<=112**2 && mirror.intersectsSphere(crown))) ? 3 :
+            d2<=92**2 ? 1 : 2
+          if(levels[i]!==level){
+            dirty|=(1<<level)|(1<<levels[i])
+            levels[i]=level
+          }
+        }
+      }
+      if(dirty){
+        for(let i=0;i<4;i++) if(dirty & (1<<i)) draws[i].count=0
+        for(const {cell,levels} of groups) for(let i=0;i<cell.count;i++){
+          if(!(dirty & (1<<levels[i]))) continue
+          const mesh=draws[levels[i]]
+          mesh.instanceMatrix.copyAt(mesh.count,cell.instanceMatrix,i)
+          mesh.instanceColor!.copyAt(mesh.count++,cell.instanceColor!,i)
+        }
+        for(let i=0;i<3;i++){
+          const mesh=draws[i]
+          if(!mesh.count || !(dirty & (1<<i))) continue
+          mesh.instanceMatrix.needsUpdate=mesh.instanceColor!.needsUpdate=true
+          mesh.computeBoundingSphere()
+          mesh.boundingSphere!.radius+=.8
+        }
+      }
+      for(const mesh of draws){
+        mesh.visible=visible && mesh.count>0 && mesh!==draws[3]
+        mesh.userData.noReflect=!reflect || mesh===draws[2]
+      }
+      const near=draws[0]
+      near.userData.cullMainInstances=true
+      if(near.visible && (!eye || near.boundingSphere!.distanceToPoint(eyePos)<=28)) near.layers.enable(2)
+      else near.layers.disable(2)
+    }
+  }
+}
+
 function foliageDetail(flora: THREE.InstancedMesh[]) {
+  const updateCanopy=canopyDetail(flora)
+  updateCanopy()
   const cache = new Map<string, { far: THREE.BufferGeometry; horizon: THREE.BufferGeometry }>()
-  const batches = flora.map(mesh => {
-    const full = mesh.geometry, tree = tall.has(mesh.name), grass = carpet.has(mesh.name)
+  const batches = flora.filter(mesh=>!tall.has(mesh.name)).map(mesh => {
+    const full = mesh.geometry, grass = carpet.has(mesh.name)
     const sunflower = mesh.name === 'Sunflower'
     if (!cache.has(mesh.name)) {
       // The revised short tuft carries detailed curved blades. Keep them
       // at arm's length and reduce to about 32 faces in the middle distance.
       const shrub = mesh.name === 'LushShrub' || mesh.name === 'HydrangeaBush' || mesh.name === 'TeaHedge'
-      const step = tree ? .72 : mesh.name === 'LayeredCliffRock' ? .36 : mesh.name === 'MossRock' ? .22 : shrub ? .26 :
-        mesh.name === 'GrassTuftSoft' ? .09 : grass ? .075 : sunflower ? .115 : .2
+      const step = stone(mesh.name as Flora) ? .36 : shrub ? .32 :
+        mesh.name === 'GrassTuftSoft' ? .09 : mesh.name==='SusukiPlume' ? .135 : grass ? .075 : sunflower ? .115 : .2
       const far = distantFlora(full, step)
-      const horizon = tree ? mesh.userData.reflectGeometry : sunflower ? distantFlora(full, .24) : far
+      const horizon = sunflower ? distantFlora(full, .24) : far
       cache.set(mesh.name, { far, horizon })
     }
     const lod = cache.get(mesh.name)!
@@ -282,38 +490,72 @@ function foliageDetail(flora: THREE.InstancedMesh[]) {
     const far = ground ? foliageView(lod.far, ground) : lod.far
     const horizon = ground || grass ? far : lod.horizon
     const rock = mesh.name === 'MossRock' || mesh.name === 'LayeredCliffRock'
-    const canopy = tree || (full.hasAttribute('uv1') && !sunflower && !grass)
-    const limit = rock ? 150 : canopy ? 130 : sunflower ? 18 : mesh.name === 'GrassTuftSoft' ? 14 : grass ? 32 : 42
-    // A sparse 128 m grove can have a 110 m sphere. Test the actual
+    const canopy = full.hasAttribute('uv1') && !sunflower && !grass
+    const limit = rock ? 12 : mesh.name === 'TeaHedge' ? 25 : canopy ? 19 : sunflower ? 18 : mesh.name === 'GrassTuftSoft' ? 14 : grass ? 32 : 42
+    // A sparse grove can have a large bounding sphere. Test the actual
     // crowns inside it, so an empty corner cannot promote a whole forest.
     const matrix = new THREE.Matrix4()
     const footprints = rock || canopy ? Array.from({ length: mesh.count }, (_, i) => {
       mesh.getMatrixAt(i, matrix)
       return full.boundingSphere!.clone().applyMatrix4(matrix)
     }) : undefined
-    const range = tree || mesh.name === 'LayeredCliffRock' ? Infinity : grass ? 62 : sunflower ? 165 : 175
-    return { mesh, full, tree, sunflower, far, horizon, bounds: mesh.boundingSphere!, footprints, limit, range }
+    const range = rock ? 52 : grass ? 84 : sunflower ? 165 : 125
+    // Fine blades fill only a few samples. Let opaque paths and walls
+    // populate depth first, especially when looking across the whole valley.
+    if (grass) mesh.renderOrder = 2
+    return { mesh, full, sunflower, far, horizon, bounds: mesh.boundingSphere!, footprints, limit, range }
   })
-  return (eye?: Point & { y?: number }) => {
-    for (const { mesh, full, tree, sunflower, far, horizon, bounds, footprints, limit, range } of batches) {
-      if (!eye) { mesh.visible = true; mesh.geometry = full; if (tree) mesh.layers.enable(2); continue }
-      const d = Math.hypot(eye.x - bounds.center.x, (eye.y ?? bounds.center.y) - bounds.center.y, eye.z - bounds.center.z)
-      const gap = d - bounds.radius
-      if (tree) {
-        if (gap <= 56) mesh.layers.enable(2)
-        else mesh.layers.disable(2)
+  // Hide whole areas from Three's main, depth and reflection traversals.
+  // Keep individual batch bounds for exact LOD at the active area's edges.
+  const areas=new Map<string,{root:THREE.Group; bounds:THREE.Sphere; cells:typeof batches}>()
+  for(const cell of batches){
+    const {mesh,bounds,range}=cell
+    const key=Math.floor(bounds.center.x/144)+','+Math.floor(bounds.center.z/144)
+    if(!areas.has(key)){
+      const root=group(mesh.parent!)
+      root.matrixAutoUpdate=false
+      root.userData.noReflect=true
+      areas.set(key,{root,bounds:new THREE.Sphere(),cells:[]})
+    }
+    const area=areas.get(key)!
+    area.root.add(mesh)
+    area.cells.push(cell)
+    area.bounds.union(new THREE.Sphere(bounds.center,bounds.radius+range))
+  }
+  const previousEye=new THREE.Vector3(Infinity,Infinity,Infinity)
+  return (eye?: Point & { y?: number },camera?:THREE.Camera) => {
+    updateCanopy(eye,camera)
+    // Rock and ground-cover LOD depends only on translation, not camera yaw.
+    if(eye && previousEye.x===eye.x && previousEye.y===eye.y && previousEye.z===eye.z) return
+    previousEye.set(eye?.x??Infinity,eye?.y??Infinity,eye?.z??Infinity)
+    for(const {root,bounds:area,cells} of areas.values()){
+      const visible=!eye || (eye.x-area.center.x)**2+(eye.z-area.center.z)**2+((eye.y??area.center.y)-area.center.y)**2<=area.radius**2
+      if(!visible){
+        if(root.visible) for(const {mesh} of cells) mesh.visible=false
+        root.visible=false
+        continue
       }
-      mesh.visible = gap <= range
-      const view = sunflower ? d : gap
-      if (view > (sunflower ? 42 : 185)) mesh.geometry = horizon
-      else if (view > limit) mesh.geometry = far
-      else if (footprints) {
-        mesh.geometry = far
-        for (const { center, radius } of footprints) {
-          const dx = eye.x - center.x, dz = eye.z - center.z, dy = (eye.y ?? center.y) - center.y
-          if (dx * dx + dy * dy + dz * dz <= (limit + radius) ** 2) { mesh.geometry = full; break }
-        }
-      } else mesh.geometry = full
+      root.visible=true
+      for (const { mesh, full, sunflower, far, horizon, bounds, footprints, limit, range } of cells) {
+        if (!eye) { mesh.visible = true; mesh.geometry = full; continue }
+        const dx = eye.x - bounds.center.x, dz = eye.z - bounds.center.z, dy = (eye.y ?? bounds.center.y) - bounds.center.y
+        const d2 = dx * dx + dy * dy + dz * dz
+        mesh.visible = d2 <= (range + bounds.radius) ** 2
+        if (!mesh.visible) continue
+        const d = Math.sqrt(d2), gap = d - bounds.radius
+        // A two-metre release band avoids repeatedly promoting a whole tile
+        // when a rotating boom grazes the same plant on successive frames.
+        const threshold = mesh.geometry === full ? limit + 2 : limit
+        if (sunflower && d > 42) mesh.geometry = horizon
+        else if ((sunflower ? d : gap) > threshold) mesh.geometry = far
+        else if (footprints && gap <= limit + 2) {
+          mesh.geometry = far
+          for (const { center, radius } of footprints) {
+            const dx = eye.x - center.x, dz = eye.z - center.z, dy = (eye.y ?? center.y) - center.y
+            if (dx * dx + dy * dy + dz * dz <= (threshold + radius) ** 2) { mesh.geometry = full; break }
+          }
+        } else mesh.geometry = full
+      }
     }
   }
 }
@@ -350,750 +592,357 @@ export function ginkgoGrove(x: number, z: number) {
   return Math.sin(x * .17 + Math.cos(z * .091)) + .83 * Math.sin(z * .153 - x * .067) > .18
 }
 
-function forestWindow(x: number, z: number, y: number) {
-  const density = Math.sin(x * .133 + Math.cos(z * .12)) + Math.cos(z * .16 - x * .052)
-  return density < -.96 + 2.4 * archipelago.smooth(152, 175, y)
+function winterFoliage(source:THREE.BufferGeometry){
+  const geometry=geometryView(source), colors=source.getAttribute('color').clone()
+  const normals=source.getAttribute('normal'), positions=source.getAttribute('position')
+  const indigo=new THREE.Color(0x354e77), snow=new THREE.Color(0xf1f9ff), shade=new THREE.Color()
+  for(let index=0;index<colors.count;index++){
+    if(colors.getY(index)<colors.getX(index)*.96 && positions.getY(index)<2.5) continue
+    const frost=archipelago.smooth(-.48,.62,normals.getY(index)+.17*Math.sin(positions.getY(index)*3.2))
+    shade.copy(indigo).lerp(snow,.09+.91*frost)
+    colors.setXYZ(index,shade.r,shade.g,shade.b)
+  }
+  return geometry.setAttribute('color',colors)
 }
 
-type Plant = (name: Flora, x: number, z: number, size: number, island: Island, yaw?: number,
-  field?: EcologySample, tilt?: number) => boolean
-
-// A lower pool can be the closest water body while a higher channel still
-// reaches the same bank. Check every overlapping reach, including the feeder.
-const channels = [archipelago.bambooCreek, archipelago.millFeeder, archipelago.aqueductPath,
-  archipelago.westEstuary, archipelago.mapleCreek].map(course => {
-  const xs = course.map(p => p.x), zs = course.map(p => p.z)
-  return { course, left: Math.min(...xs) - 3.6, right: Math.max(...xs) + 3.6,
-    north: Math.min(...zs) - 3.6, south: Math.max(...zs) + 3.6 }
-})
-
-function wetBank(x: number, z: number, y: number) {
-  for (const pool of archipelago.inlandPools) {
-    if (y > pool.y + .02) continue
-    const dx = x - pool.x, dz = z - pool.z
-    if (Math.abs(dx) > pool.rx + .5 || Math.abs(dz) > pool.rz + .5) continue
-    // Conservative half-metre margin even along the ellipse diagonals.
-    if ((dx / pool.rx) ** 2 + (dz / pool.rz) ** 2 <= (1 + .5 / Math.min(pool.rx, pool.rz)) ** 2) return true
+function petalFaces(source:THREE.BufferGeometry){
+  const geometry=foliageView(source), colors=source.getAttribute('color').clone()
+  for(let index=0;index<colors.count;index++){
+    const light=.61+.39*colors.getX(index)
+    colors.setXYZ(index,light,light,light)
   }
-  for (const reach of channels) {
-    if (x < reach.left || x > reach.right || z < reach.north || z > reach.south) continue
-    const { distance, level } = archipelago.channel(x, z, reach.course)
-    if (distance < 3.6 && y <= level + .02) return true
+  return geometry.setAttribute('color',colors)
+}
+
+function localUnderstory(scene:THREE.Object3D,kits:Kit<'flora'>){
+  const spawn=library('flora',kits), pose=new THREE.Object3D(), shade=new THREE.Color()
+  const kinds=['MeadowGrass','GrassTuftSoft','CloverPatch','FallenLeaves'] as const
+  const patches=kinds.map(name=>{
+    const source=meshOf(spawn(name),name).geometry
+    const painted=name==='FallenLeaves'?petalFaces(source):source
+    const geometry=distantFlora(painted,.093)
+    const mesh=new THREE.InstancedMesh(geometry,foliageMaterial(name),4800)
+    mesh.name=name
+    mesh.renderOrder=2
+    mesh.count=0
+    mesh.userData.noReflect=true
+    mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
+    scene.add(mesh)
+    return mesh
+  })
+  type Clump={matrix:THREE.Matrix4;kind:number;color:number;radius:number}
+  const cells=new Map<number,Clump[]>(), sphereCenter=new THREE.Vector3()
+  let lastX=Infinity,lastZ=Infinity,lastY=Infinity
+  function scatter(east:number,south:number,key:number){
+    const clumps:Clump[]=[], random=seeded(Math.imul(key,2654435761))
+    const island=archipelago.islandAt(east*20+10,south*20+10)
+    if(!island || island==='winter') return clumps
+    const spring=island==='spring', autumn=island==='autumn'
+    for(let index=0;index<36;index++){
+      const x=east*20+random()*20,z=south*20+random()*20
+      if(spring && Math.abs(x+690)<71 && (Math.abs(z-420)<6 || Math.abs(x+689)<8)) continue
+      const th=terrainHeight(x,z)
+      if(th<.8) continue
+      const dx=terrainHeight(x+.4,z)-terrainHeight(x-.4,z),dz=terrainHeight(x,z+.4)-terrainHeight(x,z-.4)
+      if(!(Math.abs(dx)+Math.abs(dz)<1.02) || .8/Math.hypot(dx,.8,dz)<.78) continue
+      if(archipelago.road(x,z).distance<1.75) continue
+      const y=meshHeight(scene,x,z)
+      if(y<1 || Math.abs(y-th)>.4) continue
+      if(autumn && Math.abs(x-690)<44 && Math.abs(z-400)<33 && !archipelago.clearForScatter(x,z)) continue
+      if((archipelago.effectiveWaterAt(x,z)??-Infinity)>y-.05) continue
+      const litter=(spring || autumn) && index%3===0
+      const kind=litter?3:Math.floor(random()*3)
+      const size=.8+random()*1.06
+      pose.position.set(x,y+(litter?.015:-.052*size),z)
+      pose.rotation.set(-Math.atan2(dz,.8),turn*random(),Math.atan2(dx,.8),'ZXY')
+      pose.scale.setScalar(size)
+      pose.updateMatrix()
+      const color=litter?spring?0xffbded:0xff8e37:autumn?0xffca68:0xe4ffad
+      clumps.push({matrix:pose.matrix.clone(),kind,color,radius:index<8?168:index<18?94:52})
+    }
+    return clumps
+  }
+  // This ground cover has neither shadows nor reflections. Keep a padded
+  // frustum for the next few degrees of orbit instead of submitting a full
+  // circle of grass. Reuse the scatter cells even as the view turns.
+  const view=new THREE.Frustum(),projection=new THREE.Matrix4()
+  const lastDirection=new THREE.Vector3(),direction=new THREE.Vector3(),tuft=new THREE.Sphere()
+  let lastProjectionX=0,lastProjectionY=0
+  return (eye:Point & {y?:number},camera?:THREE.Camera)=>{
+    const altitude=eye.y??0
+    const px=camera?.projectionMatrix.elements[0]??0,py=camera?.projectionMatrix.elements[5]??0
+    if(camera) direction.set(0,0,-1).transformDirection(camera.matrixWorld)
+    if(Math.hypot(eye.x-lastX,eye.z-lastZ,altitude-lastY)<9 &&
+      px>=.97*lastProjectionX && py>=.97*lastProjectionY && (!camera || direction.dot(lastDirection)>.98)) return
+    lastX=eye.x;lastZ=eye.z;lastY=altitude
+    lastProjectionX=px;lastProjectionY=py
+    lastDirection.copy(direction)
+    if(camera) view.setFromProjectionMatrix(projection.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse))
+    if(cells.size>2400) cells.clear()
+    for(const patch of patches) patch.count=0
+    for(let east=Math.floor(eye.x/20)-9;east<=Math.floor(eye.x/20)+9;east++){
+      for(let south=Math.floor(eye.z/20)-9;south<=Math.floor(eye.z/20)+9;south++){
+        if((east*20+10-eye.x)**2+(south*20+10-eye.z)**2>184**2) continue
+        const key=archipelago.roadCellKey(east,south)
+        let clumps=cells.get(key)
+        if(!clumps){ clumps=scatter(east,south,key); cells.set(key,clumps) }
+        for(const {matrix,kind,color,radius} of clumps){
+          const elements=matrix.elements
+          const d2=(elements[12]-eye.x)**2+(elements[14]-eye.z)**2+(elements[13]-altitude)**2
+          if(d2>radius**2) continue
+          if(camera){
+            tuft.center.setFromMatrixPosition(matrix)
+            // Allow 9 m translation, 0.2 rad rotation, modest FOV changes
+            // and the tuft itself. Reuse the sphere for every clump.
+            tuft.radius=12+.23*Math.sqrt(d2)
+            if(!view.intersectsSphere(tuft)) continue
+          }
+          const patch=patches[kind]
+          patch.setColorAt(patch.count,shade.setHex(color))
+          patch.setMatrixAt(patch.count++,matrix)
+        }
+      }
+    }
+    sphereCenter.set(eye.x,altitude,eye.z)
+    for(const patch of patches){
+      patch.visible=patch.count>0
+      if(!patch.visible) continue
+      patch.instanceMatrix.needsUpdate=patch.instanceColor!.needsUpdate=true
+      ;(patch.boundingSphere ??= new THREE.Sphere()).set(sphereCenter,196)
+    }
+  }
+}
+
+
+// Protect the entire glide between hoops, including the outside of a banked turn.
+function crossesFlightLane(x:number, top:number, z:number, crown:number) {
+  let from:Position=launchPad
+  for(const ring of rings){
+    const dx=ring.x-from.x, dz=ring.z-from.z
+    const t=THREE.MathUtils.clamp(((x-from.x)*dx+(z-from.z)*dz)/(dx*dx+dz*dz),0,1)
+    if(top+ring.radius+1>from.y+t*(ring.y-from.y) &&
+       Math.hypot(x-from.x-dx*t,z-from.z-dz*t)<ring.radius+crown+1) return true
+    from=ring
   }
   return false
 }
 
-function litterFitter(geometry: THREE.BufferGeometry) {
-  const p = geometry.getAttribute('position')
-  const leaves = connectedParts(geometry).map(({ vertices, bounds }) => ({
-    vertices, centre: bounds.getCenter(new THREE.Vector3()).setY(0), sample: new THREE.Vector3(),
-  }))
-  const up = new THREE.Vector3(0, 1, 0), v = new THREE.Vector3(), mean = new THREE.Vector3()
-  return (transform: THREE.Object3D, yaw: number) => {
-    // Least squares y = ax + bz + c through the eight footprint samples.
-    // Work relative to the instance origin to avoid subtracting large squares.
-    const origin = transform.position
-    mean.setScalar(0)
-    for (const { centre, sample } of leaves) {
-      sample.copy(centre).applyMatrix4(transform.matrix)
-      sample.y = terrainHeight(sample.x, sample.z)
-      mean.add(sample.sub(origin))
-    }
-    mean.divideScalar(leaves.length)
-    let xx = 0, xz = 0, zz = 0, xy = 0, zy = 0
-    for (const { sample } of leaves) {
-      const { x, y, z } = sample.sub(mean)
-      xx += x * x; xz += x * z; zz += z * z; xy += x * y; zy += z * y
-    }
-    const det = xx * zz - xz * xz
-    if (det < 1e-10) return false
-    const a = (xy * zz - zy * xz) / det, b = (zy * xx - xy * xz) / det
-    const base = origin.y + mean.y - a * mean.x - b * mean.z
-    if (Math.abs(base - origin.y) > .01) return false
-    origin.y = base - .0035
-    transform.quaternion.setFromUnitVectors(up, v.set(-a, 1, -b).normalize())
-    transform.rotateY(yaw)
-    transform.updateMatrix()
-    // A single instance cannot bend across a ridge. Check each blade's
-    // closest and highest point separately, allowing for Float32 rounding.
-    for (const { vertices } of leaves) {
-      let low = Infinity, high = -Infinity
-      for (const i of vertices) {
-        v.fromBufferAttribute(p, i).applyMatrix4(transform.matrix)
-        const gap = v.y - terrainHeight(v.x, v.z)
-        low = Math.min(low, gap)
-        high = Math.max(high, gap)
-      }
-      if (low > .00798 || high < .00402) return false
-    }
-    return true
-  }
-}
-
-function plantMeadows(scene: THREE.Object3D, plant: Plant, trees: (Point & { island: Island })[]) {
-  const { buildings, blockers, breakwater, lanterns, signs, docks, benches, roads, bambooCreek, mapleCreek,
-    westEstuary, inlandPools, hikerCamps, waysideSpouts, lookout } = archipelago
-  // Keep the original budget for other ground cover independent of the
-  // number of rejected leaf clusters on sharp ridges.
-  const random = seeded(41682), target = 10000, autumnTarget = 2866
-  const clearings = blockers.map(b => ({
-    x: b.x, z: b.z, half: b.width / 2 + .95,
-    back: b.depth / 2 + (b.x === buildings.lighthouse.x ? 1.6 : .95), front: b.depth / 2 + 1.6,
-  }))
-  clearings.push({ ...buildings.shrine, half: 6.2, back: 5.2, front: 5.2 },
-    { ...lookout, half: lookout.width / 2 + .2, back: lookout.depth / 2 + .2, front: lookout.depth / 2 + .2 })
-  const m = sunflowerMeadow
-  let count = 0, autumnLeaves = 0
-  function sprig(x: number, z: number, size: number, accent?: 'MossRock' | 'WatersideReeds' | 'HydrangeaBush' | 'FallenLeaves') {
-    x = Math.fround(x); z = Math.fround(z)
-    if ((count >= target && accent !== 'FallenLeaves') || terrainHeight(x, z) < .36) return false
-    if (clearings.some(b => Math.abs(x - b.x) <= b.half && z >= b.z - b.back && z <= b.z + b.front)) return false
-    if (docks.some(d => archipelago.onPier(d, x, z, .08)) || archipelago.bridgeDeck(x, z) !== undefined) return false
-    const dx = x - m.x, dz = z - m.z
-    if (Math.abs(dx) < m.halfWidth + 2 && Math.abs(dz - .61 * Math.sin(dx * .22)) < 1.25) return false
-    const field = sampleEcology(x, z), id = field.island
-    if (!id || field.elevation <= field.waterLevel || (accent === 'FallenLeaves' && id !== 'autumn')) return false
-    const roll = random()
-    let name: Flora
-    if (accent) name = accent
-    else if (id === 'reef' || field.biome === 'coastal_dune') name = 'DuneGrass'
-    else if (id === 'autumn') name = roll < .52 ? 'FallenLeaves' : roll < .81 ? 'SusukiPlume' : 'GrassTuftSoft'
-    else if (id === 'spring') name = roll < .56 ? 'FallenLeaves' : roll < .84 ? 'GrassTuftSoft' : 'CloverPatch'
-    else if (field.biome === 'riparian_moss') name = roll < .62 ? 'WatersideReeds' : 'GrassTuftSoft'
-    else if (field.elevation >= 122) name = roll < .69 ? 'SusukiPlume' : 'GrassTuftSoft'
-    else name = roll < .72 ? 'GrassTuftSoft' : roll < .92 ? 'CloverPatch' : 'MeadowGrass'
-    const yaw = name === 'DuneGrass' || name === 'SusukiPlume' ? -.49 + (random() - .5) * 1.16 : random() * turn
-    if (!archipelago.clearOfProps(x, z)) return false
-    if (!plant(name, x, z, size, id, yaw, field)) return false
-    if (name === 'FallenLeaves' && id === 'autumn') autumnLeaves++
-    else if (carpet.has(name)) count++
-    return true
-  }
-  function tuft(x: number, z: number, n: number, radius: number, moss = false) {
-    if (moss) sprig(x, z, .18 + .17 * random(), 'MossRock')
-    for (let i = 0; i < n; i++) {
-      const a = random() * turn, r = radius * Math.sqrt(random())
-      sprig(x + r * Math.cos(a), z + r * Math.sin(a), .65 + .62 * random())
-    }
-  }
-  // Sample the actual stone plinths. Leave the central approach to each door clear.
-  for (const b of clearings) {
-    const w = b.half + .24, back = b.back + .24, front = b.front + .24
-    for (const side of [-1, 1]) {
-      for (const end of [-back, front]) tuft(b.x + side * w, b.z + end, 7, .53, true)
-      for (let x = -w + 1; x < w - .5; x += .82 + random()) {
-        if (side < 0 || Math.abs(x) > 1.53) tuft(b.x + x, b.z + (side < 0 ? -back : front), 3, .34)
-      }
-      for (let z = -back + 1; z < front - .5; z += .82 + random()) tuft(b.x + side * w, b.z + z, 3, .32)
-    }
-  }
-  for (const gate of scene.getObjectsByProperty('name', 'Torii')) {
-    for (const side of [-1, 1]) {
-      const foot = gate.localToWorld(new THREE.Vector3(side * 2.62, 0, 0))
-      if (foot.y > 0) tuft(foot.x, foot.z, 10, .64, true)
-    }
-  }
-  for (const side of [-1, 1]) {
-    for (const p of [breakwater, ...lanterns]) tuft(p.x + side * .69, p.z, 6, .47, true)
-    for (const p of signs) tuft(p.x + side * .76, p.z, 6, .34, true)
-    for (const p of docks) tuft(p.x + side * 2.53, p.start - p.direction * .38, 14, .82, true)
-    for (const b of benches) tuft(b.x + 1.32 * side * Math.cos(b.yaw), b.z + 1.32 * side * Math.sin(b.yaw), 8, .48, true)
-  }
-  for (const p of [camp, ...hikerCamps, ...waysideSpouts]) {
-    for (let i = 0; i < 10; i++) {
-      const a = i * 2.4, r = 1.35 + random() * 1.18
-      tuft(p.x + r * Math.sin(a), p.z + r * Math.cos(a), 3, .43)
-    }
-  }
-  // The rainy eastern face, with groups beside the climbing shelves and the lookout.
-  const shrubs: Point[] = []
-  const anchors = [archipelago.cliffLedges[1], lookout]
-  for (let i = 0; i < 3500 && shrubs.length < 71; i++) {
-    const site = anchors[i % 2]
-    const cx = i < 48 ? site.x + random() * 18 - 9 : 52 + random() * 112
-    const cz = i < 48 ? site.z + random() * 18 - 9 : -164 + random() * 118
-    if (sampleEcology(cx, cz).hydrangeaSlope <= .32) continue
-    for (let j = 0; j < 12 && shrubs.length < 71; j++) {
-      const a = random() * turn, r = random() * 4.2, x = cx + r * Math.cos(a), z = cz + r * Math.sin(a)
-      if (x < 52 || x > 164 || z < -164 || z > -46 || sampleEcology(x, z).hydrangeaSlope <= .32 ||
-        road(x, z).distance < 2.55 || distance({ x, z }, anchors[0]) < 2.1 ||
-        Math.abs(x - lookout.x) < lookout.width / 2 + 1 && Math.abs(z - lookout.z) < lookout.depth / 2 + 1 ||
-        shrubs.some(p => distance(p, { x, z }) < 1.42)) continue
-      if (!sprig(x, z, .69 + random() * .57, 'HydrangeaBush')) continue
-      shrubs.push({ x, z })
-      if (random() < .46) sprig(x + .91, z, .35 + random() * .32, 'MossRock')
-      sprig(x - .84, z + .38, .62 + random() * .39, 'WatersideReeds')
-    }
-  }
-  // Follow the actual switchbacks on both sides, including the shelf below
-  // the cliff. Test distance against all bends, not just the sampled segment.
-  const east = roads.main.filter(p => p.x >= 68 && p.z <= -62 && p.y >= 41 && p.y <= 56)
-  for (let i = 0; i < 1800 && shrubs.length < 109; i++) {
-    const j = 1 + Math.floor(random() * (east.length - 1)), a = east[j - 1], b = east[j]
-    const offset = (shrubs.length % 2 ? 1 : -1) * (2.36 + 5.1 * random()) / distance(a, b)
-    const x = b.x + (b.z - a.z) * offset, z = b.z - (b.x - a.x) * offset
-    const gap = road(x, z).distance, y = terrainHeight(x, z)
-    if (x < 68 || x > 158 || z < -158 || z > -62 || y < 34.14 || y > 58 || gap < 2.35 || gap > 7.5 ||
-      sampleEcology(x, z).hydrangeaSlope <= .32 || distance({ x, z }, anchors[0]) < 2.1 ||
-      shrubs.some(p => distance(p, { x, z }) < 1.42)) continue
-    if (!sprig(x, z, .78 + .52 * random(), 'HydrangeaBush')) continue
-    shrubs.push({ x, z })
-    const r = .84 / distance(a, b)
-    sprig(x + r * (b.x - a.x), z + r * (b.z - a.z), .58 + .33 * random(), 'WatersideReeds')
-  }
-  for (let i = 0; i < 48; i++) {
-    const angle = i * 2.4, r = 7 + random() * 3
-    const x = buildings.bath.x + r * Math.sin(angle), z = buildings.bath.z + r * Math.cos(angle)
-    if (road(x, z).distance > 2.6) sprig(x, z, .68 + random() * .42, 'HydrangeaBush')
-  }
-  for (let i = 0; i < 148; i++) {
-    const x = m.x + (random() * 2 - 1) * (m.halfWidth + 1.1)
-    const z = m.z + (random() < .5 ? -1 : 1) * (m.halfDepth - 1.6 + 3.2 * random())
-    tuft(x, z, 5, .88)
-  }
-  // Sample both banks including the plunge pools. The water check is per blade cluster.
-  for (const p of inlandPools) for (let i = 0; i < 32; i++) {
-    const a = i * 2.4, r = .4 + 2.4 * random()
-    tuft(p.x + (p.rx + r) * Math.cos(a), p.z + (p.rz + r) * Math.sin(a), 4, .65)
-  }
-  for (const course of [bambooCreek, mapleCreek, westEstuary]) {
-    for (let i = 1; i < course.length; i++) {
-      const a = course[i - 1], b = course[i], span = distance(a, b)
-      if (!span || a.y - b.y > span) continue
-      for (let s = 0; s < span; s += 1.8) {
-        const r = (random() < .5 ? 1 : -1) * (2.87 + 1.25 * random())
-        const x = a.x + ((b.x - a.x) * s + (b.z - a.z) * r) / span
-        const z = a.z + ((b.z - a.z) * s - (b.x - a.x) * r) / span
-        if (terrainHeight(x, z) > b.y) tuft(x, z, 4, .62)
-      }
-    }
-  }
-  for (const tree of trees) {
-    if (tree.island === 'main') continue
-    const a = random() * turn
-    tuft(tree.x + Math.cos(a) * 1.3, tree.z + Math.sin(a) * 1.3, 6, 1.2)
-  }
-  // Alternate little banks of flowers and moss at walking intervals, then
-  // fill in shorter tufts. Look on the opposite side if a bend is too steep.
-  for (const route of Object.values(roads)) {
-    let gap = 16, side = 1
-    for (let i = 1; i < route.length; i++) {
-      const a = route[i - 1], b = route[i], span = distance(a, b)
-      gap += span
-      if (gap < 21 || !span) continue
-      for (const sign of [side, -side]) {
-        const x = b.x + sign * 2.54 * (b.z - a.z) / span, z = b.z - sign * 2.54 * (b.x - a.x) / span
-        if (road(x, z).distance < 2.16 || Math.abs(terrainHeight(x, z) - b.y) > .42) continue
-        const before = count
-        tuft(x, z, 5, .46, true)
-        if (count === before) continue
-        gap = -random() * 6
-        side = -sign
-        break
-      }
-    }
-  }
-  // Alternate sunlit windows, ridge turf, coastal tussocks and shaded road verges.
-  const paths = [roads.main, roads.spring, roads.main, roads.autumn, roads.main]
-  for (let i = 0; i < 12000 && count < target; i++) {
-    if (i % 3 === 0) {
-      const id = i % 15 === 0 ? 'reef' : 'main', site = islands[id]
-      const angle = random() * turn, r = random() * site.radius * 1.08
-      const x = site.x + Math.cos(angle) * r, z = site.z + Math.sin(angle) * r
-      const y = terrainHeight(x, z)
-      if (y < .42 || y > 175 || road(x, z).distance < 3 || (id === 'main' && y < 122 && y > 4 && !forestWindow(x, z, y))) continue
-      tuft(x, z, 15, 1.87)
-      continue
-    }
-    const path = paths[i % paths.length]
-    const index = Math.floor(random() * (path.length - 1))
-    const a = path[index], b = path[index + 1]
-    const angle = Math.atan2(b.x - a.x, b.z - a.z)
-    const r = (random() < .5 ? 1 : -1) * (2.3 + 2.22 * random())
-    const x = a.x + r * Math.cos(angle), z = a.z - r * Math.sin(angle)
-    if (road(x, z).distance < 2.21 || Math.abs(terrainHeight(x, z) - a.y) > 1.5) continue
-    tuft(x, z, 6 + Math.floor(random() * 5), .94)
-  }
-  // Scatter additional drifts below maple and ginkgo crowns, along the
-  // island trail and on the open slope above the autumn landing.
-  const grove = trees.filter(p => p.island === 'autumn')
-  for (let i = 0; i < 16000 && autumnLeaves < autumnTarget; i++) {
-    const sites = i % 3 ? grove : roads.autumn
-    const shore = i % 9 === 0
-    const centre = shore ? { x: 272, z: 108.5 } : sites[Math.floor(random() * sites.length)]
-    const angle = random() * turn, radius = .55 + Math.sqrt(random()) * (shore ? 12 : 4.8)
-    const x = centre.x + radius * Math.cos(angle), z = centre.z + radius * Math.sin(angle)
-    if (road(x, z).distance < 1.35 || clearForExpansion({ x, z })) continue
-    sprig(x, z, .72 + .55 * random(), 'FallenLeaves')
-  }
-  // Keep the paired sign stones and single chime accents on the verges.
-  // Search outwards independently so a rejected site never reshuffles the grove.
-  const verge = seeded(674)
-  for (const site of [...signs, ...archipelago.winds]) {
-    for (const side of ('views' in site ? [-1, 1] : [1])) {
-      for (let i = 0; i < 64; i++) {
-        const a = (verge() - .5) * Math.PI, r = 2.72 + i * .055
-        const x = site.x + side * r * Math.cos(a), z = site.z + r * Math.sin(a)
-        if (clearings.some(b => Math.abs(x - b.x) <= b.half && z >= b.z - b.back && z <= b.z + b.front) ||
-          docks.some(d => archipelago.onPier(d, x, z, .55)) || archipelago.bridgeDeck(x, z) !== undefined ||
-          !archipelago.clearForScatter(x, z) || archipelago.obstructed(x, terrainHeight(x, z), z)) continue
-        const id = archipelago.islandAt(x, z)
-        if (id && plant('MossRock', x, z, .18 + .14 * verge(), id, verge() * turn)) break
-      }
-    }
-  }
-}
-
-function sunflowerField(plant: Plant) {
-  const random = seeded(91023), m = sunflowerMeadow
-  const grid = new Map<number, Point[]>()
-  function clear(dx: number, dz: number, spacing: number) {
-    const u = Math.floor(dx), v = Math.floor(dz)
-    for (let i = u - 1; i <= u + 1; i++) for (let j = v - 1; j <= v + 1; j++) {
-      const near = grid.get(i * 64 + j)
-      if (near?.some(p => (p.x - dx) ** 2 + (p.z - dz) ** 2 < spacing ** 2)) return false
-    }
-    return true
-  }
-  function occupy(dx: number, dz: number) {
-    const key = Math.floor(dx) * 64 + Math.floor(dz)
-    if (!grid.has(key)) grid.set(key, [])
-    grid.get(key)!.push({ x: dx, z: dz })
-  }
-  function bloom(dx: number, dz: number, leader: boolean) {
-    const edge = Math.min(m.halfWidth - Math.abs(dx), m.halfDepth - Math.abs(dz))
-    if (edge < 0 || Math.abs(dz - .61 * Math.sin(dx * .22)) < 1.19 ||
-      (edge < 1.65 && random() > .37 + edge * .35) || !clear(dx, dz, .74)) return false
-    const size = edge < 1.64 ? .58 + .18 * random() : leader ? 1.05 + .29 * random() : .82 + .2 * random()
-    const yaw = -1.35 + (2 * random() - 1) * THREE.MathUtils.degToRad(38)
-    if (!plant('Sunflower', m.x + dx, m.z + dz, size, 'main', yaw, undefined, (random() - .5) * .22)) return false
-    occupy(dx, dz)
-    return true
-  }
-  for (let i = 0; i < 850; i++) {
-    const dx = (random() * 2 - 1) * m.halfWidth, dz = (random() * 2 - 1) * m.halfDepth
-    if (!bloom(dx, dz, true)) continue
-    const arc = random() * turn
-    for (let j = 0; j < 5; j++) {
-      const a = arc + 2.4 * j, r = .81 + random() * 1.04
-      bloom(dx + Math.cos(a) * r, dz + Math.sin(a) * r, false)
-    }
-  }
-  // Reuse the stem grid to fill only the spaces between flowers.
-  let tufts = 0
-  for (let i = 0; i < 1200 && tufts < 150; i++) {
-    const dx = (random() * 2 - 1) * (m.halfWidth - .5), dz = (random() * 2 - 1) * (m.halfDepth - .5)
-    if (Math.abs(dz - .61 * Math.sin(dx * .22)) < 1.25) continue
-    if (!clear(dx, dz, .36) || !plant(random() < .7 ? 'GrassTuftSoft' : 'CloverPatch', m.x + dx, m.z + dz,
-      .45 + .23 * random(), 'main', random() * turn)) continue
-    occupy(dx, dz)
-    tufts++
-  }
-}
-
-// Slice each connected bark component separately so the eight canes and
-// the pine's low forks do not turn into one oversized cylinder. Include
-// intersections with the slice planes, even for long, unsplit trunk faces.
-function trunkSections(g: THREE.BufferGeometry) {
-  const p = g.attributes.position, uv = g.attributes.uv, index = g.index!
-  const parts = connectedParts(g)
-  const owner = new Int32Array(p.count)
-  parts.forEach((part, i) => part.vertices.forEach(v => owner[v] = i))
-  const sections = new Map<number, THREE.Vector3[]>()
-  const a = new THREE.Vector3(), b = new THREE.Vector3()
-  for (let i = 0; i < index.count; i++) {
-    const u = index.getX(i), v = index.getX(i % 3 === 2 ? i - 2 : i + 1)
-    if (Math.floor(uv.getX(u) / 32) !== 4) continue // bark atlas
-    a.fromBufferAttribute(p, u)
-    b.fromBufferAttribute(p, v)
-    const low = Math.max(.08, Math.min(a.y, b.y)), high = Math.min(3.8, Math.max(a.y, b.y))
-    if (high < low) continue
-    for (let slice = Math.floor(low / .4); slice <= Math.floor(high / .4); slice++) {
-      const key = owner[u] * 16 + slice
-      if (!sections.has(key)) sections.set(key, [])
-      const points = sections.get(key)!
-      if (a.y === b.y) points.push(a.clone(), b.clone())
-      else for (const y of [Math.max(low, slice * .4), Math.min(high, (slice + 1) * .4)])
-        points.push(a.clone().lerp(b, (y - a.y) / (b.y - a.y)))
-    }
-  }
-  return [...sections.values()].map(points => {
-    const box = new THREE.Box3().setFromPoints(points), center = box.getCenter(new THREE.Vector3())
-    const radius = Math.max(...points.map(p => distance(p, center)))
-    return { center, radius, low: box.min.y, high: box.max.y }
-  })
-}
-
+// Tree occupancy uses 4 m cells. A 4096 stride keeps signed columns
+// disjoint over the whole playable square, including the outer canopy.
 export function placeGLBInstancedFlora(scene: THREE.Object3D, floraRoot: Kit<'flora'>) {
-  const spawn = library('flora', floraRoot)
-  const prototypes = new Map(floraNames.map(name => [name, meshOf(spawn(name), name)]))
-  const fitLitter = litterFitter(prototypes.get('FallenLeaves')!.geometry)
-  const random = seeded(24196)
-  const batches = new Map<string, { name: Flora, island: Island, transforms: THREE.Matrix4[], fields: EcologySample[] }>()
-  const transform = new THREE.Object3D(), up = new THREE.Vector3(0, 1, 0), normal = new THREE.Vector3()
-  const grove = new Map<number, Point[]>()
-  // Use the actual root tips, including the outer canes of the bamboo clump.
-  const tips = new Map(floraNames.map(name => {
-    const p = prototypes.get(name)!.geometry.getAttribute('position')
-    let low = 0
-    for (let i = 0; i < p.count; i++) low = Math.min(low, p.getY(i))
-    const points: THREE.Vector3[] = []
-    for (let i = 0; i < p.count; i++) if (p.getY(i) <= low + .001) points.push(new THREE.Vector3().fromBufferAttribute(p, i))
-    const radius = Math.max(...points.map(v => Math.hypot(v.x, v.z)))
-    return [name, { points, radius }] as const
-  }))
-  const trunks = new Map<Flora, ReturnType<typeof trunkSections>>()
-  const trees: archipelago.Trunk[] = []
-  const world = new THREE.Matrix4()
-  scene.updateWorldMatrix(true, false)
-  const edges: (Point & { island: Island })[] = []
-  const tip = new THREE.Vector3()
-  function crowded(x: number, z: number) {
-    const u = Math.floor(x / 4), v = Math.floor(z / 4)
-    for (let i = u - 1; i <= u + 1; i++) for (let j = v - 1; j <= v + 1; j++) {
-      const neighbors = grove.get(i * 512 + j)
-      if (neighbors) for (const p of neighbors)
-        if ((x - p.x) ** 2 + (z - p.z) ** 2 < 3.8 ** 2) return true
-    }
-    return false
-  }
-  function plant(name: Flora, x: number, z: number, size: number, island: Island, yaw = random() * turn,
-    field?: EcologySample, tilt = 0) {
-    x = Math.fround(x)
-    z = Math.fround(z)
-    // Reject all paths through plant(), including carpet infill and the long
-    // overhanging blades of DuneGrass, before registering any rock collisions.
-    const court = islandLayout.buildings.court
-    if (Math.abs(x - court.x) < 8.3 && Math.abs(z - court.z) < 6.9) return false
-    const tree = tall.has(name), rock = stone(name)
-    const hut = archipelago.watchHut
-    if (island === 'reef' && Math.abs(x - hut.x) < 3.7 && Math.abs(z - hut.z) < 2.95) return false
-    if (name === 'Sunflower' && Math.abs(x - 68) < 1.05 && z < sunflowerMeadow.z) return false
-    if ((rock || name === 'HydrangeaBush' || name === 'LushShrub') && !archipelago.clearForScatter(x, z)) return false
-    // Keep tall grass below the close-up sight lines around the seated camper.
-    if (carpet.has(name) && distance({ x, z }, archipelago.travelers.团子) < 2.2) return false
-    const roots = tips.get(name)!
-    const radius = tree ? Math.max(1.28, roots.radius * size * 1.15) : Math.max(.22, roots.radius * size)
-    // Use the entire permitted ring relief. The transformed GLB root tips
-    // below still decide whether a particular trunk can stand on this slope.
-    let hillside = false
-    if (name === 'HydrangeaBush') {
-      field ??= sampleEcology(x, z)
-      hillside = field.hydrangeaSlope > .24 ||
-        (x >= 68 && x <= 158 && z >= -158 && z <= -62 && field.elevation >= 34 && field.elevation <= 58)
-    }
-    const drop = tree ? .55 : (hillside ? .62 : rock ? .52 : .34) * size
-    const site = validateGrounding(x, z, radius, drop)
-    if (!site.ok || (!carpet.has(name) && clearForExpansion({ x, z }))) return false
-    if (!rock) {
-      // Shared by sprig() and direct placements (including meadow infill).
-      if (archipelago.waterSurfaceAt(x, z) !== undefined || wetBank(x, z, site.baseY)) return false
-      field ??= sampleEcology(x, z)
-      if (site.baseY <= field.waterLevel && (carpet.has(name) || field.creekDistance < 4)) return false
-    }
-    if (tree) {
-      if (crowded(x, z) || !validateGrounding(x, z, .85, .55).ok || !validateGrounding(x, z, 1, .55).ok) return false
-    }
-    const sink = hillside ? .08 + .06 * site.drop / drop : 0
-    transform.position.set(x, site.baseY - sink, z)
-    transform.scale.setScalar(size)
-    transform.rotation.set(0, yaw, tilt, 'YXZ')
-    if (field && carpet.has(name)) {
-      normal.copy(field.normal).lerp(up, name === 'FallenLeaves' ? 0 : .54).normalize()
-      transform.quaternion.setFromUnitVectors(up, normal)
-      transform.rotateY(yaw)
-    }
-    transform.updateMatrix()
-    if (name === 'FallenLeaves' && (!fitLitter(transform, yaw) ||
-      transform.position.y <= field!.waterLevel || wetBank(x, z, transform.position.y))) return false
-    for (const p of roots.points) {
-      tip.copy(p).applyMatrix4(transform.matrix)
-      if (tip.y >= terrainHeight(tip.x, tip.z) - .008) return false
-    }
-    if (rock || tree || name === 'TeaHedge')
-      world.fromArray(transform.matrix.elements.map(Math.fround)).premultiply(scene.matrixWorld)
-    if (rock || name === 'TeaHedge') {
-      if (!registerRockInstance(prototypes.get(name)!.geometry, world, !rock)) return false
-      if (rock) field ??= sampleEcology(x, z)
-    }
-    if (tree) {
-      const key = Math.floor(x / 4) * 512 + Math.floor(z / 4)
-      if (!trunks.has(name)) trunks.set(name, trunkSections(prototypes.get(name)!.geometry))
-      const sections = trunks.get(name)!.map(({ center, radius, low, high }) => {
-        tip.copy(center).applyMatrix4(world)
-        return { x: tip.x, z: tip.z, radius: radius * size, low: site.baseY + low * size, high: site.baseY + high * size }
-      })
-      const tree = { x, z, y: site.baseY, scale: size, name, sections }
-      if (!archipelago.trunkFits(tree)) return false
-      if (!grove.has(key)) grove.set(key, [])
-      grove.get(key)!.push({ x, z })
-      trees.push(tree)
-      edges.push({ island, x, z })
-    }
-    const tile = name === 'Sunflower' ? 12 : carpet.has(name) ? 24 : tree ? 128 : 64
-    // The camphor stands span several elevations from the port to the
-    // cloud forest. Split their long north/south runs at the mid-tile.
-    const depth = name.startsWith('SummerCamphor') ? tile / 2 : tile
-    const key = `${island}:${name}:${tile}:${Math.floor(x / tile)}:${Math.floor(z / depth)}`
-    if (!batches.has(key)) batches.set(key, { name, island, transforms: [], fields: [] })
-    const batch = batches.get(key)!
-    batch.transforms.push(transform.matrix.clone())
-    if (field) batch.fields.push(field)
-    return true
-  }
-  function clearForTrees(x: number, z: number, id: Island) {
-    if (id === 'main' && (distance({ x, z }, islandLayout.buildings.court) < 15 ||
-      (Math.abs(x - teaField.center) < teaField.halfWidth + 2 && z > teaField.north - 2 &&
-        z < teaField.north + teaField.rows * teaField.spacing + 2))) return false
-    return !islandLayout.reserved({ x, z }, id)
-  }
-  const approaches = [...archipelago.hikerCamps, ...archipelago.cliffLedges]
-  const protectedCenters = [...Object.values(archipelago.residentSites), archipelago.braveMomo,
-    ...Object.values(islandLayout.buildings), ...archipelago.hikerCamps]
-  function forestSite(x: number, z: number, y: number, id: Island) {
-    if (id === 'main' && forestWindow(x, z, y)) return false
-    // Crown clearance for the orbit to the right of the hydrangea ascent.
-    const ledge = archipelago.cliffLedges[1]
-    if (Math.abs(x - ledge.x - 3) < 9 && Math.abs(z - ledge.z - 2) < 7) return false
-    if (protectedCenters.some(p => (x - p.x) ** 2 + (z - p.z) ** 2 <= 7.4 ** 2)) return false
-    // Keep the south-facing follow camera out of low branches too. The
-    // player can be several metres south of the camp or the climbing wall.
-    if (id === 'main' && approaches.some(p =>
-      Math.abs(x - p.x) < 5.6 && z >= p.z && z - p.z < 12.5)) return false
-    return clearForTrees(x, z, id)
-  }
-  function sapling(x: number, z: number, y: number, id: Island, scale = 1) {
-    const depth = shore(id, x, z)
-    if (depth < 5 || (depth < 9 && !archipelago.onRockyCape(id, x, z)) || !forestSite(x, z, y, id)) return false
-    // Tuck small coastal groves behind the headlands, with open sand
-    // between them. Let the inland forest fill in normally.
-    if (id === 'spring' && depth < 13) {
-      const a = Math.atan2(x - islands.spring.x, z - islands.spring.z)
-      if (Math.sin(12 * a) + .46 * Math.sin(7 * a + .4) < -.12) return false
-    }
-    const field = sampleEcology(x, z), roll = random()
-    let name: Flora, size: number
-    if (id === 'east' || (id !== 'main' ? field.windExposure > .68 && roll < .12 : depth < 19 && roll < .76)) {
-      const island = islands[id]
-      return plant('CoastalPine', x, z, (.74 + random() * .43) * scale, id, Math.atan2(island.z - z, x - island.x), field)
-    } else if (id === 'spring') {
-      name = 'WeepingSakura'
-      size = .74 + .44 * random() + y / 400
-    } else if (id === 'autumn') {
-      name = ginkgoGrove(x, z) ? 'GoldenGinkgo' : 'AutumnMaple'
-      size = .79 + random() * .5
-    } else if (roll < archipelago.smooth(92, 120, y)) {
-      name = 'SugiCedar'
-      size = 1.08 + random() * .49
-    } else if (x < -43 && x > -154 && z > -183 && z < -50 && roll < .87) {
-      name = 'BambooClump'
-      size = .85 + random() * .42
-    } else {
-      name = roll < .58 ? 'SummerCamphorA' : 'SummerCamphorB'
-      size = .73 + random() * .48
-    }
-    return plant(name, x, z, size * scale, id, random() * turn, field)
-  }
-  // Reject steep faces before doing the full eight-point check. The opposite
-  // pairs are on the minimum root ring, so a pass still needs plant() below.
-  function levelClearing(x: number, z: number) {
-    return Math.abs(terrainHeight(x - 1.28, z) - terrainHeight(x + 1.28, z)) <= .55 &&
-      Math.abs(terrainHeight(x, z - 1.28) - terrainHeight(x, z + 1.28)) <= .55 &&
-      validateGrounding(x, z, 1.28, .55).ok
-  }
-  // Keep the wind-pruned pine at the west end of the port even when
-  // the number of accepted upland plants changes the scatter sequence.
-  plant('CoastalPine', -33, 47.5, .94, 'main', Math.atan2(islands.main.z - 47.5, -33))
-  for (const id of islandIds) {
-    const island = islands[id], reach = island.radius * 1.08
-    // Scatter low plants independently of the finer search for tree roots.
-    for (let index = 0; index < reach * reach * .75; index++) {
-      const x = island.x + ((.5 + index * .7548776662466927) % 1 * 2 - 1) * reach
-      const z = island.z + ((.5 + index * .5698402909980532) % 1 * 2 - 1) * reach
-      const depth = shore(id, x, z)
-      if (depth < 1.6 || !validateGrounding(x, z, .85, .55).ok || !clearForTrees(x, z, id)) continue
-      const y = terrainHeight(x, z), roll = random()
-      if (y > 174 || y < .48) continue
-      // Keep the tidal strip between capes open, including its low shrubs.
-      if (depth < 9 && !archipelago.onRockyCape(id, x, z)) continue
-      if ((id === 'reef' || id === 'spring') && depth < 5) continue
-      if (id === 'reef' || depth < 5 || (depth < 22 && roll < .27))
-        plant(random() < .52 ? 'LayeredCliffRock' : 'MossRock', x, z, .6 + random() * .77, id)
-      else if (roll < .16) plant('LushShrub', x, z, .68 + random() * .51, id)
-      else if (id === 'spring' && y < 14 && roll < .39) plant('HydrangeaBush', x, z, .74 + .44 * random(), id)
-    }
-    if (id === 'reef') continue
-    if (id === 'spring') {
-      plant('WeepingSakura', -257.8, 203.2, 1.44, id, 1.7)
-      for (const x of [-303.3, -298.5, -293.5, -288.7])
-        plant('BambooClump', x, 121, 1.04, id, x * .64)
-    }
-    // Break up rows of wind pines on the broad southern shelf before the
-    // fine sweep fills narrow ledges. Keep root and route checks identical.
-    if (id === 'east') {
-      const scatter = seeded(5224)
-      for (let i = 0; i < 3200; i++) {
-        const x = Math.fround(island.x + (2 * scatter() - 1) * reach)
-        const z = Math.fround(island.z + scatter() * reach)
-        const y = terrainHeight(x, z)
-        if (y > .48 && !crowded(x, z) && levelClearing(x, z)) sapling(x, z, y, id)
+  const spawn=library('flora',floraRoot)
+  const random=seeded(24196), occupied=new Set<number>(), pose=new THREE.Object3D()
+  const batches=new Map<string,{name:Flora; island:Island; transforms:THREE.Matrix4[]}>()
+  const trees:archipelago.Trunk[]=[]
+  function plant(name:Flora,x:number,z:number,size:number,island:Island,yaw=random()*turn,ledgeY?:number) {
+    const tree=tall.has(name)
+    if(ledgeY===undefined && !tree && !stone(name) && archipelago.terrainNormalY(x,z)<.78) return
+    // On the gorge flanks a wide, level root pad is rare. Seat these deep
+    // trunks in the lower of the rendered face and the walking surface.
+    const bank=tree && island==='autumn' && Math.hypot(x-940,z-430)<307
+    const ravine=bank && x>=780 && x<=905 && z>=412 && z<=452
+    let y=ledgeY ?? (bank ? Math.min(meshHeight(scene,x,z),terrainHeight(x,z))-.55*size :
+      tree?rootHeight(scene,x,z):meshHeight(scene,x,z))
+    if(bank && (archipelago.terrainNormalY(x,z)<(ravine?.21:.48) || archipelago.effectiveWaterAt(x,z)!==undefined ||
+      Math.abs(x-995)<10 && z>469 && z<550)) return
+    if(y===undefined || y<=.25) return
+    if(tree) {
+      const key=Math.floor(x/4)*4096+Math.floor(z/4)
+      if(occupied.has(key) || clearForExpansion({x,z}) || archipelago.reserved({x,z},island)) return
+      if(island==='winter' && (Math.abs(x-archipelago.skiAxis(z))<24 && z< -1020 ||
+        Math.abs(x+40)<36 && Math.abs(z+616)<84)) return
+      if(island==='autumn' && crossesFlightLane(x,y+6.5*size,z,5.2*size)) return
+      if(name==='SugiCedar'){
+        if(archipelago.terrainNormalY(x,z)<.64) return
+        for(let i=0;i<8;i++){
+          const px=x+1.6*Math.cos(i*Math.PI/4),pz=z+1.6*Math.sin(i*Math.PI/4)
+          y=Math.min(y,Math.min(terrainHeight(px,pz),meshHeight(scene,px,pz))+.32*size)
+        }
+        if(!Number.isFinite(y)) return
       }
+      occupied.add(key)
+      trees.push({x,y:terrainHeight(x,z),z,scale:size,name})
+      const side=Math.cos(yaw)*.66, front=Math.sin(yaw)*.66
+      if(island!=='winter' && ledgeY===undefined) plant('MossRock',x+side,z+front,.42+.13*size,island,yaw)
     }
-    // Sweep narrow terraces from one edge. A random first tree in the middle
-    // can otherwise occupy the only two valid sites on a 4 m shelf.
-    const step = .19, rows = Math.ceil(2 * reach / step)
-    // Skip entire 4 × 4 patches of sea and steep relief before refining.
-    const patches = new Uint8Array(Math.ceil(rows / 4))
-    for (let row = 0; row < rows; row++) {
-      const z = Math.fround(island.z - reach + row * step)
-      if (row % 4 === 0) for (let i = 0; i < patches.length; i++) {
-        const x = island.x - reach + (i * 4 + 2) * step
-        patches[i] = Number(validateGrounding(x, z + 1.5 * step, 1.28, 1.1).ok)
-      }
-      for (let col = 0; col < rows; col++) {
-        if (!patches[col >> 2]) { col += 3; continue }
-        const x = Math.fround(island.x - reach + (col + (row * .618034) % 1) * step)
-        const y = terrainHeight(x, z)
-        if (y > 174 || y < .48 || !levelClearing(x, z) || crowded(x, z)) continue
-        sapling(x, z, y, id)
+    const dense=island==='autumn' || island==='spring' && Math.abs(x+690)<122 && Math.abs(z-420)<80 ||
+      island==='main' && Math.abs(x+54)<125 && Math.abs(z-510)<104
+    const cell=tree?(dense?40:76):stone(name)?24:carpet.has(name)?32:64
+    const key=island+':'+name+':'+Math.floor(x/cell)+':'+Math.floor(z/cell)
+    if(!batches.has(key)) batches.set(key,{name,island,transforms:[]})
+    pose.position.set(x,tree?y:y-(name==='FallenLeaves'?.008:stone(name)?.19:.054)*size,z)
+    pose.rotation.y=yaw
+    pose.scale.setScalar(size)
+    pose.updateMatrix()
+    batches.get(key)!.transforms.push(pose.matrix.clone())
+  }
+  for(const id of islandIds) {
+    const s=islands[id]
+    for(let i=0;i<s.radius*s.radius/(id==='winter'?118:158);i++){
+      const a=random()*turn,r=Math.sqrt(random())*s.radius
+      const x=s.x+r*Math.sin(a),z=s.z+r*Math.cos(a)
+      if(Math.sin(x*.029)+Math.cos(z*.037)<-.94) continue
+      const name=id==='spring'?'WeepingSakura':id==='winter'?'SugiCedar':
+        id==='autumn'?(ginkgoGrove(x,z)?'GoldenGinkgo':'AutumnMaple'):
+        id==='main'?'SummerCamphorA':'CoastalPine'
+      plant(name,x,z,1.12+random()*1.38,id)
+    }
+  }
+  // Jitter a world-space lattice so the far bank has the same cover per
+  // square metre as the near bank. Keep the village and stage entries clear.
+  const forest=seeded(944430)
+  for(let east=-31;east<=31;east++) for(let south=-31;south<=31;south++){
+    const x=940+(east+forest()*.84)*8.4, z=430+(south+forest()*.84)*8.4
+    const r=Math.hypot(x-940,z-430)
+    if(r<28 || r>260 || x<742 && Math.abs(z-403)<37) continue
+    const gold=ginkgoGrove(x,z) && forest()>.21
+    // Mature, wide crowns bridge the gap between trees on each shoulder.
+    // Taper the canopy near the crest so the tower retains its silhouette.
+    const scale=2.02+forest()*1.18
+    const shoulder=archipelago.smooth(25,57,Math.abs(z-444))
+    plant(gold?'GoldenGinkgo':'AutumnMaple',x,z,scale*(1+.29*shoulder),'autumn',forest()*turn)
+  }
+  // Close gaps on the steep, near-facing wall without doubling the whole forest.
+  for(let row=0;row<6;row++) for(let col=0;col<17;col++){
+    const x=780+(col+forest()*.86)*7.36,z=412+(row+forest()*.86)*6.67
+    plant(ginkgoGrove(x,z)?'GoldenGinkgo':'AutumnMaple',x,z,2.02+forest()*1.18,'autumn',forest()*turn)
+  }
+  for(let i=0;i<480;i++){
+    const x=617+forest()*159,z=310+forest()*63
+    plant(i%5?'AutumnMaple':'GoldenGinkgo',x,z,1.26+forest()*1.28,'autumn',forest()*turn)
+  }
+  for(let index=0;index<850;index++){
+    const x=649+random()*86, z=374+random()*61
+    if(!archipelago.clearForScatter(x,z) || archipelago.creekWaterAt(x,z)!==undefined) continue
+    const tree=index%13===0
+    plant(tree?(index%2?'AutumnMaple':'GoldenGinkgo'):index%3?'SusukiPlume':'FallenLeaves',x,z,.8+random()*.74,'autumn')
+  }
+  for(let index=0;index<305;index++){
+    const x=-132+random()*158,z=448+random()*71
+    plant(index%2?'SummerCamphorA':'SummerCamphorB',x,z,.97+random()*.89,'main')
+  }
+  for(let row=0;row<6;row++) for(let index=0;index<32;index++){
+    const x=-108+index*1.45, z=491+row*3.6+2*Math.sin(x*.08)
+    if(archipelago.road(x,z).distance>3) plant('TeaHedge',x,z,1.13,'main',-.16*Math.cos(x*.08))
+  }
+  for(let i=0;i<48;i++){
+    const x=-756+i*3.15, side=i%2?1:-1
+    plant('WeepingSakura',x,420+side*(13.1+random()*5),.83+random()*.54,'spring')
+    if(Math.abs(x+689)>9 && i%3!==0)
+      plant('HydrangeaBush',x,420+side*(6.6+random()),.85,'spring')
+  }
+  // Replace plants rejected on the cliff with clumps on the level canal banks.
+  for(let i=0;i<12;i++){
+    const x=-745+3.38*i,z=420+(i%2?1:-1)*(8.8+.57*Math.cos(i))
+    plant('HydrangeaBush',x,z,.78+.15*Math.cos(i),'spring',2.4*i)
+  }
+  for(let i=0;i<1280;i++){
+    const x=-756+random()*138,z=420+(random()-.5)*32
+    if(Math.abs(z-420)<6 || Math.abs(x+689)<8 || !archipelago.clearForScatter(x,z)) continue
+    plant(i%3?'GrassTuftSoft':'FallenLeaves',x,z,.55+random()*.82,'spring')
+  }
+  for(let i=0;i<440;i++){
+    const x=sunflowerMeadow.x+(random()-.5)*102, z=480+(i%2?1:-1)*(3+random()*8)
+    plant('Sunflower',x,z,.75+random()*.55,'main',-.4+random()*.8)
+  }
+  for(let row=0;row<teaField.rows;row++) for(let i=-12;i<=12;i++)
+    if(Math.abs(i)>1) plant('TeaHedge',183+i*1.32,369+row*3,1.09,'main',0)
+  // Replace lost crest trees on gentler winter shoulders. Keep this random
+  // stream independent of the established gardens and their collision sites.
+  const foothill=seeded(8196),winter=islands.winter
+  for(let i=0;i<580;i++){
+    const a=foothill()*turn,r=Math.sqrt(foothill())*winter.radius
+    plant('SugiCedar',winter.x+r*Math.sin(a),winter.z+r*Math.cos(a),1.12+foothill()*1.38,'winter',a)
+  }
+  // Break up the southeast ridge and the edge of the small peak. Use the
+  // same crown clearance and occupied cells as the original flight grove.
+  for(const [i,[x,z]] of [[948,448],[952,452],[960,450],[966,456],[973,459],[981,464],
+    [987,468],[978,476],[985,483],[1008,473],[1015,479],[1021,486],[977,421],
+    [981,426],[1002,435],[1010,438],[1022,433],[1031,424],[1046,415]].entries())
+    plant(i%3===1?'GoldenGinkgo':'AutumnMaple',x,z,2.55+.59*foothill(),'autumn',i*2.4)
+
+  // The return pier faces a bank too steep for ordinary scatter. Embed deep-rooted
+  // natural mossy outcrops flush into the bluff and root lush cherry/hydrangea groves at exact ground height.
+  const shelves=group(scene,-622,0,433)
+  shelves.name='SpringHarborLedges'
+  shelves.userData.cutoff=620
+  shelves.userData.noReflect=true
+  const garden=seeded(622444)
+  for(const [i,[x,z]] of [[-642,429.2],[-635,430],[-629,428.4],[-615,428.8],[-608,429.4],[-602,431.2],
+    [-640,433],[-633.5,433.4],[-627.5,432.2],[-616.5,432.6],[-610,433.8],[-604.5,434.6],
+    [-644,435.4],[-636.5,436],[-630.5,435.6],[-613.5,435.6],[-607,436.5],[-599.5,435.8]].entries()){
+    if(archipelago.reserved({x,z},'spring') || clearForExpansion({x,z})) continue
+    const y=meshHeight(scene,x,z),width=2.35+garden()*.92
+    if(!Number.isFinite(y) || y<2) continue
+    const ledge=group(shelves,x-shelves.position.x,y,z-shelves.position.z)
+    rock(ledge,i%2?0x5d6f64:0x55675f,0,-2.45,-.45,width*.86,3.65,.96).rotation.y=.22*(garden()-.5)
+    rock(ledge,i%3?0x71924b:0x8aa354,0,-.62,-.28,width*.80,1.26,.88)
+    plant('WeepingSakura',x,z,1.88+.78*garden(),'spring',i*2.4,y-.92)
+    for(const side of [-1,1]){
+      const px=x+side*1.28,pz=z+.24
+      if(archipelago.reserved({x:px,z:pz},'spring') || clearForExpansion({x:px,z:pz})) continue
+      const py=meshHeight(scene,px,pz)
+      if(!Number.isFinite(py) || py<1.8) continue
+      plant('HydrangeaBush',px,pz,1.42+.44*garden(),'spring',garden()*turn,py-.58)
+      for(let k=0;k<4;k++){
+        const gx=px+.72*garden()-.36,gz=pz+.16*garden()-.08,gy=meshHeight(scene,gx,gz)
+        if(Number.isFinite(gy) && gy>1.6)
+          plant('GrassTuftSoft',gx,gz,.95+garden()*.66,'spring',garden()*turn,gy-.26)
       }
     }
   }
-  // Wider clearings leave narrow gaps on the remaining shelves. Bias sapling
-  // samples toward the 3.8 m spacing limit, with 1 mm for Float32 rounding.
-  // Keep the original parents fixed so saplings never seed another generation.
-  const edgeRandom = seeded(7193)
-  const parents = edges.length
-  for (let i = 0; i < parents; i++) {
-    const tree = edges[i], start = turn * edgeRandom()
-    for (let j = 0; j < 256; j++) {
-      const angle = start + j * 2.39996, r = 3.801 + .47 * edgeRandom() ** 3
-      const x = tree.x + r * Math.sin(angle), z = tree.z + r * Math.cos(angle)
-      if (crowded(x, z) || !levelClearing(x, z)) continue
-      const y = terrainHeight(x, z)
-      if (y < .48 || y > 174 || !validateGrounding(x, z, 1, .55).ok) continue
-      if (sapling(Math.fround(x), Math.fround(z), y, tree.island, .86)) break
+  // Carry natural mossy seams and crest sakuras across the upper brow of the return bluff.
+  for(let i=0;i<15;i++){
+    const x=-631+i*1.25,z=434.8+1.22*Math.sin(i*.48)+.28*Math.sin(i*2.4)
+    const y=meshHeight(scene,x,z)
+    if(!Number.isFinite(y) || y<5 || archipelago.road(x,z).distance<5) continue
+    rock(shelves,0x596f63,x+622,y-1.75,z-433.3,1.72,2.45,.86)
+    rock(shelves,i%3?0x7c9e51:0x6b904b,x+622,y-.48,z-433.15,1.56,.92,.82)
+    if(i%3===1) plant('WeepingSakura',x,z-.4,1.95+.45*(i%4),'spring',i*1.7,y-.85)
+  }
+  batch(shelves)
+  // Sea-breeze coastal sunflower corridor along the sunny southeast oceanfront meadow brow
+  // (175, 645) -> (224, 715), keeping a clean 6.0m central grass path overlooking the open sea horizon.
+  const coastalSf=seeded(306203), sfUx=Math.sin(2.531), sfUz=-Math.cos(2.531), sfRx=-sfUz, sfRz=sfUx
+  for(let i=0;i<280;i++){
+    const along=-6+coastalSf()*72, side=(i%2?1:-1)*(3.1+coastalSf()*10.5)
+    const x=185+sfUx*along+sfRx*side, z=655+sfUz*along+sfRz*side
+    if(terrainHeight(x,z)>4.5)
+      plant('Sunflower',x,z,.82+coastalSf()*.56,'main',2.531-.45+coastalSf()*.9)
+  }
+  const prototypes=new Map<Flora,THREE.BufferGeometry>()
+  const frost=new Map<Flora,THREE.BufferGeometry>()
+  const meshes:THREE.InstancedMesh[]=[], silhouettes=new Map<Flora,THREE.BufferGeometry>()
+  const tint=new THREE.Color()
+  for(const {name,island,transforms} of batches.values()){
+    if(!prototypes.has(name)) {
+      const geometry=meshOf(spawn(name),name).geometry
+      prototypes.set(name,name==='FallenLeaves'?petalFaces(geometry):geometry)
     }
-  }
-  // Scatter small companions on the uphill side of established groves.
-  // These stay behind the dunes and use the normal root and route checks.
-  const understory = seeded(1957)
-  for (const tree of edges) {
-    if (understory() > .38 || shore(tree.island, tree.x, tree.z) < 16) continue
-    const angle = understory() * turn
-    for (let j = 0; j < 2; j++) {
-      const a = angle + j * .56, r = 1.18 + .68 * understory()
-      const x = tree.x + Math.sin(a) * r, z = tree.z + Math.cos(a) * r
-      if (!clearForTrees(x, z, tree.island) || terrainHeight(x, z) < terrainHeight(tree.x, tree.z)) continue
-      plant('MossRock', x, z, (j ? .22 : .38) + understory() * .23, tree.island, understory() * turn)
-    }
-  }
-  for (let row = 0; row < teaField.rows; row++) for (let column = -6; column <= 6; column++) {
-    if (!column) continue
-    // Centre the missing column on the actual climbing line through all six terraces.
-    const x = archipelago.cliffLedges[0].x + column * 1.52, z = teaField.north + row * teaField.spacing
-    if (road(x, z).distance > 2) plant('TeaHedge', x, z, .96 + random() * .08, 'main', random() * .06 - .03)
-  }
-  for (let i = 0; i < steps.length; i += 3) for (const side of [-1, 1]) {
-    for (let offset = 2; offset <= 6; offset += .5) {
-      if (plant('HydrangeaBush', steps[i].x + offset * side, steps[i].z, .82, 'main')) break
-    }
-  }
-  // Place the four wayside shrubs in the same wind and colour batches as
-  // their neighbours, using the spout's authored local offset.
-  for (const site of archipelago.waysideSpouts) {
-    const x = site.x + .29 * Math.cos(site.yaw) - .95 * Math.sin(site.yaw)
-    const z = site.z - .29 * Math.sin(site.yaw) - .95 * Math.cos(site.yaw)
-    const id = archipelago.islandAt(x, z)
-    if (id) plant('HydrangeaBush', x, z, .72, id, site.yaw)
-  }
-  sunflowerField(plant)
-  plantMeadows(scene, plant, edges)
-  const alpine = seeded(7214)
-  for (const [cx, cz] of [[3, -157], [4, -168], [10, -169], [21, -168], [24, -160],
-    [21, -153], [15, -153], [10, -148], [4, -148], [3, -152]]) {
-    for (let j = 0; j < 16; j++) {
-      const a = alpine() * turn, r = Math.sqrt(alpine()) * 1.7
-      const x = cx + r * Math.sin(a), z = cz + r * Math.cos(a)
-      if (terrainHeight(x, z) > 178.5 && road(x, z).distance > 2 && archipelago.clearOfProps(x, z))
-        plant(j % 3 ? 'GrassTuftSoft' : 'MeadowGrass', x, z, .72 + alpine() * .57, 'main', a)
-    }
-  }
-  // Stagger the sunflowers down the sunny side of the trail. A separate
-  // seed keeps the new dune and silvergrass independent of other meadows.
-  const dune = seeded(240)
-  for (let i = 0; i < 1040; i++) {
-    const x = Math.fround(286 + dune() * 104), z = Math.fround(-140 + dune() * 112)
-    if (terrainHeight(x, z) < .45 || road(x, z).distance < 1.8 || !archipelago.clearOfProps(x, z)) continue
-    const field = sampleEcology(x, z)
-    if (field.island !== 'east' || field.slope > .12) continue
-    const name = field.biome === 'coastal_dune' ? 'DuneGrass' : field.elevation > 34 ? 'SusukiPlume' : 'MeadowGrass'
-    plant(name, x, z, .68 + dune() * .47, 'east', -.4 + dune(), field)
-  }
-  for (let i = 0; i < roads.east.length; i += 2) {
-    const p = roads.east[i]
-    if (p.y < 4 || p.y > 19) continue
-    for (const side of [-1, 1]) {
-      const x = p.x + side * (2.05 + dune() * 1.1), z = p.z + .95 + dune() * 1.4
-      if (road(x, z).distance > 1.7 && archipelago.clearOfProps(x, z))
-        plant('Sunflower', x, z, .83 + .18 * dune(), 'east', -1 + .5 * dune())
-    }
-  }
-  const meshes: THREE.InstancedMesh[] = []
-  const silhouettes = new Map<Flora, THREE.BufferGeometry>()
-  const tint = new THREE.Color(), tintRandom = seeded(3821)
-  const litter = foliageView(prototypes.get('FallenLeaves')!.geometry)
-  // Bank plants may already have been placed by the creek builder.
-  const bankMatrix = new THREE.Matrix4(), bankPoint = new THREE.Vector3()
-  scene.traverse(node => {
-    if (!(node instanceof THREE.InstancedMesh)) return
-    if (node.name === 'MossRock') node.userData.noReflect = true
-    if (node.name === 'LayeredCliffRock') node.userData.reflectGeometry = distantFlora(node.geometry, .45)
-    if (!['HydrangeaBush', 'LushShrub'].includes(node.name)) return
-    node.userData.noReflect = true
-    node.material = foliage.shrub
-    node.updateWorldMatrix(true, false)
-    for (let i = 0; i < node.count; i++) {
-      node.getMatrixAt(i, bankMatrix)
-      const { x, z } = bankPoint.setFromMatrixPosition(bankMatrix).applyMatrix4(node.matrixWorld)
-      node.setColorAt(i, tint.fromArray(sampleEcology(x, z).foliageTint))
-    }
-    node.instanceColor!.needsUpdate = true
-    node.computeBoundingSphere()
-    node.boundingSphere!.radius += .04
-  })
-  for (const { name, island, transforms, fields } of batches.values()) {
-    const material = foliageMaterial(name)
-    const source = name === 'FallenLeaves' ? litter : prototypes.get(name)!.geometry
-    const ground = blades.has(name) || stone(name) ? new THREE.InstancedBufferAttribute(new Float32Array(transforms.length * 3), 3) : undefined
-    const mesh = new THREE.InstancedMesh(ground ? foliageView(source, ground) : source, material, transforms.length)
-    mesh.name = name
-    mesh.userData.island = island
-    if (tall.has(name)) {
-      if (!silhouettes.has(name)) silhouettes.set(name, distantFlora(source, 1))
-      mesh.userData.reflectGeometry = silhouettes.get(name)!
+    const snowy=island==='winter' && !stone(name)
+    if(snowy && !frost.has(name)) frost.set(name,winterFoliage(prototypes.get(name)!))
+    const source=(snowy?frost:prototypes).get(name)!
+    const ground=blades.has(name)?new THREE.InstancedBufferAttribute(new Float32Array(transforms.length*3),3):undefined
+    const mesh=new THREE.InstancedMesh(ground?foliageView(source,ground):source,foliageMaterial(name),transforms.length)
+    mesh.matrixAutoUpdate=false
+    mesh.name=name
+    mesh.userData.island=island
+    if(tall.has(name)){
+      if(!silhouettes.has(name)) silhouettes.set(name,distantFlora(source,1.28))
+      mesh.userData.reflectGeometry=silhouettes.get(name)
       mesh.layers.enable(2)
-    } else if (name !== 'LayeredCliffRock') mesh.userData.noReflect = true
-    transforms.forEach((matrix, index) => {
-      mesh.setMatrixAt(index, matrix)
-      const field = fields[index]
-      if (!field) return
-      if (stone(name)) rockTint(tint, field)
-      else tint.fromArray(field.foliageTint)
-      if (name === 'FallenLeaves') {
-        if (island === 'spring') tint.setRGB(1.06, .80 + .12 * tintRandom(), .86 + .09 * tintRandom())
-        else if (ginkgoGrove(matrix.elements[12], matrix.elements[14])) tint.setRGB(1.08, .82 + .12 * tintRandom(), .22)
-        else tint.setRGB(1.08, .28 + .14 * tintRandom(), .18)
-      }
-      mesh.setColorAt(index, tint)
-      if (ground) ground.setXYZ(index, ...field.groundPigment)
+    }else mesh.userData.noReflect=true
+    transforms.forEach((matrix,i)=>{
+      mesh.setMatrixAt(i,matrix)
+      if(name==='FallenLeaves') tint.setHex(island==='spring'?(i%3?0xffbedd:0xfff4f8):(i%3?0xef6329:0xffb137))
+      else tint.setHex(island==='winter'?0xe6eeff:island==='autumn'?(name==='AutumnMaple'?[0xff483b,0xff8c45,0xff5939][i%3]:0xffdf84):island==='spring'?0xffe4e4:0xf4ffbc)
+      mesh.setColorAt(i,tint.multiplyScalar(.83+random()*.38))
+      ground?.setXYZ(i,.41,.62,.25)
     })
-    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true
-    mesh.instanceMatrix.needsUpdate = true
     mesh.computeBoundingSphere()
-    mesh.boundingSphere!.radius += .24 * material.uniforms.sway.value
-    scene.add(mesh)
+    mesh.boundingSphere!.radius+=.8
     meshes.push(mesh)
+    scene.add(mesh)
   }
   islandLayout.registerTrunks(trees)
   return meshes
@@ -1111,6 +960,7 @@ export interface GLBPropState {
   focus?: Point
   player?: Position & WildlifePlayer
   eye?: Point & { y?: number }
+  camera?: THREE.Camera
 }
 
 function nearby(site: Point, focus: Point | undefined, radius: number) {
@@ -1145,6 +995,7 @@ function regionalPrint(index: number) {
     [0xabdb98, 0x296d5b, 0x469f89, 0x894728], [0xffd4d0, 0xc9778d, 0x80c6be, 0xffacc5],
     [0xffca8d, 0x9c4732, 0x536c77, 0xe3361c], [0x7d9dcb, 0xf6ca68, 0xffeabd, 0xb76530],
     [0x5679ab, 0x475b6a, 0x186c87, 0xf6edcb], [0x80cdd8, 0xc58842, 0xe8b74a, 0xfff6d6],
+    [0x7899bc, 0xe6edff, 0x6598ae, 0xf1b453],
   ][index]
   const w = 144, h = 92, data = new Uint8Array(w * h * 4)
   const ink = 0x443c44, paper = 0xfff3d6, rng = seeded(index + 112)
@@ -1307,10 +1158,7 @@ export function createGLBPropsFactory(propsRoot: Kit<'props'>) {
 
   function placeProps(scene: THREE.Object3D, sites: GLBPropSites = {}) {
     const { signs, easels, docks, flowers, winds } = islandLayout
-    const grounded = (site: Position, radius = .55) => {
-      const ground = validateGrounding(site.x, site.z, radius, .22)
-      return ground.ok && Math.abs(ground.baseY - site.y) < .01
-    }
+    const grounded = (site: Position) => site.y>0 && Number.isFinite(site.y)
     const boards = [...signs, ...Object.values(archipelago.trialSigns)].filter(site => grounded(site))
       .map(site => place(scene, spawn('Signboard'), site, signYaw(site)))
     const sketches = easels.flatMap((site, index) => {
@@ -1320,7 +1168,7 @@ export function createGLBPropsFactory(propsRoot: Kit<'props'>) {
       return [root]
     })
     const bells = docks.map(dock => place(scene, spawn('DockBell'), dock.bell, dock.direction < 0 ? Math.PI : 0))
-    const stands = winds.filter(site => grounded(site, 1.38))
+    const stands = winds.filter(site => grounded(site))
     const chimes = stands.map(site => place(scene, spawn('ChimeStand'), site))
     const bellsInWind = chimes.map((root, i) => {
       const mesh = meshOf(root, 'ChimeStand_Pigment')
@@ -1362,10 +1210,27 @@ export function createGLBPropsFactory(propsRoot: Kit<'props'>) {
       place(scene, flower.root, site)
       return { ...flower, site }
     })
-    const pickups = (sites.finds ?? []).map(site => ({
-      site, root: place(scene, spawn('PuffFruit'), site), from: new THREE.Vector3(),
-      collected: undefined as boolean | undefined, started: -Infinity, progress: 1, initialScale: 1,
-    }))
+    const pickups = (sites.finds ?? []).map(site => {
+      const root = place(scene, spawn('PuffFruit'), site)
+      // The kit's gold filaments share a bright emissive pigment with other
+      // props. Give each dew its own gain without cloning the scene uniforms.
+      const warmth = new THREE.Color(0)
+      root.traverse(node => {
+        if (!(node instanceof THREE.Mesh)) return
+        const m = node.material
+        if (!(m instanceof THREE.ShaderMaterial) || !m.uniforms.emissive) return
+        node.material = new THREE.ShaderMaterial({
+          name: 'WindDewWax', vertexShader: m.vertexShader, fragmentShader: m.fragmentShader,
+          defines: m.defines, vertexColors: m.vertexColors, side: m.side,
+          uniforms: { ...m.uniforms, emissive: { value: warmth } },
+        })
+        Object.assign(node.material.defaultAttributeValues, m.defaultAttributeValues)
+      })
+      return {
+        site, root, warmth, from: new THREE.Vector3(),
+        collected: undefined as boolean | undefined, started: -Infinity, progress: 1, initialScale: 1,
+      }
+    })
     for (const prop of [...boards, ...sketches, ...bells, ...chimes]) prop.userData.noReflect = true
     for (const { root } of [...buds, ...pickups]) root.userData.noReflect = true
     function update(seconds: number, state: GLBPropState = {}) {
@@ -1374,6 +1239,10 @@ export function createGLBPropsFactory(propsRoot: Kit<'props'>) {
       for (const item of pickups) {
         const { site, root } = item
         const collected = state.rewards?.has(site.id) ?? false
+        const p = state.player
+        const d = !p || collected ? Infinity : Math.hypot(p.x-site.x, p.y-site.y, p.z-site.z)
+        const glow = (1 - archipelago.smooth(1, 6, d)) * (.93 + .07*Math.sin(8*seconds+site.x))
+        item.warmth.setRGB(.107*glow, .042*glow, .008*glow)
         // An already collected fruit on a loaded save has no pickup edge.
         if (collected && item.collected === false && state.player) {
           item.started = seconds
@@ -1396,7 +1265,7 @@ export function createGLBPropsFactory(propsRoot: Kit<'props'>) {
           root.rotation.y = seconds * 1.58 + spin
           continue
         }
-        root.visible = nearby(site, state.focus, 76)
+        root.visible = nearby(site, state.focus, 32) && (!state.player || Math.abs(site.y - state.player.y) < 26)
         if (!root.visible) continue
         root.rotation.y = seconds * 1.58
         root.position.copy(site)
@@ -1452,7 +1321,7 @@ export function placeGLBWildlifeAndHarbor(scene: THREE.Object3D, wildlifeRoot: K
   const spawn = library('wildlife', wildlifeRoot)
   const { buildings, signs, fishingBerths } = islandLayout
   const { post, tea, bath } = buildings
-  const bay = { x: 15, z: islandLayout.docks[0].end }
+  const bay = { x: -21, z: islandLayout.docks[1].end }
   const pier = islandLayout.docks[0]
   const roosts = new Map<number, Position>()
   for (const [i, side, run] of [[1, -1, 8], [4, 1, 20], [8, -1, 32]]) {
@@ -1480,10 +1349,12 @@ export function placeGLBWildlifeAndHarbor(scene: THREE.Object3D, wildlifeRoot: K
     bird.position.set(cap.x, cap.y - belly, cap.z)
     sleeping.add(bird)
   }
-  const gulls = Array.from({ length: 18 }, (_, index) => {
+  const gulls = Array.from({ length: 18+archipelago.seaPasses.length*5 }, (_, index) => {
     const root = spawn('Seagull')
+    root.userData.noReflect=true
     scene.add(root)
-    return { root, left: joint(root, 'SeagullWingL'), right: joint(root, 'SeagullWingR'), center: index < 10 ? bay : islands.reef }
+    const center=index<10?bay:index<18?islands.reef:archipelago.seaPasses[Math.floor((index-18)/5)]
+    return { root, left: joint(root, 'SeagullWingL'), right: joint(root, 'SeagullWingR'), center }
   })
   const cats = [
     place(scene, spawn('CalicoCat'), { x: post.x - 2.4, y: post.y + .377, z: post.z + 3.36 }, .49),
@@ -1569,18 +1440,22 @@ export function placeGLBWildlifeAndHarbor(scene: THREE.Object3D, wildlifeRoot: K
     const startled = !!player && !sitting && (speed > 6.2 || !!player.mode && player.mode !== 'walk')
     flecks.count = 0
     const air = seaBreeze(seconds)
-    sleeping.visible = daylight.state.lanternGlow > .65
+    const night = daylight.state.lanternGlow > .65
+    sleeping.visible = false
     for (const [i, bird] of sleeping.children.entries()) {
-      bird.visible = sleeping.visible
+      bird.visible = night && (!player || (bird.position.x-player.x)**2 + (bird.position.z-player.z)**2 +
+        (bird.position.y-(player.y??0))**2 < 260**2)
+      if (!bird.visible) continue
+      sleeping.visible = true
       bird.rotation.x = .19 + .018 * Math.sin(seconds * 1.6 + i)
     }
     for (let index = 0; index < gulls.length; index++) {
       const { root, left, right, center } = gulls[index]
-      root.visible = !sleeping.visible || index === 0 || index === 10
+      root.visible = (!night || index === 0 || index === 10) && nearby(center,player,230)
       if (!root.visible) continue
       const angle = seconds * .19 + index * 3.82, radius = 15 + index
       const sin = Math.sin(angle), cos = Math.cos(angle)
-      root.position.set(center.x + sin * radius, (index < 10 ? 9 : islands.reef.peak + 4) + index % 6 * 2.2 + Math.sin(2 * angle), center.z + cos * 13)
+      root.position.set(center.x + sin * radius, (index < 10 ? 9 : index<18?islands.reef.peak+4:17) + index % 6 * 2.2 + Math.sin(2 * angle), center.z + cos * 13)
       const joy = nearby(root.position, songAt, 45) ? song : 0
       root.position.y += joy * (3 + Math.sin(seconds * 5 + index))
       root.rotation.set(-.1 * Math.cos(angle * 2) - .25 * joy, Math.atan2(radius * cos, -13 * sin), -.16 * cos, 'YXZ')
@@ -1652,7 +1527,7 @@ export function placeGLBWildlifeAndHarbor(scene: THREE.Object3D, wildlifeRoot: K
       const width = pool ? 2.55 : .77, depth = pool ? .76 : 1.1
       const dx = width * Math.sin(angle), dz = depth * Math.sin(2 * angle)
       const bridge = islandLayout.bridges[1]
-      const [cx, cz, level] = pool ? terraces.pool : [bridge.x, bridge.z - 3, bridge.y - 1.23]
+      const [cx, cz, level] = pool ? terraces.pool : [bridge.x, bridge.z - 3, archipelago.hotCreek[0].y]
       fish.position.set(cx + dx, level - .035 + .018 * Math.sin(angle * 3), cz + dz)
       fish.rotation.y = Math.atan2(width * Math.cos(angle), depth * 2 * Math.cos(2 * angle)) + .085 * Math.sin(seconds * 7 + index)
     }
@@ -1671,11 +1546,13 @@ export function placeGLBSceneUpgrade(scene: THREE.Object3D, kits: GLBSceneKits, 
   const architecture = placeGLBArchitecture(scene, kits)
   const flora = placeGLBInstancedFlora(scene, kits)
   const detail = foliageDetail(flora)
+  const cover = localUnderstory(scene,kits)
   const factory = createGLBPropsFactory(kits)
   const props = factory.place(scene, sites)
   const wildlife = placeGLBWildlifeAndHarbor(scene, kits)
   function update(seconds: number, songAt: Point, song: number, state?: GLBPropState) {
-    detail(state?.eye ?? state?.focus)
+    detail(state?.eye ?? state?.focus,state?.camera)
+    if(state?.eye) cover(state.eye,state.camera)
     architecture.update(seconds)
     props.update(seconds, state)
     wildlife(seconds, songAt, song, state?.player)

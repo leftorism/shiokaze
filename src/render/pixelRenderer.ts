@@ -227,7 +227,7 @@ export function swayDepthMaterial() {
 // The mirror and the main camera each see the exact sky behind their cloud.
 // Keep this program separate so opaque props never evaluate the sky or stars.
 const cloudFragment = `
-  uniform float time, mist;
+  uniform float time, mist, glitterStrength;
   uniform vec3 cloudShadow, cloudDiffuse, cloudBody, cloudHighlight;
   varying vec3 world, norm;
   ${noiseGLSL}
@@ -250,6 +250,18 @@ const cloudFragment = `
     milk = mix(milk, cloudBody, smoothstep(-.14, .26, light));
     float rim = 1. - smoothstep(.04, .42, facing);
     milk = mix(milk, cloudHighlight, smoothstep(.54, .87, light + .22 * rim));
+    // A thin sunlit crest over the cold, high-altitude stratus.
+    float summit = smoothstep(430., 446., world.y) * (1. - smoothstep(466., 475., world.y))
+                 * (1. - smoothstep(580., 720., length(world.xz)));
+    float shelter = smoothstep(.25, .74, -normal.y + .29 * pooling + .12 * stroke);
+    milk = mix(milk, vec3(.43,.36,.42), summit * (.14 + .38 * shelter));
+    milk = mix(milk, mix(cloudBody, vec3(1., .83, .52), .56 + .16 * pooling),
+      summit * (.2 + .38 * rim) * (1. - moonGlow));
+    // The summer storm rises beyond the northern range. Cool reflected
+    // sea light under the anvil gives way to brilliant sun on its turrets.
+    float storm = (1. - smoothstep(-1200., -850., world.z)) * (1. - smoothstep(2700.,3000., length(world.xz)));
+    vec3 cumulus = mix(vec3(.28,.62,.78), vec3(1.,.994,.928), smoothstep(-.54,.53,light+.22*pooling));
+    milk = mix(milk,cumulus,storm*(1.-glitterStrength)*.92);
     milk *= (1. + .032 * stroke + .019 * grain) * (1. - .52 * moonGlow);
 
     float base = smoothstep(18.0, 68.0, world.y + 5. * pooling);
@@ -276,6 +288,29 @@ export function configureOccluder(material: THREE.Material) {
 }
 
 const materials = new Map<string, THREE.ShaderMaterial>()
+// A GLB's pigment may be shared with unrelated props. Keep its live light,
+// wind and camera uniforms, but never enable cutout on the shared original.
+const passagePaint = new WeakMap<THREE.ShaderMaterial, THREE.ShaderMaterial>()
+export function setCameraOccluderRecursive(root: THREE.Object3D) {
+  function enable(source: THREE.Material) {
+    if (!(source instanceof THREE.ShaderMaterial) || source.defines.PASSAGE_CUTOUT) return source
+    let paint = passagePaint.get(source)
+    if (!paint) {
+      paint = source.clone()
+      paint.uniforms = source.uniforms
+      paint.defines = { ...source.defines, CAMERA_OCCLUDER: 1, PASSAGE_CUTOUT: 1 }
+      configureOccluder(paint)
+      passagePaint.set(source, paint)
+    }
+    return paint
+  }
+  root.traverse(node => {
+    node.userData.cameraOccluder = true
+    if (node instanceof THREE.Mesh)
+      node.material = Array.isArray(node.material) ? node.material.map(enable) : enable(node.material)
+  })
+}
+
 export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud' | 'painted' = 'solid',
   occluder = kind === 'leaves', groundBlend = false) {
   const key = `${tint}-${kind}-${occluder}-${groundBlend}`
@@ -387,8 +422,17 @@ export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud
         world=(modelMatrix*local).xyz;
         applyWind(world, rawLocalY);
         norm=normalize(vec3(vec4(normalMatrix*normalObject,0.)*viewMatrix));
-        if(cloud>.5) {
+        if(cloud>.5 && world.y>428. && world.y<470. && dot(world.xz,world.xz)<500000.) {
+          world.y += 1.08*sin(time*.34 + world.x*.046 + world.z*.019)
+                   + .53*sin(time*.51 - world.z*.083);
+        }
+        if(cloud>.5 && dot(world.xz,world.xz)>9000000.) {
           float compression = 1.-.22*glitterStrength-.14*moonGlow;
+          #ifdef USE_INSTANCING
+            // Compress around each lobe's own centre, keeping its sky line.
+            world.y = instanceMatrix[3].y + .42 * (world.y - instanceMatrix[3].y);
+            norm.y /= .42;
+          #endif
           world.y *= compression;
           norm.y /= compression;
         }
@@ -398,14 +442,15 @@ export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud
       uniform vec4 standingRoof;
       uniform mat4 lightSpace;
       uniform highp sampler2DShadow shadowMap;
-      uniform vec3 sun, sunDirection, subject, warmTint, coolShadowTint, shadowLift, warmLift;
+      uniform vec3 sun, subject, warmTint, coolShadowTint, shadowLift, warmLift;
       uniform int activeStyle;
       uniform vec3 rimTint, hazeColor, cloudHighlight;
-      uniform float mist, dawnMist, moonGlow, playerFootY, reflectionClip, occluderEnabled, time, lanternGlow;
+      uniform float mist, dawnMist, playerFootY, reflectionClip, occluderEnabled, time, lanternGlow;
       uniform vec3 lanternTint;
       uniform vec4 warmLanterns[12];
       varying vec3 world, pigment, norm;
       ${noiseGLSL}
+      ${daylightSkyGLSL}
       ${cloudShadowGLSL}
       float lanternWrap(vec4 lamp, vec3 normal) {
         vec3 ray = lamp.xyz - world;
@@ -505,8 +550,10 @@ export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud
           float joint = wash(vec2(dot(world.xz, vec2(.31, .24)), bed * .64) + drift);
           float facet = smoothstep(.32, .68, joint + .18 * drift.x);
           vec3 rock = mix(vec3(.32, .29, .23), vec3(.49, .43, .32), facet);
-          base = mix(base, rock, .74 * cliff);
-          base *= 1.0 + .65 * broad + .095 * drift.x;
+          float snow=1.-smoothstep(741.,806.,length(world.xz-vec2(-40.,-1060.)));
+          vec3 ice=mix(vec3(.38,.49,.66),vec3(.83,.90,.98),.47+.32*geometricNormal.y+.25*drift.x);
+          base = mix(base, mix(rock,ice,snow), .74 * cliff);
+          base *= 1.0 + (.65 * broad + .095 * drift.x)*mix(1.,.38,snow);
 
           vec2 warp = drift * .72;
           vec3 dab = landBrush(FOLIAGE_DAB, 1.6, weights * meadow, warp)
@@ -603,6 +650,19 @@ export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud
             float reach = length(ray);
             vec3 axis = ray / max(reach, .001);
             float along = dot(world - cameraPosition, axis);
+            #ifdef PASSAGE_CUTOUT
+              // Recede all overhead racemes close to the lens. Beyond that,
+              // feather a capsule around the full silhouette, including feet.
+              float gap = length(world - cameraPosition - axis * along);
+              float keep = smoothstep(1.35, 3.75, dist);
+              if (along > 0. && along < reach - .18 && world.y > playerFootY - .04) {
+                float span = mix(1.35, 1.02, clamp(along / max(reach, .01), 0., 1.));
+                keep = min(keep, smoothstep(span, span + .82, gap));
+              }
+              // Let MSAA dither sample coverage instead of crawling screen noise.
+              if (keep < .08) discard;
+              cutCoverage = keep;
+            #else
             bool support = all(lessThanEqual(abs(world.xz - standingRoof.xy), standingRoof.zw));
             if (!support && world.y > playerFootY + 0.48 && along > 0.25 && along < reach - 0.65 &&
                 (world.y - (cameraPosition.y + axis.y * along)) < 0.72) {
@@ -613,6 +673,7 @@ export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud
               // Only the outer ten centimetres share samples with the backdrop.
               cutCoverage = smoothstep(radius - .005, radius + .095, gap);
             }
+            #endif
           }
         #endif
         float contactAO = 1.0;
@@ -642,6 +703,7 @@ export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud
         #endif
         float lambert=dot(normal,sun);
         float cloudShade = cloudShadowAt(world.xz, time);
+        if(world.y<238.) cloudShade=max(cloudShade,floatingShadow(world.xz,time));
         float sunlightFactor = sunlight(geometricNormal) * (1. - .48 * cloudShade);
         float paint=wash(brush*1.4)*.055+wash(brush*.33)*.09-.065;
         #ifdef LEAF_LIGHTING
@@ -654,7 +716,8 @@ export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud
                     + .44 * smoothstep(.46, .57, wrapped) + .26 * tips;
           float bands = (woody ? wrapped : mix(wet, wrapped, .16)) * mix(.20, 1.0, sunlightFactor);
         #elif defined(LAND_GOUACHE)
-          float bands = mineralBands(lambert) * sunlightFactor;
+          float snowLight=1.-smoothstep(741.,806.,length(world.xz-vec2(-40.,-1060.)));
+          float bands = mix(mineralBands(lambert),.32+.66*smoothstep(-.57,1.,lambert),snowLight)*sunlightFactor;
         #else
           float light=lambert+paint;
           float bands=(.22*smoothstep(-.35,-.13,light)+.52*smoothstep(-.04,.22,light)+.26*smoothstep(.47,.73,light))*sunlightFactor;
@@ -671,6 +734,10 @@ export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud
             color *= mix(vec3(1.), vec3(.69, .76, .83), vCrownShade.x);
           } else if (!isStone) {
             color += transmit * vec3(.94, 1.0, .36);
+            // Translucent maple and ginkgo leaves glow even when viewed
+            // against the sun. Preserve the cooler bark in the same atlas.
+            float autumn = 1. - smoothstep(265.,325.,length(world.xz-vec2(940.,430.)));
+            color += autumn * base * vec3(.54,.39,.09) * (.47+.53*max(0.,-lambert));
             color += vec3(.069, .058, .006) * warmTint * tips * sunlightFactor;
             color = mix(color, hazeColor, .105 * (1.0 - bands));
             float pocket = vCrownShade.y * (1. - smoothstep(-.65, .35, geometricNormal.y));
@@ -705,8 +772,9 @@ export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud
           float shoulder=.76+.22*(1.-exp(-4.55*(peak-.76)));
           color*=mix(shoulder/peak,1.,smoothstep(24.,58.,dist));
         }
-        float haze=1.-exp(-max(0.,dist-36.)*(.00205+mist*.013));
-        haze*=1.-.65*smoothstep(68.,240.,cameraPosition.y);
+        float altitude=smoothstep(168.,460.,cameraPosition.y);
+        float haze=smoothstep(mix(150.,600.,altitude),mix(2600.,5600.,altitude),dist);
+        haze=mix(haze,1.,mist*.72*smoothstep(8.,245.,dist));
         // Keep the subject and the silhouettes of distant painted buildings legible
         // before any of the three paper finishes is applied.
         #if !defined(LAND_GOUACHE) && !defined(LEAF_LIGHTING)
@@ -729,6 +797,22 @@ export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud
           float outlineWeight = 0.60;
         #endif
         if (isStone) outlineWeight = 0.22;
+        float portAir = (1. - smoothstep(34., 98., distance(cameraPosition.xz, vec2(-26.,558.))))
+                      * (1. - smoothstep(8., 38., abs(cameraPosition.y))) * smoothstep(.2, .6, view.z);
+        if (portAir > 0. && dist > 54. && world.y < 285.) {
+          float bank = wash(world.xz * .012);
+          float depth = smoothstep(54., 88., dist) * portAir * (1. - smoothstep(205.,285.,world.y));
+          float mistLine = .036 + .055 * bank;
+          float ridge = smoothstep(mistLine - .06, mistLine, -view.y);
+          vec3 blue = mix(hazeColor * vec3(.32,.57,.68), skyHorizon * vec3(.64,.81,.9), ridge);
+          color = mix(color, blue, depth * (.54 + .32 * ridge));
+          float veil = depth * smoothstep(mistLine, mistLine + .048, -view.y);
+          // Only ground and tree silhouettes form the port's misty ridge.
+          // A fully dissolved ridge reveals the real, shaded cloud behind it.
+          ${kind === 'land' || kind === 'leaves' ? 'if (veil > .985) discard;' : ''}
+          if (veil > 0.) color = mix(color, daylightSky(-view,time), veil);
+          outlineWeight *= 1. - veil;
+        }
         #if defined(USE_GOUACHE_ATLAS) && !defined(LAND_GOUACHE) && !defined(LEAF_LIGHTING)
           outlineWeight *= 1. - .28 * furLift;
         #endif
@@ -861,7 +945,7 @@ class AuxiliaryInstances {
   }
 
   compact(mesh: THREE.InstancedMesh) {
-    if (mesh.count < 2 || !mesh.frustumCulled || !(mesh.userData.reflectGeometry ||
+    if (mesh.count < 2 || !mesh.frustumCulled || !(mesh.userData.cullMainInstances === true || mesh.userData.reflectGeometry ||
         mesh.name === 'TimberPierModule' || mesh.name === 'LayeredCliffRock' || mesh.name === 'MossRock')) return
     mesh.updateWorldMatrix(true, false)
     if (!this.frustum.intersectsObject(mesh)) return
@@ -904,6 +988,146 @@ class AuxiliaryInstances {
   }
 }
 
+export interface GpuStageSample {
+  seq: number
+  shadowMs: number
+  reflectionMs: number
+  mainMs: number
+  postMs: number
+  totalMs: number
+}
+
+export interface GpuQuerySlot {
+  shadow: WebGLQuery
+  reflect: WebGLQuery
+  main: WebGLQuery
+  post: WebGLQuery
+  pending: boolean
+  tainted?: boolean
+}
+
+export interface GpuTimerState {
+  gpuShadowMs: number | null
+  gpuReflectionMs: number | null
+  gpuMainMs: number | null
+  gpuPostMs: number | null
+  gpuMs: number | null
+  gpuSampleSeq: number
+  gpuRawAvailableCount: number
+  gpuValidCompletedCount: number
+  gpuDiscardedCount: number
+  gpuCompletedQueue: GpuStageSample[]
+  gpuQueries: GpuQuerySlot[]
+}
+
+export interface GpuTimerGlLike {
+  readonly QUERY_RESULT_AVAILABLE: number
+  readonly QUERY_RESULT: number
+  isContextLost(): boolean
+  getParameter(pname: number): unknown
+  getQueryParameter(query: WebGLQuery, pname: number): unknown
+  createQuery(): WebGLQuery | null
+}
+
+const isRawNonNegFinite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0
+
+export function buildFramePerfSnapshot(
+  rawWorkMs: unknown,
+  m: Record<string, unknown> | null | undefined,
+  camYaw: unknown,
+) {
+  const numOrNullOrUndef = (v: unknown) =>
+    typeof v === 'number' && Number.isFinite(v) ? v : v === null ? null : undefined
+  return {
+    workMs: isRawNonNegFinite(rawWorkMs) ? Math.round(rawWorkMs * 1000) / 1000 : undefined,
+    shadowMs: isRawNonNegFinite(m?.shadowMs) ? m.shadowMs : undefined,
+    reflectionMs: isRawNonNegFinite(m?.reflectionMs) ? m.reflectionMs : undefined,
+    mainMs: isRawNonNegFinite(m?.mainMs) ? m.mainMs : undefined,
+    postMs: isRawNonNegFinite(m?.postMs) ? m.postMs : undefined,
+    gpuTimerSupported: typeof m?.gpuTimerSupported === 'boolean' ? m.gpuTimerSupported : undefined,
+    gpuShadowMs: numOrNullOrUndef(m?.gpuShadowMs),
+    gpuReflectionMs: numOrNullOrUndef(m?.gpuReflectionMs),
+    gpuMainMs: numOrNullOrUndef(m?.gpuMainMs),
+    gpuPostMs: numOrNullOrUndef(m?.gpuPostMs),
+    gpuMs: numOrNullOrUndef(m?.gpuMs),
+    gpuSampleSeq: isRawNonNegFinite(m?.gpuSampleSeq) ? m.gpuSampleSeq : undefined,
+    gpuRawAvailableCount: isRawNonNegFinite(m?.gpuRawAvailableCount) ? m.gpuRawAvailableCount : undefined,
+    gpuValidCompletedCount: isRawNonNegFinite(m?.gpuValidCompletedCount) ? m.gpuValidCompletedCount : undefined,
+    gpuDiscardedCount: isRawNonNegFinite(m?.gpuDiscardedCount) ? m.gpuDiscardedCount : undefined,
+    gpuCompletedQueue: Array.isArray(m?.gpuCompletedQueue) ? m.gpuCompletedQueue : undefined,
+    calls: isRawNonNegFinite(m?.calls) ? m.calls : undefined,
+    triangles: isRawNonNegFinite(m?.triangles) ? m.triangles : undefined,
+    camYaw: typeof camYaw === 'number' && Number.isFinite(camYaw) ? camYaw : undefined,
+  }
+}
+
+export function pollAndAcquireGpuQuerySlot(
+  state: GpuTimerState,
+  gl: GpuTimerGlLike,
+  ext: { TIME_ELAPSED_EXT: number; GPU_DISJOINT_EXT: number },
+  queueCap = 256,
+): GpuQuerySlot | undefined {
+  if (gl.isContextLost()) return undefined
+  const disjoint = Boolean(gl.getParameter(ext.GPU_DISJOINT_EXT))
+  if (disjoint) {
+    for (const s of state.gpuQueries) {
+      if (s.pending) s.tainted = true
+    }
+  }
+  for (const slot of state.gpuQueries) {
+    if (!slot.pending) continue
+    const available = Boolean(gl.getQueryParameter(slot.post, gl.QUERY_RESULT_AVAILABLE))
+    if (!available) continue
+    state.gpuRawAvailableCount++
+    if (!disjoint && !slot.tainted) {
+      const rawS = gl.getQueryParameter(slot.shadow, gl.QUERY_RESULT)
+      const rawR = gl.getQueryParameter(slot.reflect, gl.QUERY_RESULT)
+      const rawM = gl.getQueryParameter(slot.main, gl.QUERY_RESULT)
+      const rawP = gl.getQueryParameter(slot.post, gl.QUERY_RESULT)
+      if (isRawNonNegFinite(rawS) && isRawNonNegFinite(rawR) && isRawNonNegFinite(rawM) && isRawNonNegFinite(rawP)) {
+        const sNs = rawS, rNs = rawR, mNs = rawM, pNs = rawP
+        const shadowMs = Math.round(sNs / 1e3) / 1e3
+        const reflectionMs = Math.round(rNs / 1e3) / 1e3
+        const mainMs = Math.round(mNs / 1e3) / 1e3
+        const postMs = Math.round(pNs / 1e3) / 1e3
+        const totalMs = Math.round((sNs + rNs + mNs + pNs) / 1e3) / 1e3
+        state.gpuShadowMs = shadowMs
+        state.gpuReflectionMs = reflectionMs
+        state.gpuMainMs = mainMs
+        state.gpuPostMs = postMs
+        state.gpuMs = totalMs
+        state.gpuSampleSeq++
+        state.gpuValidCompletedCount++
+        state.gpuCompletedQueue.push({
+          seq: state.gpuSampleSeq,
+          shadowMs,
+          reflectionMs,
+          mainMs,
+          postMs,
+          totalMs,
+        })
+        if (state.gpuCompletedQueue.length > queueCap) state.gpuCompletedQueue.shift()
+      } else {
+        state.gpuDiscardedCount++
+      }
+    } else {
+      state.gpuDiscardedCount++
+    }
+    slot.pending = false
+    slot.tainted = false
+  }
+  let freeSlot = state.gpuQueries.find(s => !s.pending)
+  if (!freeSlot && state.gpuQueries.length < 6) {
+    const qs = gl.createQuery(), qr = gl.createQuery(), qm = gl.createQuery(), qp = gl.createQuery()
+    if (qs && qr && qm && qp) {
+      freeSlot = { shadow: qs, reflect: qr, main: qm, post: qp, pending: false, tainted: false }
+      state.gpuQueries.push(freeSlot)
+    }
+  }
+  if (freeSlot) freeSlot.tainted = false
+  return freeSlot
+}
+
 export class PixelRenderer {
   private auxiliary?: AuxiliaryInstances
   readonly renderer: THREE.WebGLRenderer
@@ -913,6 +1137,7 @@ export class PixelRenderer {
   private reflectionTarget = new THREE.WebGLRenderTarget(1, 1, { minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter })
   private mirrorCamera = new THREE.PerspectiveCamera()
   private hiddenFromMirror: THREE.Object3D[] = []
+  private reflectionBounds = new THREE.Sphere()
   private mirrorOriginals = new Map<THREE.Mesh, THREE.BufferGeometry>()
   private mainFrustum = new THREE.Frustum()
   private viewProjection = new THREE.Matrix4()
@@ -935,13 +1160,51 @@ export class PixelRenderer {
   private shadowTriangles = 0
   private reflectionCalls = 0
   private reflectionTriangles = 0
+  private shadowMs = 0
+  private reflectionMs = 0
+  private mainMs = 0
+  private postMs = 0
+  private gpuTimer: GpuTimerState = {
+    gpuShadowMs: null,
+    gpuReflectionMs: null,
+    gpuMainMs: null,
+    gpuPostMs: null,
+    gpuMs: null,
+    gpuSampleSeq: 0,
+    gpuRawAvailableCount: 0,
+    gpuValidCompletedCount: 0,
+    gpuDiscardedCount: 0,
+    gpuCompletedQueue: [],
+    gpuQueries: [],
+  }
+  private gpuTimerExt: { TIME_ELAPSED_EXT: number; GPU_DISJOINT_EXT: number } | null | undefined = undefined
+
+  private resolveGpuTimerExt() {
+    if (this.gpuTimerExt !== undefined) return this.gpuTimerExt
+    const gl = this.renderer.getContext?.() as WebGL2RenderingContext | undefined
+    if (gl && typeof gl.createQuery === 'function') {
+      this.gpuTimerExt = (gl.getExtension('EXT_disjoint_timer_query_webgl2') as { TIME_ELAPSED_EXT: number; GPU_DISJOINT_EXT: number } | null) ?? null
+    } else if (gl) {
+      this.gpuTimerExt = null
+    }
+    return this.gpuTimerExt ?? null
+  }
 
   get metrics() {
     const { calls, triangles } = this.renderer.info.render
+    const gt = this.gpuTimer
     return { calls, triangles, mainCalls: calls - this.shadowCalls - this.reflectionCalls - 1,
       mainTriangles: triangles - this.shadowTriangles - this.reflectionTriangles - 2,
       reflectionCalls: this.reflectionCalls, reflectionTriangles: this.reflectionTriangles,
       postCalls: 1, postTriangles: 2, shadowCalls: this.shadowCalls, shadowTriangles: this.shadowTriangles,
+      shadowMs: this.shadowMs, reflectionMs: this.reflectionMs, mainMs: this.mainMs, postMs: this.postMs,
+      gpuTimerSupported: Boolean(this.resolveGpuTimerExt()),
+      gpuShadowMs: gt.gpuShadowMs, gpuReflectionMs: gt.gpuReflectionMs, gpuMainMs: gt.gpuMainMs, gpuPostMs: gt.gpuPostMs,
+      gpuMs: gt.gpuMs, gpuSampleSeq: gt.gpuSampleSeq,
+      gpuRawAvailableCount: gt.gpuRawAvailableCount,
+      gpuValidCompletedCount: gt.gpuValidCompletedCount,
+      gpuDiscardedCount: gt.gpuDiscardedCount,
+      gpuCompletedQueue: gt.gpuCompletedQueue,
       width: this.target.width, height: this.target.height }
   }
 
@@ -999,7 +1262,7 @@ export class PixelRenderer {
     const target = renderSize(innerWidth, innerHeight, devicePixelRatio, style)
     this.renderer.setSize(target.width, target.height, false)
     this.target.setSize(target.width, target.height)
-    const half = Math.min(.5, 960 / target.width, 540 / target.height)
+    const half = Math.min(.5, 768 / target.width, 432 / target.height)
     this.reflectionTarget.setSize(Math.max(1, Math.floor(target.width * half)), Math.max(1, Math.floor(target.height * half)))
     this.uniforms.texel.value.set(1 / this.target.width, 1 / this.target.height)
     this.uniforms.styleMode.value = styles[style].index
@@ -1039,6 +1302,8 @@ export class PixelRenderer {
     // Never bind last frame's colour attachment as a sampler while writing it.
     seaReflection.value = null
     seaReflectionStrength.value = 0
+    const coastline=scene.userData.coastReflection ?? 1
+    if(coastline<=0) return
     if (!this.target || this.target.width < 4 || this.target.height < 4 || !this.reflectionTarget) return
     const context = this.renderer.getContext?.()
     if (!context || context.isContextLost()) return
@@ -1046,7 +1311,7 @@ export class PixelRenderer {
     const mirror = this.mirrorCamera
     camera.getWorldQuaternion(mirror.quaternion)
     mirror.position.setFromMatrixPosition(camera.matrixWorld)
-    if (mirror.position.y <= -.5 || !this.seaInView(scene, camera)) return
+    if (mirror.position.y <= -.5 || mirror.position.y >= 108 || !this.seaInView(scene, camera)) return
     mirror.position.y *= -1
     // Reflect world Y and camera-local Y together to retain a right-handed
     // camera. This mirrors pitch and roll, including a tilted horizon.
@@ -1061,11 +1326,21 @@ export class PixelRenderer {
     seaReflectionMatrix.value.multiplyMatrices(mirror.projectionMatrix, mirror.matrixWorldInverse)
 
     const hidden = this.hiddenFromMirror, originals = this.mirrorOriginals
+    const bounds=this.reflectionBounds ??= new THREE.Sphere()
     const instances = this.auxiliary ??= new AuxiliaryInstances()
     instances.frame(mirror)
     try {
       scene.traverseVisible(object => {
-        if (object.userData.noReflect === true) {
+        let omit=object.userData.noReflect===true
+        if(!omit && object instanceof THREE.Mesh && object.frustumCulled){
+          const source=object instanceof THREE.InstancedMesh?object:object.geometry
+          if(!source.boundingSphere) source.computeBoundingSphere()
+          bounds.copy(source.boundingSphere!).applyMatrix4(object.matrixWorld)
+          const radius=bounds.radius, distance=bounds.center.distanceToSquared(mirror.position)
+          omit=bounds.center.y+radius<-.16 || distance>(radius+640)**2 ||
+            (radius<38 && (distance>(radius*82+56)**2 || bounds.center.y-radius>105))
+        }
+        if (omit) {
           hidden.push(object)
           object.visible = false
         } else if (object instanceof THREE.Mesh && object.userData.reflectGeometry instanceof THREE.BufferGeometry) {
@@ -1080,7 +1355,7 @@ export class PixelRenderer {
       this.reflectionCalls = this.renderer.info.render.calls - this.shadowCalls
       this.reflectionTriangles = this.renderer.info.render.triangles - this.shadowTriangles
       seaReflection.value = this.reflectionTarget.texture
-      seaReflectionStrength.value = 1
+      seaReflectionStrength.value = coastline*(1 - THREE.MathUtils.smoothstep(camera.position.y,68,108))
     } finally {
       reflectionClip.value = 0
       instances.restore()
@@ -1093,6 +1368,10 @@ export class PixelRenderer {
 
   draw(scene: THREE.Scene, camera: THREE.PerspectiveCamera, focus: THREE.Vector3, footY = focus.y - 2.18, roof: RoofBounds = noRoof) {
     if (this.disposed) return
+    if(camera.far !== 7200) {
+      camera.far=7200
+      camera.updateProjectionMatrix()
+    }
     this.renderer.info.reset()
     activeStyle.value = this.uniforms.styleMode?.value ?? 0
     if (this.shadows) shadowMap.value = this.shadows.depthTexture
@@ -1103,6 +1382,17 @@ export class PixelRenderer {
     sun.copy(daylight.state.sunDirection)
     this.light.frame(focus)
     lightSpace.value.multiplyMatrices(this.light.projectionMatrix, this.light.matrixWorldInverse)
+    const gl = this.renderer.getContext?.() as WebGL2RenderingContext | undefined
+    const ext = this.resolveGpuTimerExt()
+    let activeGpuSlot: GpuQuerySlot | undefined
+    if (ext && gl && !gl.isContextLost()) {
+      activeGpuSlot = pollAndAcquireGpuQuerySlot(this.gpuTimer, gl, ext)
+    }
+    const beginStage = (q?: WebGLQuery) => { if (q && ext && gl && !gl.isContextLost()) gl.beginQuery(ext.TIME_ELAPSED_EXT, q) }
+    const endStage = (q?: WebGLQuery) => { if (q && ext && gl && !gl.isContextLost()) gl.endQuery(ext.TIME_ELAPSED_EXT) }
+
+    const tShadow0 = performance.now()
+    beginStage(activeGpuSlot?.shadow)
     const previous = scene.overrideMaterial, background = scene.background, autoClear = this.renderer.autoClear
     this.renderer.setRenderTarget(this.shadows)
     const instances = this.auxiliary ??= new AuxiliaryInstances()
@@ -1129,16 +1419,129 @@ export class PixelRenderer {
       scene.overrideMaterial = previous
       scene.background = background
     }
+    endStage(activeGpuSlot?.shadow)
     this.shadowCalls = this.renderer.info.render.calls
     this.shadowTriangles = this.renderer.info.render.triangles
+    const tReflect0 = performance.now()
+    this.shadowMs = Math.round((tReflect0 - tShadow0) * 1000) / 1000
+    let tMain0 = tReflect0
+    let mainStageOpen = false
     try {
+      beginStage(activeGpuSlot?.reflect)
       this.reflectSea(scene, camera)
+      endStage(activeGpuSlot?.reflect)
+      tMain0 = performance.now()
+      this.reflectionMs = Math.round((tMain0 - tReflect0) * 1000) / 1000
+      beginStage(activeGpuSlot?.main)
+      mainStageOpen = true
+      instances.frame(camera)
+      scene.traverseVisible(object => {
+        if (object instanceof THREE.InstancedMesh && object.userData.cullMainInstances === true)
+          instances.compact(object)
+      })
       this.uniforms.planes.value.set(camera.near, camera.far)
       this.renderer.setRenderTarget(this.target)
       this.renderer.render(scene, camera)
     } finally {
+      instances.restore()
+      if (mainStageOpen) endStage(activeGpuSlot?.main)
       this.renderer.setRenderTarget(null)
     }
+    const tPost0 = performance.now()
+    this.mainMs = Math.round((tPost0 - tMain0) * 1000) / 1000
+    beginStage(activeGpuSlot?.post)
     this.renderer.render(this.screen, this.lens)
+    endStage(activeGpuSlot?.post)
+    this.postMs = Math.round((performance.now() - tPost0) * 1000) / 1000
+    if (activeGpuSlot && ext && gl && !gl.isContextLost()) {
+      activeGpuSlot.pending = true
+    }
+  }
+
+  warmPipelines(scene: THREE.Scene) {
+    if (this.disposed) return
+    // Force ANGLE D3D11 to compile final DXBC PSOs for every unique Mesh / InstancedMesh / SkinnedMesh
+    // material into shadows, 0x-MSAA reflectionTarget, and 4x-MSAA target via 1-triangle draws before gameplay.
+    const warmScene = new THREE.Scene()
+    const warmCam = new THREE.PerspectiveCamera(58, 16 / 9, .1, 50)
+    warmCam.position.set(0, 0, 0)
+    warmCam.lookAt(0, 0, -3)
+    warmCam.updateMatrixWorld()
+    warmCam.updateProjectionMatrix()
+    const seen = new Set<string>()
+    const savedRanges = new Map<THREE.BufferGeometry, { start: number; count: number }>()
+    const tempInstanced: THREE.InstancedMesh[] = []
+    scene.traverse(obj => {
+      if (!(obj instanceof THREE.Mesh)) return
+      const inst = obj instanceof THREE.InstancedMesh
+      const skin = obj instanceof THREE.SkinnedMesh
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material]
+      for (const mat of mats) {
+        if (!mat) continue
+        const key = `${mat.uuid}:${inst ? 'I' : skin ? 'S' : 'M'}:${obj.geometry.hasAttribute('color') ? 'C' : ''}:${Boolean((obj as THREE.InstancedMesh).instanceColor) ? 'IC' : ''}`
+        if (seen.has(key)) continue
+        seen.add(key)
+        const geo = obj.geometry
+        if (!savedRanges.has(geo)) {
+          savedRanges.set(geo, { start: geo.drawRange.start, count: geo.drawRange.count })
+          geo.setDrawRange(0, 3)
+        }
+        if (inst) {
+          const proxy = new THREE.InstancedMesh(geo, mat, 1)
+          proxy.setMatrixAt(0, new THREE.Matrix4().makeTranslation(0, 0, -3))
+          if ((obj as THREE.InstancedMesh).instanceColor) {
+            proxy.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array([1, 1, 1]), 3)
+          }
+          proxy.frustumCulled = false
+          proxy.layers.enable(1)
+          if (geo.hasAttribute('uv')) proxy.layers.enable(2)
+          warmScene.add(proxy)
+          tempInstanced.push(proxy)
+        } else if (skin && obj.skeleton) {
+          obj.skeleton.update()
+          const proxy = new THREE.SkinnedMesh(geo, mat)
+          proxy.bind(obj.skeleton, obj.bindMatrix)
+          proxy.position.set(0, 0, -3)
+          proxy.frustumCulled = false
+          proxy.layers.enable(1)
+          warmScene.add(proxy)
+        } else if (!skin) {
+          const proxy = new THREE.Mesh(geo, mat)
+          proxy.position.set(0, 0, -3)
+          proxy.frustumCulled = false
+          proxy.layers.enable(1)
+          warmScene.add(proxy)
+        }
+      }
+    })
+    const prevOverride = warmScene.overrideMaterial, prevAutoClear = this.renderer.autoClear
+    try {
+      if (this.shadows) {
+        this.renderer.setRenderTarget(this.shadows)
+        this.light.layers.set(1)
+        warmScene.overrideMaterial = this.depth
+        this.renderer.render(warmScene, warmCam)
+        this.light.layers.set(2)
+        warmScene.overrideMaterial = this.depthSway
+        this.renderer.render(warmScene, warmCam)
+        warmScene.overrideMaterial = prevOverride
+        this.light.layers.set(1)
+      }
+      if (this.reflectionTarget) {
+        reflectionClip.value = 1
+        this.renderer.setRenderTarget(this.reflectionTarget)
+        this.renderer.render(warmScene, warmCam)
+        reflectionClip.value = 0
+      }
+      if (this.target) {
+        this.renderer.setRenderTarget(this.target)
+        this.renderer.render(warmScene, warmCam)
+      }
+    } finally {
+      this.renderer.autoClear = prevAutoClear
+      this.renderer.setRenderTarget(null)
+      for (const [geo, r] of savedRanges) geo.setDrawRange(r.start, r.count)
+      for (const inst of tempInstanced) inst.dispose()
+    }
   }
 }

@@ -3,7 +3,7 @@
  * Pure data and deterministic math — zero DOM or Three.js side effects.
  */
 
-export type IslandId = 'main' | 'spring' | 'autumn' | 'reef' | 'east'
+export type IslandId = 'main' | 'spring' | 'autumn' | 'winter' | 'reef' | 'east'
 
 export type PainterlyStyleId = 'gouache' | 'ukiyoe' | 'washi'
 
@@ -44,7 +44,7 @@ export interface OutfitSpec {
 export const KEEPSAKE_OUTFITS: readonly OutfitSpec[] = [
   { id: 'hat', name: '夏日麦秆草帽', desc: '小浪在夏滨羽子板连拍十八回后赠予的遮阳草帽' },
   { id: 'towel', name: '温泉叠顶小手巾', desc: '泡过樱见暖足汤与猿吉讨教秘诀后叠在头顶的温泉手巾' },
-  { id: 'scarf', name: '绀青风语领巾', desc: '在《夏云寄声录》收录满四景海岛旬音后系上的邮差风领巾' },
+  { id: 'scarf', name: '绀青风语领巾', desc: '在《四时寄声录》收录满四景海岛旬音后系上的邮差风领巾' },
   { id: 'brooch', name: '潮音海螺徽章', desc: '寻回水帘洞陈年明信片或获团子回赠后别在邮袋上的小徽章' },
 ] as const
 
@@ -76,15 +76,15 @@ export interface SoundPostcardSpec {
 }
 
 /**
- * 12 Diegetic Summer Soundscapes for 《夏云寄声录》 (Acoustic Field-Recording Archive).
+ * Four-season soundscapes for 《四时寄声录》 (Acoustic Field-Recording Archive).
  */
 export const SOUND_POSTCARDS: readonly SoundPostcardSpec[] = [
   {
     id: 'voice-harbor-bell',
     title: '汐见港 · 潮声与檐下风铃',
     island: 'main',
-    x: 4,
-    z: 49,
+    x: -26,
+    z: 550,
     radius: 11,
     poem: '木栈桥轻晃着退潮的泡沫，邮便舍檐角风铃先替海风报了信。',
     notes: [76, 71, 74, 67],
@@ -94,8 +94,8 @@ export const SOUND_POSTCARDS: readonly SoundPostcardSpec[] = [
     id: 'voice-meadow-cicada',
     title: '向阳草坡 · 夏蝉与葵浪',
     island: 'main',
-    x: 56,
-    z: 19,
+    x: 69,
+    z: 480,
     radius: 14,
     poem: '日头把向日葵晒出暖香，樟树梢头的蝉声一浪推着一浪。',
     notes: [67, 74, 69, 79],
@@ -105,8 +105,8 @@ export const SOUND_POSTCARDS: readonly SoundPostcardSpec[] = [
     id: 'voice-tea-shishi',
     title: '石垣茶畑 · 竹笕添水声',
     island: 'main',
-    x: 86,
-    z: -46,
+    x: 173,
+    z: 358,
     radius: 10,
     poem: '山泉注满青竹筒，咔哒一声轻叩石钵，茶垄间的暑气便散了一半。',
     notes: [76, 72, 81, 69],
@@ -115,9 +115,9 @@ export const SOUND_POSTCARDS: readonly SoundPostcardSpec[] = [
   {
     id: 'voice-mill-wheel',
     title: '竹溪水车 · 木轮掬水歌',
-    island: 'main',
-    x: -104,
-    z: -115,
+    island: 'autumn',
+    x: 680,
+    z: 392,
     radius: 13,
     poem: '老杉木水轮吱呀转过半圈，溪水顺着竹槽落成一串银珠。',
     notes: [62, 71, 67, 74],
@@ -125,10 +125,10 @@ export const SOUND_POSTCARDS: readonly SoundPostcardSpec[] = [
   },
   {
     id: 'voice-waterfall-veil',
-    title: '五级飞瀑 · 水帘岩龛回响',
-    island: 'main',
-    x: -84,
-    z: -137,
+    title: '幽竹飞瀑 · 水帘岩龛回响',
+    island: 'spring',
+    x: -1240,
+    z: 320,
     radius: 13,
     poem: '飞瀑在岩壁外织成白雾，钻进水帘后，轰鸣忽然化作温润的闷雷。',
     notes: [74, 67, 64, 60],
@@ -138,8 +138,8 @@ export const SOUND_POSTCARDS: readonly SoundPostcardSpec[] = [
     id: 'voice-mist-frogs',
     title: '杉林夜露 · 林风与溪蛙',
     island: 'main',
-    x: -54,
-    z: -204,
+    x: -122,
+    z: 249,
     radius: 14,
     nightPreferred: true,
     poem: '暮色漫过老杉树根，苔石间的雨蛙替夜行旅人打着节拍。',
@@ -150,8 +150,8 @@ export const SOUND_POSTCARDS: readonly SoundPostcardSpec[] = [
     id: 'voice-spring-onsen',
     title: '樱见汤池 · 桧木暖泉涌',
     island: 'spring',
-    x: -293,
-    z: 158,
+    x: -968,
+    z: 523,
     radius: 12,
     poem: '乳白热气绕着落樱打转，泉眼每隔几息便轻轻咕嘟一声。',
     notes: [69, 65, 77, 72],
@@ -159,12 +159,12 @@ export const SOUND_POSTCARDS: readonly SoundPostcardSpec[] = [
   },
   {
     id: 'voice-spring-footbath',
-    title: '樱见浅湾 · 滨海足汤听涛',
+    title: '樱见水巷 · 足汤听风',
     island: 'spring',
-    x: -280,
-    z: 100,
+    x: -784,
+    z: 428,
     radius: 11,
-    poem: '脚心泡在暖汤里，耳边却是微凉的海浪一下下拍着礁沙。',
+    poem: '脚心泡在暖汤里，风卷起几瓣樱花，贴着水面打了个转。',
     notes: [74, 79, 71, 67],
     timbre: 'footbath_tide',
   },
@@ -172,8 +172,8 @@ export const SOUND_POSTCARDS: readonly SoundPostcardSpec[] = [
     id: 'voice-autumn-chimes',
     title: '红叶回廊 · 五音琉璃齐鸣',
     island: 'autumn',
-    x: 294,
-    z: 119,
+    x: 709,
+    z: 411,
     radius: 11,
     poem: '海蓝至琥珀五枚琉璃铃次第轻碰，余音顺着红枫叶尖滑进海湾。',
     notes: [76, 81, 79, 86, 84],
@@ -183,8 +183,8 @@ export const SOUND_POSTCARDS: readonly SoundPostcardSpec[] = [
     id: 'voice-autumn-bell',
     title: '岚山古祠 · 暮色铜钟余韵',
     island: 'autumn',
-    x: 259,
-    z: 186,
+    x: 1210,
+    z: 270,
     radius: 13,
     poem: '木槌轻触青铜古钟，低沉嗡鸣越过红叶峡谷，惊起两三片金银杏。',
     notes: [69, 57, 64, 76],
@@ -194,8 +194,8 @@ export const SOUND_POSTCARDS: readonly SoundPostcardSpec[] = [
     id: 'voice-reef-lighthouse',
     title: '白鸥灯台 · 礁浪与白鸥哨',
     island: 'reef',
-    x: -11,
-    z: 268,
+    x: -65,
+    z: 1355,
     radius: 13,
     poem: '白塔顶上的海风最干净，海鸥掠过青铜望远镜时留下一声长哨。',
     notes: [60, 72, 67, 79],
@@ -205,12 +205,20 @@ export const SOUND_POSTCARDS: readonly SoundPostcardSpec[] = [
     id: 'voice-east-sand',
     title: '鸣砂东岛 · 帆翼与退潮鸣砂',
     island: 'east',
-    x: 296,
-    z: -84,
+    x: 1143,
+    z: -652,
     radius: 13,
     poem: '白垩风车的帆布在头顶呼呼吃风，脚下金砂每踏一步便轻唱一拍。',
     notes: [62, 69, 66, 78, 74],
     timbre: 'singing_sand',
+  },
+  {
+    id: 'voice-winter-ginzan', island: 'winter', x: -40, z: -615, radius: 18,
+    title: '银山汤街 · 雪灯暖流', poem: '热溪从雪檐下流过，灯焰在桥洞里摇晃。', notes: [59, 66, 74], timbre: 'onsen_spring',
+  },
+  {
+    id: 'voice-winter-monkey', island: 'winter', x: -116, z: -886, radius: 14,
+    title: '地狱谷 · 猴群踏雪', poem: '松枝上积雪扑簌簌落下，惊起汤池里的一圈水纹。', notes: [64, 71, 78], timbre: 'footbath_tide',
   },
 ] as const
 
@@ -258,12 +266,12 @@ export interface LotusBounceSpec {
  * Awakened by pressing R (wind call / reed flute) nearby, permanently forming zero-stamina vertical shortcuts.
  */
 export const LOTUS_BOUNCE_SITES: readonly LotusBounceSpec[] = [
-  { id: 'lotus-1', island: 'main', x: 74, z: -12, boostVy: 16.5, label: '茶坡山荷叶' },
-  { id: 'lotus-2', island: 'main', x: 146, z: -136, boostVy: 18.0, label: '紫阳崖山荷叶' },
-  { id: 'lotus-3', island: 'main', x: -89, z: -131, boostVy: 18.5, label: '飞瀑潭山荷叶' },
-  { id: 'lotus-4', island: 'spring', x: -274, z: 145, boostVy: 17.5, label: '樱溪山荷叶' },
-  { id: 'lotus-5', island: 'autumn', x: 262, z: 158, boostVy: 18.5, label: '枫桥山荷叶' },
-  { id: 'lotus-6', island: 'east', x: 314, z: -86, boostVy: 18.0, label: '鸣砂坡山荷叶' },
+  { id: 'lotus-1', island: 'main', x: 164, z: 360, boostVy: 16.5, label: '茶坡山荷叶' },
+  { id: 'lotus-2', island: 'main', x: 245, z: 296, boostVy: 18.0, label: '紫阳崖山荷叶' },
+  { id: 'lotus-3', island: 'main', x: -245, z: 671, boostVy: 18.5, label: '飞瀑潭山荷叶' },
+  { id: 'lotus-4', island: 'spring', x: -711, z: 429, boostVy: 17.5, label: '樱溪山荷叶' },
+  { id: 'lotus-5', island: 'autumn', x: 664, z: 409, boostVy: 18.5, label: '枫桥山荷叶' },
+  { id: 'lotus-6', island: 'east', x: 1152, z: -638, boostVy: 18.0, label: '鸣砂坡山荷叶' },
 ] as const
 
 export interface CloudThermalOrbit {
@@ -283,11 +291,11 @@ export interface CloudThermalOrbit {
  * 5 Drifting Summer Cumulus Thermal Columns over sea channels & mountain flanks.
  */
 export const CLOUD_THERMAL_ORBITS: readonly CloudThermalOrbit[] = [
-  { id: 'thermal-east-channel', cx: 196, cz: -52, rx: 46, rz: 28, omega: 0.032, phase: 0.4, radius: 22, ceiling: 142, lift: 11.5 },
-  { id: 'thermal-south-bay', cx: -18, cz: 165, rx: 42, rz: 34, omega: -0.028, phase: 1.7, radius: 23, ceiling: 132, lift: 11.0 },
-  { id: 'thermal-spring-strait', cx: -148, cz: 92, rx: 38, rz: 30, omega: 0.030, phase: 3.1, radius: 22, ceiling: 136, lift: 11.2 },
-  { id: 'thermal-autumn-strait', cx: 168, cz: 112, rx: 40, rz: 32, omega: -0.026, phase: 4.5, radius: 22, ceiling: 138, lift: 11.5 },
-  { id: 'thermal-main-west', cx: -132, cz: -44, rx: 30, rz: 40, omega: 0.025, phase: 5.4, radius: 20, ceiling: 158, lift: 12.0 },
+  { id: 'thermal-east-channel', cx: 783, cz: -250, rx: 46, rz: 28, omega: 0.032, phase: 0.4, radius: 22, ceiling: 142, lift: 11.5 },
+  { id: 'thermal-south-bay', cx: -18, cz: 937, rx: 42, rz: 34, omega: -0.028, phase: 1.7, radius: 23, ceiling: 132, lift: 11.0 },
+  { id: 'thermal-spring-strait', cx: -540, cz: 510, rx: 38, rz: 30, omega: 0.030, phase: 3.1, radius: 22, ceiling: 136, lift: 11.2 },
+  { id: 'thermal-autumn-strait', cx: 451, cz: 458, rx: 40, rz: 32, omega: -0.026, phase: 4.5, radius: 22, ceiling: 138, lift: 11.5 },
+  { id: 'thermal-main-west', cx: -373, cz: 377, rx: 30, rz: 40, omega: 0.025, phase: 5.4, radius: 20, ceiling: 158, lift: 12.0 },
 ] as const
 
 export function cloudThermalPosition(orbit: CloudThermalOrbit, seconds: number) {

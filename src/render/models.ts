@@ -5,7 +5,7 @@ import { gouache, setGouacheAtlas } from './pixelRenderer'
 
 export const libraries = [
   'hefeng', 'post_skiff', 'landmarks', 'neighbors',
-  'architecture', 'flora', 'props', 'wildlife', 'expansion',
+  'architecture', 'flora', 'props', 'wildlife', 'expansion', 'sanctuary',
 ] as const
 export type Library = typeof libraries[number]
 export const houseModels = {
@@ -13,7 +13,13 @@ export const houseModels = {
   ryokan: 'OnsenRyokan', glass: 'GlassWorkshop',
 } as const
 const houses = new Set<string>(Object.values(houseModels))
-const structures = new Set([...houses, 'Lighthouse', 'TaikoBridge', 'Waterwheel', 'MillAqueduct', 'SeaArch', 'Torii', 'Belfry', 'FishingSkiff'])
+const structures = new Set([...houses, 'Lighthouse', 'TaikoBridge', 'Waterwheel', 'MillAqueduct', 'SeaArch', 'Torii', 'Belfry', 'FishingSkiff',
+  'GreatSeaTorii', 'KiyomizuStage', 'GinzanBathhouse', 'GasshoWatermill', 'PetalWindmill', 'WisteriaPergola', 'SkyRuinIsland', 'SanctuaryTemple'])
+// Contact tint uses local Y. Elevated decks, submerged walkways, and moving
+// parts have a different local zero from ground level.
+const planted = new Set(['CC0_AlpineBoulder', 'CC0_SeaStackRock', 'CC0_GorgeCliffRock', 'CC0_HollowSecretTrunk',
+  'CC0_JuhyoSnowPine', 'CC0_AncientMotherBough', 'CC0_ForestFern', 'CC0_GinzanGasLamp', 'WindDewNook',
+  'GreatSeaTorii', 'GinzanBathhouse', 'GasshoWatermill', 'PetalWindmill', 'WisteriaPergola', 'SanctuaryTemple'])
 let originals = new Map<Library, THREE.Group>()
 
 export function joint(root: THREE.Object3D, name: string) {
@@ -55,6 +61,7 @@ export function paintModel(root: THREE.Group, library?: Library) {
     let asset: THREE.Object3D = mesh
     while (asset.parent && asset.parent !== root) asset = asset.parent
     const groundBlend = library === 'flora' ||
+      (library === 'sanctuary' && planted.has(asset.name) && mesh.parent === asset) ||
       (library === 'landmarks' && asset.name !== 'EdoChime' && !mesh.name.startsWith('GreatBell')) ||
       (library === 'architecture' && asset.name !== 'NodateParasol' && asset.name !== 'Waterwheel' &&
         mesh.name !== 'MillCurrent' && !mesh.name.startsWith('ShishiOdoshiPivot') && !mesh.name.startsWith('ShishiOdoshiTube'))
@@ -84,7 +91,7 @@ export async function loadModels(
   const loader = new GLTFLoader()
   let completed = 0
   const total = libraries.length
-  // Fetch in parallel with the nine libraries. Reading buffers in Node never constructs an Image.
+  // Fetch in parallel with the libraries. Reading buffers in Node never constructs an Image.
   const atlas = read ? undefined : new THREE.TextureLoader()
     .loadAsync(`${import.meta.env.BASE_URL}models/gouache_atlas.png`).catch(() => undefined)
   const loaded = await Promise.all(libraries.map(async name => {

@@ -12,8 +12,10 @@ import { distance, terrainHeight, validateGrounding } from './islandTerrain'
 import type { Point, Position } from './islandTerrain'
 import { daylight } from './daylightMoods'
 import * as archipelago from './archipelagoV2'
+import { meshHeight, rootHeight } from './landscape'
 import { batch, beam, box, group, oval, part, pole, rock, seeded, sheet, type XYZ } from './model'
-import { plantInstances } from './propBuilders'
+import { plantInstances, sanctuaryAt, silverFall } from './propBuilders'
+import { CHIME_BOOST_CONFIG, SKY_ISLANDS_V3, SKY_KOI_ORBITS, sampleSkyKoiPose, SPRING_TUTORIAL_BEATS } from '../game/v30Contracts'
 
 const arch = archipelago as Record<string, any>
 type Site = Position & { yaw: number }
@@ -53,7 +55,7 @@ export function cedarPerch(scene: THREE.Object3D) {
   return site
 }
 
-const beach = anchor(16, 58)
+const beach = anchor(1167, -431)
 const clearings = [
   { site: camp, radius: 3 },
   { site: beach, radius: 2.8 },
@@ -65,6 +67,7 @@ export function clearForExpansion(point: Point) {
 
 type Sighting = Position & { readonly id: WildlifeId; readonly visible: boolean }
 const animals = new Map<string, WildlifeId>([
+  ['OrigamiGuideBird','origami'], ['SkyKoiSpirit','sky_koi'], ['SnowMonkey','monkey'],
   ['Seagull', 'gull'], ['CalicoCat', 'calico'], ['OnsenCapybara', 'capybara'], ['ShimaEnaga', 'tit'],
   ['KoiFish', 'koi'], ['CloudButterfly', 'butterfly'], ['HermitCrab', 'crab'], ['SeaFireflyCluster', 'firefly'],
 ])
@@ -99,12 +102,13 @@ function trackAnimals(scene: THREE.Scene, crabs: { root: THREE.Object3D; buried:
 
 // Work in view space after moving the centre, so steam stays soft from
 // every camera angle, including when looking down from a glider.
-export function billowingMist(name: string, count: number, color: number, opacity: number) {
+export function billowingMist(name: string, count: number, color: number, opacity: number, baseColor=color) {
   const geometry = new THREE.PlaneGeometry(2, 2)
   const age = new THREE.InstancedBufferAttribute(new Float32Array(count), 1).setUsage(THREE.DynamicDrawUsage)
   geometry.setAttribute('age', age)
   const material = new THREE.ShaderMaterial({
-    transparent: true, depthWrite: false, uniforms: { tint: { value: new THREE.Color(color) }, opacity: { value: opacity } },
+    transparent: true, depthWrite: false, uniforms: { tint: { value: new THREE.Color(color) },
+      lowMist:{value:new THREE.Color(baseColor)},opacity: { value: opacity } },
     vertexShader: `attribute float age; varying vec2 offset; varying float life, seed;
       void main() {
         offset = position.xy;
@@ -114,14 +118,15 @@ export function billowingMist(name: string, count: number, color: number, opacit
         center.xy += offset * instanceMatrix[0][0] * vec2(1.16, .94);
         gl_Position = projectionMatrix * center;
       }`,
-    fragmentShader: `uniform vec3 tint; uniform float opacity; varying vec2 offset; varying float life, seed;
+    fragmentShader: `uniform vec3 tint, lowMist; uniform float opacity; varying vec2 offset; varying float life, seed;
       ${noiseGLSL}
       void main() {
         float lobes = wash(offset * 2.5 + vec2(seed, -1.6 * life));
         float edge = dot(offset, offset) + (lobes - .5) * .26;
         float feather = 1. - smoothstep(.01, .85, edge);
         float fade = smoothstep(0., .16, life) * (1. - smoothstep(.23, 1., life));
-        gl_FragColor = vec4(tint, opacity * fade * feather * (.62 + .38 * lobes));
+        vec3 vapor=mix(lowMist,tint,smoothstep(.05,.74,life+.26*lobes+.08*offset.y));
+        gl_FragColor = vec4(vapor, opacity * fade * feather * (.62 + .38 * lobes));
       }`,
   })
   const mesh = new THREE.InstancedMesh(geometry, material, count)
@@ -206,13 +211,13 @@ function dressCliff(scene: THREE.Scene, ledge: Ledge, index: number) {
         const run = contour(x, level)
         if (run === undefined) continue
         const z = -run - .32, width = Math.min(s - .35, .58 + rng() * .82)
-        const stone = oval(root, index === 3 ? 0x677570 : rng() < .5 ? 0x858675 : 0x9c967c,
+        const stone = rock(root, index === 3 ? 0x677570 : rng() < .5 ? 0x858675 : 0x9c967c,
           x, level - .055, z, width, .21 + rng() * .1, .53 + rng() * .18)
         stone.rotation.z = dip * sign * .55 + (rng() - .5) * .19
         rock(root, rng() < .5 ? 0x799148 : 0x628148, x, level + .079, z + .064, width * .91, .137, .51)
         if (rng() < .49) for (let i = -2; i <= 2; i++) {
           const a = i * .49, r = .18 + rng() * .13
-          const leaf = oval(root, i % 2 ? 0x527638 : 0x9abb49, x + .84 * r * Math.sin(a),
+          const leaf = rock(root, i % 2 ? 0x527638 : 0x9abb49, x + .84 * r * Math.sin(a),
             level + .097 + r * .67 * Math.cos(a), z + .37, .052, r, .035)
           leaf.rotation.set(.56, 0, -a)
         }
@@ -400,8 +405,8 @@ function lighthouseWalk(scene: THREE.Scene) {
   for (const [i, p] of reefStairs.entries()) {
     const board = group(root, p.x, p.y, p.z)
     board.rotation.y = Math.atan2(-p.nz, p.nx)
-    const plank = box(board, [0xb6764a, 0xc98d58, 0xd9a264, 0xb98051][i % 4], 0, -.074, 0, 2.7, .148, .46)
-    plank.rotation.x = -Math.atan2(34.36, 23 * 2.58)
+    const plank = box(board, [0xb6764a, 0xc98d58, 0xd9a264, 0xb98051][i % 4], 0, -.074, 0, 2.7, .148, 1.46)
+    plank.rotation.x = -Math.atan2(28, archipelago.reefRadius * 2.58)
     if (i % 5) continue
     const base = at(p, 1.24, 0)
     const rock = terrainHeight(base[0], base[2]), cantilever = p.y - rock > 3
@@ -927,6 +932,7 @@ export function creekFireflies(scene: THREE.Scene, live?: Sighting[]) {
         p += vec3(.58*sin(seed+clock*.91),.27*sin(seed*3.+clock*1.38),.48*cos(seed*2.+clock*.79));
         vec3 delta = p - player;
         float d = length(delta);
+        if(d>260.){gl_Position=vec4(2.,2.,2.,1.);return;}
         p.xz += delta.xz / max(.24,length(delta.xz)) * (1.-smoothstep(.25,3.1,d)) * 1.65;
         float blink = .46 + .3*sin(seed+clock*2.2) + .2*sin(seed*3.+clock*.7);
         float call = .5 + .5*cos(7.8*clock - .54*d);
@@ -956,7 +962,7 @@ export function creekFireflies(scene: THREE.Scene, live?: Sighting[]) {
   for (let i = 0; i < swarm.count; i++) {
     const stream = i < 48 ? bambooCreek : mapleCreek
     const footbath = i >= 96
-    const site = footbath ? islandStops.bath : stream[Math.floor((i % 48) / 48 * stream.length)]
+    const site = i>=132 ? archipelago.docks[1].bell : footbath ? islandStops.bath : stream[Math.floor((i % 48) / 48 * stream.length)]
     const x = site.x + Math.sin(i * 12.89) * (footbath ? 6 : 2.8)
     const z = site.z + Math.cos(i * 21.7) * (footbath ? 5 : 2.4) - (footbath ? 3 : 0)
     const y = Math.max(terrainHeight(x, z), footbath ? 0 : site.y) + 1.38 + .72 * Math.sin(i * 3.75)
@@ -964,15 +970,19 @@ export function creekFireflies(scene: THREE.Scene, live?: Sighting[]) {
     if (live && !(i % 4)) {
       const origin = new THREE.Vector3(x, y, z), point = origin.clone()
       leads.push({ i, origin, point })
-      live.push(sighting(scene, swarm, 'firefly', () => i < swarm.count, point))
+      live.push(sighting(scene, swarm, 'firefly', () => i < swarm.count && origin.distanceToSquared(eye)<260**2, point))
     }
   }
   scene.add(swarm)
+  const sites = [...bambooCreek,...mapleCreek,islandStops.bath,archipelago.docks[1].bell]
   return (seconds: number, player: WildlifePlayer, guidingWindActive: boolean) => {
-    swarm.visible = daylight.state.lanternGlow > .25 && daylight.state.fireflyGlow > .18
+    swarm.visible = daylight.state.lanternGlow > .25 && daylight.state.fireflyGlow > .18 &&
+      sites.some(s => (player.x-s.x)**2+(player.z-s.z)**2+((player.y??s.y)-s.y)**2 < 260**2)
+    if(!swarm.visible) return
     clock.value = seconds
     eye.set(player.x, player.y ?? 0, player.z)
-    if (swarm.visible) for (const { i, origin, point } of leads) {
+    for (const { i, origin, point } of leads) {
+      if(origin.distanceToSquared(eye)>260**2) continue
       const seed = i * 2.39996
       point.set(origin.x + .58 * Math.sin(seed + seconds * .91), origin.y + .27 * Math.sin(seed * 3 + seconds * 1.38),
         origin.z + .48 * Math.cos(seed * 2 + seconds * .79))
@@ -988,13 +998,13 @@ export function creekFireflies(scene: THREE.Scene, live?: Sighting[]) {
 // A surface wash drawn after the depth-writing sea. Actual underwater geometry
 // would vanish wherever the deep-water pass becomes completely opaque.
 export const fishSchools = [
-  { name: '汐见栈桥', x: 5.9, z: 84 }, { name: '西溪入海口', x: -192, z: -99 },
-  { name: '樱见浅湾', x: -280, z: 82 }, { name: '岚岛钓岩', x: 361, z: 170 },
-  { name: '白鸥礁湾', x: -26, z: 249 }, { name: '鸣砂浅湾', x: 281, z: -84 },
+  { name:'汐见栈桥',x:-13,z:569 }, { name:'琉璃青洞',x:-240,z:702 },
+  { name:'吉野浅湾',x:-610,z:479 }, { name:'岚岛钓岩',x:1648,z:400 },
+  { name:'白鸥礁湾',x:-48,z:1542 }, { name:'鸣砂浅湾',x:1173,z:-386 },
 ] as const
 
 // The harbour's original pier shoal and the shallows are visible together.
-const shoalSites = [...fishSchools, { name: '汐见浅湾', x: 18.7, z: 61.65 }]
+const shoalSites = [...fishSchools, { name: '汐见浅湾', x: -32, z: 563 }]
 export function fishSilhouettes(scene: THREE.Scene, live?: Sighting[]) {
   const shape = new THREE.Shape()
   shape.moveTo(0, .51)
@@ -1081,8 +1091,8 @@ export function fishSilhouettes(scene: THREE.Scene, live?: Sighting[]) {
 
 // Sample the same currents as the skiff at deep-water points. One small
 // school surfaces at a time per channel, then leaves two rings in its wake.
-export const seaEncounters = [[-76, 86], [-149, 98], [74, 83], [161, 96],
-  [200, -68], [242, -90], [-35, 157], [-54, 212]].map(([x, z]) => {
+export const seaEncounters = [[-98,858],[-332,725],[421,842],[627,889],
+  [724,-160],[849,-223],[-128,974],[-121,1122]].map(([x,z])=>{
   const flow = sampleSeaCurrent(x, z)!
   return { x, z, ...flow, yaw: Math.atan2(flow.vx, flow.vz) }
 })
@@ -1346,7 +1356,346 @@ function commissionKeepsakes(scene: THREE.Scene) {
   }
 }
 
+function passageChimes(scene:THREE.Scene){
+  const floats=archipelago.seaPasses.flatMap(pass=>[-1,1].map(side=>{
+    const root=group(scene,pass.x+side*24*Math.cos(pass.yaw),0,pass.z-side*24*Math.sin(pass.yaw))
+    root.name='DriftingWindBell'
+    root.userData.cutoff=220
+    const body=group(root)
+    oval(body,0xb6422a,0,.14,0,.97,.61,.97)
+    pole(body,0xffdc8e,0,.48,0,.84,.16)
+    pole(body,0x624436,0,1.69,0,.093,2.86)
+    box(body,0xb38e54,0,3,0,2.2,.13,.16)
+    batch(body)
+    const bell=model('landmarks','EdoChime',root)
+    bell.position.set(.69,2.91,0)
+    bell.scale.setScalar(1.35)
+    return {root,bell,x:root.position.x,z:root.position.z}
+  }))
+  return (seconds:number)=>{
+    for(const {root,bell,x,z} of floats){
+      if(!root.visible) continue
+      const phase=seconds*1.38+x
+      root.position.set(x+.91*Math.sin(phase*.27),.18*Math.sin(phase),z+.84*Math.cos(phase*.32))
+      root.rotation.z=.087*Math.cos(phase)
+      bell.rotation.z=.31*Math.sin(phase*2.74)
+    }
+  }
+}
+
+function leapGuides(scene:THREE.Scene){
+  const beat=SPRING_TUTORIAL_BEATS[1],start=beat.birdPerch!,target=beat.birdTarget!
+  return [0xffbace,0xffdc8d].map((color,index)=>{
+    const bird=sanctuaryAt(scene,'OrigamiGuideBird',start.x,start.y,start.z,-Math.PI/2)
+    bird.userData.demo=true
+    bird.userData.noReflect=true
+    bird.scale.setScalar(2.35)
+    const strip=new THREE.PlaneGeometry(1,1,1,20)
+    const ribbon=new THREE.Mesh(strip,new THREE.MeshBasicMaterial({color,transparent:true,opacity:.71,
+      side:THREE.DoubleSide,depthWrite:false,forceSinglePass:true}))
+    ribbon.name='PetalFlightRibbon'
+    ribbon.userData.noReflect=true
+    ribbon.frustumCulled=false
+    scene.add(ribbon)
+    const vertices=strip.getAttribute('position')
+    return {bird,update(seconds:number,player:Position){
+      bird.visible=ribbon.visible=distance(player,start)<85
+      if(!bird.visible) return
+      const clock=seconds+8-index*.59
+      for(let step=0;step<=20;step++){
+        const phase=((clock-step*.043)%8)/8
+        const u=archipelago.smooth(.12,.52,phase)-archipelago.smooth(.71,.98,phase)
+        const x=start.x+(target.x-start.x)*u,y=start.y+.3*u+(3.25+.56*index)*Math.sin(u*Math.PI)
+        const z=start.z+2.9*index+.36*Math.sin(6*u+index)
+        if(!step){
+          bird.position.set(x,y,z)
+          bird.rotation.y=phase>.65?Math.PI/2:-Math.PI/2
+        }
+        const width=.15*(1-step/20)*Math.sin(Math.PI*u)
+        vertices.setXYZ(2*step,x,y-width,z-width)
+        vertices.setXYZ(2*step+1,x,y+width,z+width)
+      }
+      vertices.needsUpdate=true
+    }}
+  })
+}
+
+function koiRibbon(scene:THREE.Scene){
+  const garden=SKY_ISLANDS_V3.find(s=>s.id==='sky-4')!
+  const ribbon=group(scene,garden.x,garden.deckY+11,garden.z)
+  ribbon.name='SkyKoiMemoryRibbon'
+  ribbon.userData.noReflect=true
+  ribbon.visible=false
+  const glints=new THREE.InstancedMesh(new THREE.OctahedronGeometry(1),
+    new THREE.MeshBasicMaterial({color:0xffdf84,transparent:true,opacity:.79,depthWrite:false,
+      blending:THREE.AdditiveBlending}),128)
+  glints.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
+  glints.boundingSphere=new THREE.Sphere(new THREE.Vector3(),35)
+  ribbon.add(glints)
+  const bells=Array.from({length:4},()=>{
+    const bell=group(ribbon)
+    pole(bell,0xffcd56,0,0,0,.51,.76,.46,8)
+    pole(bell,0xffedb0,0,-.36,0,.57,.106,1,8)
+    beam(bell,0xffca63,[0,.31,0],[0,.96,0],.038)
+    oval(bell,0xc67025,0,-.49,0,.14,.14,.14)
+    box(bell,0xffb24d,0,-1.06,0,.29,.95,.048)
+    batch(bell)
+    return bell
+  })
+  const pose=new THREE.Object3D()
+  return (t:number,player:Position,unlocked:boolean)=>{
+    ribbon.visible=unlocked && ribbon.position.distanceToSquared(player)<560**2
+    if(!ribbon.visible) return
+    for(let i=0;i<glints.count;i++){
+      const a=i*Math.PI/64+t*.21,r=26+2.4*Math.sin(3*a-t*.46)
+      pose.position.set(r*Math.sin(a),2.9*Math.sin(2*a+t*.4)+.64*Math.cos(7*i+t),r*.78*Math.cos(a))
+      pose.rotation.set(.19*Math.sin(a),a,0,'YXZ')
+      pose.scale.set(.105,.13,.52).multiplyScalar(.93+.56*Math.sin(i*2.4+t*2))
+      pose.updateMatrix()
+      glints.setMatrixAt(i,pose.matrix)
+      if(i%32===0){
+        const bell=bells[i/32]
+        bell.position.copy(pose.position)
+        bell.position.y-=.89
+        bell.rotation.set(.14*Math.cos(t+i),a,.23*Math.sin(2*t+i))
+      }
+    }
+    glints.instanceMatrix.needsUpdate=true
+  }
+}
+
+function windSpirits(scene:THREE.Scene) {
+  const chimes=passageChimes(scene)
+  const ribbon=koiRibbon(scene)
+  const guides=archipelago.worldFruitSites.map(site=>{
+    const {x,y,z,guideBirdOffset:offset,nookKind}=site
+    const plinth=sanctuaryAt(scene,'WindDewNook',x,y-1.04,z)
+    plinth.userData.cutoff=62
+    plinth.userData.dewId=site.id
+    const base=terrainHeight(x,z)
+    const nook=group(scene,x,base,z)
+    nook.name='Secret-'+nookKind
+    if(nookKind==='hollow_tree'){
+      for(const [name,dx,dz] of [['CC0_HollowSecretTrunk',0,0],['CC0_AncientMotherBough',-2.6,-2]] as const){
+        if(dx && site.id!=='fruit-1') continue
+        const foot=rootHeight(scene,x+dx,z+dz)
+        if(foot===undefined) continue
+        sanctuaryAt(scene,name,x+dx,foot,z+dz)
+        rock(nook,0x657b42,dx+.95,foot-base+.45,dz,1,.39,.79)
+      }
+      batch(nook,true)
+    } else if(site.id==='fruit-12'){
+      // Water-worn stones arch above the mill alcove. Keep the centre open
+      // for the dew and its approach, with moss following each rounded lip.
+      for(const sign of [-1,1]){
+        oval(nook,0x61716a,sign*2.26,.63,-.28,1.09,1.34,1.51)
+        oval(nook,0x788078,sign*2.21,1.99,-.43,.99,1.19,1.48).rotation.z=.18*sign
+        oval(nook,0x829347,sign*2.38,2.65,-.21,.93,.48,1.35)
+      }
+      for(let j=-1;j<=1;j++){
+        const y=3.38-j*j*.27+j*.095
+        oval(nook,j?0x66736a:0x81836e,j*1.58,y,-.25,1.74,.7,1.89)
+        oval(nook,j?0x83983f:0x98a94c,j*1.58-.14,y+.43,-.14,1.55,.42,1.65)
+      }
+      silverFall(scene,x,base+3.88,z+1.68,base-.31,0,4.6)
+      batch(nook,true)
+    } else if(nookKind==='waterfall_veil' || nookKind==='grotto_lantern'){
+      for(const sign of [-1,1]) rock(nook,0x626561,sign*2.17,1.2,-.35,.98,2,1.54)
+      rock(nook,0x799072,0,3.36,-.35,3.26,.69,1.92)
+      if(nookKind==='waterfall_veil') silverFall(scene,x,base+3.84,z+1.68,base-.31,0,5.3)
+      batch(nook,true)
+    } else if(nookKind==='torii_fox_niche'){
+      for(const side of [-1,1]){
+        const fox=group(nook,side*1.47,0,.1)
+        pole(fox,0x918e75,0,.28,0,.52,.56)
+        oval(fox,0xbbb9a2,0,1,0,.37,.65,.47)
+        oval(fox,0xe6caa3,0,1.6,.14,.39,.32,.35)
+        for(const s of [-1,1]) pole(fox,0xaf7850,s*.22,1.96,.12,.14,.43,.05,4)
+        oval(fox,0xc55335,0,1.32,0,.4,.12,.5)
+      }
+      batch(nook,true)
+    } else if(nookKind==='sky_astrolabe'){
+      const h=archipelago.ground(x,z)
+      for(let j=0;j<3;j++) {
+        const disc=new THREE.Mesh(new THREE.TorusGeometry(1.72+j*.41,.065,5,36),gouache(j===1?0x649186:0xcd9950))
+        disc.position.set(x,h+.13,z)
+        disc.rotation.x=-Math.PI/2
+        scene.add(disc)
+      }
+    } else if(nookKind==='bridge_arch' && site.id==='fruit-6'){
+      for(const s of [-1,1]) pole(nook,0x835536,s*1.6,1.66,0,.23,3.34)
+      box(nook,0xa37752,0,3.4,0,4.6,.42,3)
+      batch(nook,true)
+    }
+    // Small opaque, depth-tested flame: no screen-space sprite or additive pass.
+    const candle=oval(scene,new THREE.MeshBasicMaterial({color:0xffdc93}),x+.38,y-.22,z+.29,.055,.11,.055)
+    candle.name='DewCandle'
+    candle.visible=false
+    const bx=x+offset.x,bz=z+offset.z
+    let by=archipelago.ground(bx,bz,y+1)
+    if(site.id==='fruit-2') {
+      by=archipelago.ground(bx,bz+1)
+      // Extend the cantilever beside the railing out to the guide's perch.
+      box(scene,0x9d7143,bx,by-.18,bz+.62,1.6,.36,2.1)
+    } else if(site.id==='fruit-13') by=archipelago.ground(bx,bz)
+    else if(site.id==='fruit-12') by=archipelago.walkingSurface(bx,bz)
+    if(by>0 && Math.abs(by-terrainHeight(bx,bz))<.001){
+      const ground=meshHeight(scene,bx,bz)
+      if(Number.isFinite(ground)) by=ground-.035
+    }
+    if(by<0) {
+      const bed=Math.min(terrainHeight(bx,bz),meshHeight(scene,bx,bz))
+      const depth=Number.isFinite(bed)?Math.max(1.34,1.4-bed):1.4-by
+      pole(scene,0x726d57,bx,.12-depth*.5,bz,.97,depth,.84,8)
+      rock(scene,0x726d57,bx,-.41,bz,1.08,.64,1.07)
+      by=.16
+    }
+    const marker=group(scene,bx,by,bz)
+    marker.name='Cairn'
+    marker.userData.cutoff=56
+    marker.rotation.y=Math.atan2(x-bx,z-bz)
+    for(let j=0;j<3;j++) rock(marker,j===2?0x889349:0x86795d,.02*j,.14+.205*j,0,.43-j*.083,.15,.35-j*.056)
+    rock(marker,0xc6ad7d,0,.68,.119,.12,.083,.38)
+    batch(marker,true)
+    const bird=sanctuaryAt(scene,'OrigamiGuideBird',bx,by+.95,bz,Math.atan2(bx-x,bz-z))
+    bird.visible=false
+    return {site,bird,marker,candle,bx,by,bz}
+  })
+  const teachers=leapGuides(scene)
+  const wings=[...teachers,...guides].map(({bird})=>({
+    bird,left:bird.getObjectByName('OrigamiWingL'),right:bird.getObjectByName('OrigamiWingR'),
+  }))
+  const monkeys=[[-113,-888,.33],[-109,-887,-1.14],[-111,-883.8,2.67],[-106.4,-881.4,-2.11]].map(([x,z,yaw])=>{
+    const y=meshHeight(scene,x,z)-.04
+    return {body:sanctuaryAt(scene,'SnowMonkey',x,y,z,yaw),y}
+  })
+  const fish=SKY_KOI_ORBITS.map((orbit,i)=>{
+    const body=sanctuaryAt(scene,'SkyKoiSpirit',orbit.centerX,orbit.baseY,orbit.centerZ)
+    body.scale.setScalar(orbit.lengthMeters/26)
+    body.userData.noReflect=true
+    body.userData.cutoff=960
+    body.userData.moving=true
+    if(orbit.id==='koi-upper') body.traverse(node=>{
+      if(!(node instanceof THREE.Mesh) || !node.geometry.hasAttribute('color')) return
+      node.geometry=node.geometry.clone()
+      const colors=node.geometry.getAttribute('color'),positions=node.geometry.getAttribute('position')
+      for(let vertex=0;vertex<colors.count;vertex++){
+        const red=colors.getX(vertex), green=colors.getY(vertex), blue=colors.getZ(vertex)
+        const fin=node.name==='SkyKoiMid_Pigment' && positions.getY(vertex)>2.6
+        if(fin) colors.setXYZ(vertex,1,.84,.31)
+        else if(blue>red*.79 && green>.045){
+          const light=Math.min(1,.22+.96*Math.max(green,blue))
+          colors.setXYZ(vertex,light,.24*light+.45*light*light,.035+.15*light*light)
+        }
+      }
+      if(node.material instanceof THREE.ShaderMaterial){
+        const source=node.material,gold=source.clone()
+        gold.uniforms=source.uniforms
+        gold.fragmentShader=`#define main paintKoi
+          ${source.fragmentShader}
+          #undef main
+          void main(){
+            paintKoi();
+            float rim=1.-abs(dot(normalize(norm),normalize(cameraPosition-world)));
+            float glint=pow(.5+.5*sin(time*2.4+dot(world,vec3(.54,.37,.26))),5.);
+            float scale=smoothstep(.12,.72,pigment.r)*(.18+.38*rim*rim+.34*glint);
+            gl_FragColor.rgb+=scale*vec3(1.,.53,.097);
+          }`
+        node.material=gold
+      }
+    })
+    const tail=body.getObjectByName('SkyKoiTail'),mid=body.getObjectByName('SkyKoiMid')
+    const dust=new THREE.InstancedMesh(new THREE.OctahedronGeometry(1),
+      new THREE.MeshBasicMaterial({color:i?0xffcf62:0xc5eeff,transparent:true,opacity:i?.71:.42,depthWrite:false}),56)
+    dust.name='SkyKoiStardust'
+    dust.frustumCulled=false
+    dust.userData.noReflect=true
+    scene.add(dust)
+    const calf=orbit.id==='koi-upper'?body.clone():undefined
+    if(calf){
+      calf.name='SkyKoiCalf'
+      calf.scale.multiplyScalar(.42)
+      scene.add(calf)
+    }
+    return {body,mid,tail,orbit,dust,calf,fin:calf?.getObjectByName('SkyKoiTail')}
+  })
+  const pose=new THREE.Object3D()
+  const rotors=scene.getObjectsByProperty('name','PetalWheel')
+  return (seconds:number, player:Position,rewards?:ReadonlySet<string>,awake?:ReadonlySet<string>,
+    companion=false,returning=false)=>{
+    ribbon(seconds,player,companion)
+    const escort=companion && returning && player.y>14 && player.x> -800 && player.x<225 &&
+      player.z>326 && player.z<817 && player.y>archipelago.walkingSurface(player.x,player.z)+5
+    for(const rotor of rotors) rotor.rotation.z=seconds*(awake?.has('flower-1')?1.21:.33)
+    for(const [i,{site,bird,marker,candle,bx,by,bz}] of guides.entries()){
+      const remaining=!rewards?.has(site.id)
+      const d=Math.hypot(player.x-site.x,player.z-site.z,player.y-site.y)
+      marker.visible=remaining && d<52
+      bird.visible=remaining && d<26
+      candle.visible=remaining && d<6
+      candle.scale.y=.1+.017*Math.sin(seconds*8+i)
+      if(!bird.visible) continue
+      const t=(seconds*.36+i*.483)%1,hop=Math.sin(Math.PI*t)**2
+      const u=hop*.54
+      bird.position.set(bx+(site.x-bx)*u,by+.93+(site.y-by)*u+1.39*hop+.07*Math.sin(seconds*6),bz+(site.z-bz)*u)
+    }
+    chimes(seconds)
+    for(const teacher of teachers) teacher.update(seconds,player)
+    for(const {bird,left,right} of wings) if(bird.visible && left && right){
+      const flap=.24+.67*Math.sin(seconds*15+bird.position.x*.19)
+      left.rotation.z=flap
+      right.rotation.z=-flap
+    }
+    monkeys.forEach(({body:m,y},i)=>{
+      m.position.y=y+(i===3?0:.026*Math.sin(seconds*1.44+i))
+      m.rotation.z=.06*Math.sin(seconds*.95+i)
+    })
+    for(const {body,tail,mid,orbit,dust,calf,fin} of fish){
+      const p=sampleSkyKoiPose(orbit,seconds)
+      body.position.copy(p)
+      dust.visible=body.visible=Math.hypot(p.x-player.x,p.z-player.z,p.y-player.y)<body.userData.cutoff
+      if(calf){
+        calf.visible=body.visible || escort
+        if(escort){
+          const a=seconds*.32
+          calf.position.set(player.x+25*Math.cos(a),player.y+10+3*Math.sin(a*2),player.z-9+21*Math.sin(a))
+          calf.rotation.set(.16*Math.cos(2*a),Math.PI-a,.27*Math.sin(a),'YXZ')
+          if(fin) fin.rotation.y=.47*Math.sin(seconds*3.51)
+        }
+      }
+      if(!body.visible) continue
+      body.rotation.set(p.pitch,-p.yaw,.08*Math.sin(seconds*.74),'YXZ')
+      if(calf && !escort){
+        // Offset in the moving tangent frame, outside the parent's caudal fin.
+        const side=8.46+.51*Math.cos(seconds*1.32), back=2.67+.39*Math.sin(seconds)
+        // The little one surfaces over its parent's shoulder, clear of
+        // both the temple eave at the south turn and the cloud tops.
+        const lift=6.9+.46*Math.cos(seconds*.77)
+        calf.position.set(p.x-back*Math.sin(p.yaw)+side*Math.cos(p.yaw),
+          p.y+lift+.61*Math.sin(seconds*1.6),p.z+back*Math.cos(p.yaw)+side*Math.sin(p.yaw))
+        calf.rotation.set(p.pitch+.12*Math.cos(seconds*1.6),-p.yaw+.13*Math.sin(seconds*1.32),
+          .18*Math.sin(seconds*1.16),'YXZ')
+        if(fin) fin.rotation.y=.43*Math.sin(seconds*3.87)
+      }
+      if(mid) mid.rotation.y=.105*Math.sin(seconds*2.3)
+      if(tail) tail.rotation.y=.34*Math.sin(seconds*2.3-.94)
+      for(let i=0;i<dust.count;i++){
+        const history=CHIME_BOOST_CONFIG.koiHistorySeconds, offset=CHIME_BOOST_CONFIG.koiTailOffsetMeters
+        const t=(i*.618+seconds/history)%1, q=sampleSkyKoiPose(orbit,seconds-history*t)
+        pose.position.set(q.x-offset*Math.sin(q.yaw)+Math.sin(i*4.8+seconds)*t*4,
+          q.y-offset*Math.sin(q.pitch)+2*t*Math.cos(i+seconds),q.z+offset*Math.cos(q.yaw)+3*t*Math.cos(i*5))
+        pose.scale.set(.16,.15,.86).multiplyScalar((1-t)*(.7+.29*Math.sin(i+seconds*2)))
+        pose.rotation.set(q.pitch,-q.yaw,0,'YXZ')
+        pose.updateMatrix()
+        dust.setMatrixAt(i,pose.matrix)
+      }
+      dust.instanceMatrix.needsUpdate=true
+    }
+  }
+}
+
 export function placeExpansion(scene: THREE.Scene) {
+  const spirits=windSpirits(scene)
   pierJoinery(scene)
   const flip = festivalSideline(scene)
   const shoals = flyingFish(scene)
@@ -1355,6 +1704,9 @@ export function placeExpansion(scene: THREE.Scene) {
   const turnMill = windmillTower(scene)
   const booths = pavilions(scene), remember = commissionKeepsakes(scene)
   const autumnSteam = seasonalStops(scene)
+  const bath=archipelago.inlandPools[0], steam=billowingMist('JigokudaniSteam',76,0xfffbf0,.43,0xffcc91)
+  scene.add(steam.mesh)
+  steam.mesh.boundingSphere=new THREE.Sphere(new THREE.Vector3(bath.x,bath.y+2,bath.z),12)
   const updatePot = curry(scene)
   const updateHillside = hillside(scene), spray = cascadeMist(scene)
   const halo = new THREE.ShaderMaterial({
@@ -1410,6 +1762,17 @@ export function placeExpansion(scene: THREE.Scene) {
     shoals(seconds, focus)
     const dt = Math.max(0, seconds - previous)
     previous = seconds
+    steam.mesh.visible=distance(bath,player??focus)<175 && Math.abs((player?.y??bath.y)-bath.y)<110
+    if(steam.mesh.visible){
+      for(let i=0;i<steam.mesh.count;i++){
+        const t=(i*.618+seconds*(.21+.02*(i%4)))%1, a=i*2.4, r=.25+.67*((i*.379)%1)
+        const low=i%3===0
+        steam.puff(i,bath.x+6.7*r*Math.cos(a)+t*(.75+.56*Math.sin(seconds*.97+a)),
+          bath.y+.12+t*(low?1.43:3.4+(i%5)*.54),bath.z+4.6*r*Math.sin(a)+.6*t*Math.cos(a+seconds),
+          low?.64+t*1.14:.72+t*2.29,t)
+      }
+      steam.commit()
+    }
     fireflies(seconds, player ?? focus, guidingWindActive)
     fish(seconds, player ?? focus)
     updatePot(seconds, focus)
@@ -1443,13 +1806,14 @@ export function placeExpansion(scene: THREE.Scene) {
       root.rotation.set(.09 * (i % 3), -.48 + i * .32, -.12 * (i % 3) + .044 * Math.sin(phase * 6))
       root.visible = distance(root.position, player ?? focus) < 35
     })
+    lights.visible = daylight.state.fireflyGlow > .18 && distance(seaArch, player ?? focus) < 60
+    if (!lights.visible) return
     const calling = guidingWindActive || (player?.song ?? 0) > .1
     const pulse = .5 + .5 * Math.sin(seconds * (calling ? 7.8 : 2.48))
-    lights.visible = daylight.state.fireflyGlow > .18 && distance(seaArch, focus) < 60
     lights.position.y = .28 + .054 * Math.sin(seconds * 1.46)
     lights.scale.set(2.46 + .23 * pulse, 1.58 + .24 * pulse, 2.3)
     emission.setRGB(.16, .62, .92).lerp(daylight.state.fireflyTint, daylight.state.fireflyGlow)
       .multiplyScalar((.22 + pulse * .79) * (1 + daylight.state.fireflyGlow * 2.2))
   }
-  return { liveSightings, update, ringGallery: booths.ringGallery }
+  return { liveSightings, update, spirits, ringGallery: booths.ringGallery }
 }

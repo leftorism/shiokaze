@@ -1,8 +1,7 @@
 import * as THREE from 'three'
 import { daylight, daylightSeaGLSL, daylightSkyGLSL } from './daylightMoods'
 import { noiseGLSL, time } from '../render/pixelRenderer'
-import { CLOUD_LINE, islandIds, islands, shore, terrainHeight } from './islandTerrain'
-import { sampleEcology } from './ecologyField'
+import { CLOUD_LINE, LIMIT, islandIds, islands, shore, terrainHeight } from './islandTerrain'
 import type { BoatController } from '../player/boatController'
 import { seaArchPillars, seaGate } from './islandLayout'
 import { sampleSeaCurrent } from '../game/v26Contracts'
@@ -11,10 +10,9 @@ import { seeded } from './model'
 const vertexShader = `varying vec3 world;
   void main(){world=(modelMatrix*vec4(position,1.)).xyz;gl_Position=projectionMatrix*viewMatrix*vec4(world,1.);}`
 
-// Leave deep water beyond all five shelves, preserving 75 cm texels.
-const coastSpan = 960
-function bathymetry() {
-  const size = 1280, step = coastSpan / size
+const coastSpan = LIMIT * 2
+export function bathymetry() {
+  const size = 1024, step = coastSpan / size
   const data = new Uint16Array(size * size * 2), half = THREE.DataUtils.toHalfFloat
   // RG16F stores metres directly. Positive R is inland, G is vertical
   // depth. Piers and gate posts disturb waves, never the beach contour.
@@ -31,20 +29,11 @@ function bathymetry() {
         const radial = shore(id, u, v)
         if (radial < -14) continue
         const index = 2 * (row * size + col)
-        const distance = Math.abs(radial) < 14 ? sampleEcology(u, v).coastDistance : Math.sign(radial) * 12
-        data[index] = half(THREE.MathUtils.clamp(distance, -12, 12))
-        data[index + 1] = half(THREE.MathUtils.clamp(-terrainHeight(u, v), 0, 24))
+        const depth = radial > 24 ? 0 : -terrainHeight(u,v)
+        data[index] = half(THREE.MathUtils.clamp(radial, -12, 12))
+        data[index+1] = half(THREE.MathUtils.clamp(depth, 0, 24))
       }
     }
-  }
-  // Bilinear filtering rounds off tight headlands. Compensate for local
-  // curvature within a texel of the contour, capped at two centimetres.
-  const source = data.slice(), read = (i: number) => THREE.DataUtils.fromHalfFloat(source[i])
-  for (let i = 2 * size; i < data.length - 2 * size; i += 2) {
-    const d = read(i)
-    if (Math.abs(d) > 1.1) continue
-    const curvature = 4 * d - read(i - 2) - read(i + 2) - read(i - 2 * size) - read(i + 2 * size)
-    data[i] = half(d + THREE.MathUtils.clamp(.075 * curvature, -.02, .02))
   }
   const texture = new THREE.DataTexture(data, size, size, THREE.RGFormat, THREE.HalfFloatType)
   texture.minFilter = texture.magFilter = THREE.LinearFilter
@@ -61,7 +50,7 @@ export function wakeIntensity(speed: number) {
 // stroke drifts along its sampled velocity, then dissolves before wrapping.
 function currentRibbons(scene: THREE.Scene) {
   const random = seeded(2617), drops = []
-  for (let x = -320; x <= 320; x += 10) for (let z = -180; z <= 300; z += 10) {
+  for (let x = -700; x <= 1200; x += 16) for (let z = -420; z <= 1250; z += 16) {
     const px = x + random() * 10, pz = z + random() * 10
     const flow = sampleSeaCurrent(px, pz)
     if (!flow || Math.hypot(flow.vx, flow.vz) < .55) continue
@@ -124,7 +113,7 @@ export function atmosphere(scene: THREE.Scene) {
     side: THREE.BackSide, depthWrite: false,
     vertexShader: `varying vec3 world;
       void main(){
-        world=(modelMatrix*vec4(position,1.)).xyz;
+        world=cameraPosition+position;
         gl_Position=(projectionMatrix*viewMatrix*vec4(world,1.)).xyww;
       }`, uniforms: { ...daylight.uniforms, time },
     fragmentShader: `varying vec3 world;
@@ -137,31 +126,23 @@ export function atmosphere(scene: THREE.Scene) {
   }))
   sky.renderOrder = -5
   scene.add(sky)
-  const trail = Array.from({ length: 19 }, () => new THREE.Vector2())
-  const motion = { value: 0 }, planing = { value: 0 }, wake = { value: 0 }
-  // The stern keeps its last world-space track and speed envelope as the bow settles.
-  const sternWake = { value: new THREE.Vector2() }
-  let crestAt = -Infinity, crestStrength = 0, lastFrame = -Infinity
-  const spray = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1),
-    new THREE.MeshBasicMaterial({ color: 0xe2fff6, transparent: true, opacity: .77, depthWrite: false }), 32)
-  spray.name = 'PlaningBowSpray'
-  spray.userData.noReflect = true
-  spray.frustumCulled = spray.visible = false
-  spray.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
-  scene.add(spray)
-  const drop = new THREE.Object3D()
+  // Fixed-length world-space samples. The moving head is separate so at
+  // low speed the history does not creep or shrink towards the stern.
+  const trail = Array.from({ length: 33 }, () => new THREE.Vector2())
+  const wake = { value: 0 }, sternWake = { value: new THREE.Vector2() }
+  let lastFrame = -Infinity, crestAt = -Infinity, crestStrength = 0, direction = 1
   const vessel = { value: new THREE.Vector4() }
   const gate = { value: new THREE.Vector2(seaGate.x, seaGate.z) }
   const pillars = seaArchPillars.map(p => new THREE.Vector3(p.x, p.z, p.radius))
-  const sea = new THREE.Mesh(new THREE.PlaneGeometry(3600, 3600), new THREE.ShaderMaterial({
+  const sea = new THREE.Mesh(new THREE.PlaneGeometry(10000, 10000), new THREE.ShaderMaterial({
     transparent: true, depthWrite: true,
-    uniforms: { ...daylight.uniforms, time, trail: { value: trail }, motion, planing, wake, sternWake, vessel, gate,
+    uniforms: { ...daylight.uniforms, time, trail: { value: trail }, wake, sternWake, vessel, gate,
       pillars: { value: pillars }, coast: { value: bathymetry() } }, vertexShader,
     fragmentShader: `
       varying vec3 world;
       uniform float time, wake;
       uniform sampler2D coast;
-      uniform vec2 trail[19], sternWake;
+      uniform vec2 trail[33], sternWake;
       uniform vec4 vessel;
       uniform vec2 gate;
       uniform vec3 pillars[2];
@@ -199,6 +180,55 @@ export function atmosphere(scene: THREE.Scene) {
           +detail*(fine.xy+chop.xy*(.5+patchiness));
         slope*=mix(.38,1.,smoothstep(0.,1.35,depth))*(1.-smoothstep(180.,410.,dist));
         slope *= 1. - .36 * dawnMist;
+        vec2 delta=point-vessel.xy;
+        vec2 local=vec2(dot(delta,vessel.zw),dot(delta,vec2(-vessel.w,vessel.z)));
+        float wakeWash=0., bowWash=0., blueWash=0., pigment=0.;
+        if(dot(delta,delta)<1225. && (sternWake.x>0. || wake>0.)){
+          float best=1e5, along=0., arc=0., lateral=0.;
+          vec2 tangent=-vessel.zw;
+          for(int i=1;i<33;i++){
+            vec2 segment=trail[i]-trail[i-1];
+            float len=length(segment);
+            if(len<.001) continue;
+            vec2 axis=segment/len;
+            vec2 rel=point-trail[i-1];
+            float u=clamp(dot(rel,axis),0.,len);
+            vec2 diff=rel-axis*u;
+            float sq=dot(diff,diff);
+            if(sq<best){
+              best=sq; tangent=axis; along=arc+u;
+              lateral=dot(diff,vec2(-axis.y,axis.x));
+            }
+            arc+=len;
+          }
+          float spread=sqrt(best);
+          float paper=wash(point*.51+warp*1.8+time*.13);
+          float grain=wash(point*1.76+warp.yx*2.3-vec2(.16,.29)*time);
+          float ink=.62*paper+.38*grain;
+          // Kelvin half-angle asin(1/3). Let the transverse wave train
+          // interfere with a shorter oblique wave on each side of the track.
+          float edge=.82+along*.35355+.64*(ink-.5);
+          float width=.51+.058*along+.36*grain;
+          float ridge=(spread-edge)/width;
+          float band=exp(-ridge*ridge);
+          float inner=ridge+1.82+.52*paper;
+          float echo=exp(-1.45*inner*inner);
+          float inside=1.-smoothstep(edge*.45,edge+1.5,spread);
+          float envelope=sternWake.x*smoothstep(.6,2.8,along)*
+            (1.-smoothstep(.48,1.,along/max(.01,arc)))*(1.-smoothstep(.25,.85,pixel));
+          float trans=cos(along*2.32-time*3.06+ink*1.5+spread*.41);
+          float fan=sin(3.8*(spread-edge)-time*2.61+ink*2.);
+          vec2 side=vec2(-tangent.y,tangent.x)*tanh(lateral*1.6);
+          vec2 kelvin=.55*inside*trans*tangent+(.89*band-.47*echo)*fan*side;
+          slope+=envelope*mix(.071,.129,sternWake.y)*kelvin/max(1.,length(kelvin));
+          float nib=local.x-2.34-.32*wake+local.y*local.y/(.8+.51*wake)+.41*(ink-.5);
+          float bow=exp(-nib*nib/(.11+.23*wake))*smoothstep(-1.89,.72,local.x);
+          bowWash=wake*bow*(.62+.32*paper);
+          pigment=smoothstep(.13,.89,.67*ink+.33*(.5+.5*fan));
+          float density=mix(.38,.52,pigment)*envelope;
+          wakeWash=density*(band+.58*echo+.19*inside*(.5+.5*trans));
+          blueWash=density*(.76*exp(-.29*ridge*ridge)+.36*inside);
+        }
         vec3 waterNormal=normalize(vec3(-slope.x,1.,-slope.y));
         float wave=mix(.45,.55*mix(crossWave.z,backwash.z,patchiness)+.45*large,windBand);
         float ripple=mix(.42,.34*fine.z+.29*chop.z+.37*wash(point*1.6-time*.32),detail);
@@ -209,25 +239,20 @@ export function atmosphere(scene: THREE.Scene) {
 
         // The advancing lace and the retreating wet trace share the actual
         // zero contour. Fade both before they can hard-cut the dry triangles.
-        float surge=.5+.5*sin(time*1.17+large*4.3+offshore*1.28);
+        float surge=.5+.5*sin(time*1.17+large*4.3+warp.x*.82);
         float lace=wash(point*.83+vec2(time*.19,-time*.1));
         // The two crossed 6.7 / 7.2 m phases echo the wet sand. Let the
         // moving lip drift across the last run-up and break into short curls.
         float cusp=sin(dot(point,vec2(.91,.24))+1.12*sin(dot(point,vec2(-.28,.83)))+.32*time+.8*warp.x);
         float curl=sin(dot(point,vec2(2.24,-1.17))+.83*time+3.1*lace);
-        float tongue=offshore-(.24+.68*surge+.42*large+.49*cusp+.11*curl+.18*(lace-.5));
+        float tongue=offshore-mix(1.5,2.8,clamp(surge+.19*cusp+.071*curl+.18*(lace-.5),0.,1.));
         float flecks=smoothstep(.22,.74,lace+.45*(ripple-.5));
-        float foam=(1.-smoothstep(.025,.39,abs(tongue)))*(.14+.35*lace+.19*flecks)*mix(.68,1.,surge);
-        foam+=.16*(1.-smoothstep(.03,.32,abs(tongue-.86-.48*wave)))*smoothstep(.31,.74,lace);
-        foam*=1.-smoothstep(56.,136.,dist);
+        float foam=(1.-smoothstep(.052,.58,abs(tongue)))*(.29+.37*lace+.26*flecks)*mix(.76,1.,surge);
+        foam+=.24*(1.-smoothstep(.03,.43,abs(tongue+.92+.36*wave)))*smoothstep(.23,.71,lace);
+        foam*=1.-smoothstep(85.,188.,dist);
         color+=foamTint*.065*(1.-smoothstep(.04,.85,abs(tongue+.28)))*(1.-surge);
-        vec2 delta=point-vessel.xy;
-        vec2 local=vec2(dot(delta,vessel.zw),dot(delta,vec2(-vessel.w,vessel.z)));
-        float hull=length(local/vec2(2.42,.92));
-        color*=mix(vec3(.34,.68,.8),vec3(1.),smoothstep(.67,1.64,hull));
-        foam+=.64*(1.-smoothstep(.02,.12,abs(hull-1.+wave*.12)));
         for(int side=-1;side<=1;side+=2){
-          vec2 leg=point-gate-float(side)*vec2(3.02,1.98);
+          vec2 leg=point-gate-float(side)*vec2(6.8,0.);
           float ring=length(leg)+.09*sin(time*1.7)+.14*wave;
           foam+=.31*(1.-smoothstep(.02,.28,abs(ring-1.02)))*(.48+.52*lace);
           color*=mix(vec3(.56,.79,.86),vec3(1.),smoothstep(.62,1.73,ring));
@@ -236,44 +261,6 @@ export function atmosphere(scene: THREE.Scene) {
           float margin=length((point-pillars[i].xy)*vec2(1.,.88))-pillars[i].z;
           foam+=.44*(1.-smoothstep(.05,.48,abs(margin-.33*wave)))*(.4+.6*lace);
           color=mix(color,seaMid,.55*(1.-smoothstep(0.,5.,margin)));
-        }
-        if(wake > 0. && dot(delta,delta) < 12.){
-          float bow=1.-smoothstep(.045,.42,abs(abs(local.y)-(.97-.32*(local.x-1.)+.12*warp.x)));
-          foam+=wake*bow*smoothstep(-.8,.9,local.x)*(1.-smoothstep(1.8,2.7,local.x))*(.75+.61*lace);
-        }
-        float turquoise = 0.;
-        vec2 astern = point - trail[0];
-        if (sternWake.x > 0. && dot(astern, astern) < 1296.) {
-          // Resolve the closest point first. Accumulating all the segment end
-          // caps would fill the V with overlapping rings, especially at launch.
-          float stretch = 1. + .94 * sternWake.y;
-          vec2 samplePoint = trail[0] + astern / stretch;
-          float best=1000., along=0.;
-          #pragma unroll_loop_start
-          for ( int i = 1; i < 19; i ++ ) {
-            {
-              const int index=UNROLLED_LOOP_INDEX;
-              vec2 segment=trail[index]-trail[index-1];
-              vec2 relative=samplePoint-trail[index-1];
-              float t=clamp(dot(relative,segment)/max(.001,dot(segment,segment)),0.,1.);
-              vec2 side=relative-segment*t;
-              float sq=dot(side,side);
-              if(sq<best){best=sq; along=(float(index)-1.+t)/18.;}
-            }
-          }
-          #pragma unroll_loop_end
-          float spread=sqrt(best)*stretch;
-          float width = .68 + along * (4.55 + 2.9 * sternWake.y) + .32*warp.x + .14*sin(21.*along-time*3.);
-          float edge = abs(spread - width);
-          float crest = 1. - smoothstep(.105, .47 + .32*along, edge);
-          float laceLine = 1. - smoothstep(.045, .29, abs(spread - width + .61 + .36*wave));
-          float bubbles = wash(point*2.3 + warp*3.4 + vec2(.4,-.61)*time);
-          float churn = (1. - smoothstep(.28, width, spread)) * (.38 + .62*bubbles);
-          float strength = sternWake.x * smoothstep(.012,.096,along) * (1. - smoothstep(.58,1.,along));
-          float arms = crest * (1.24 + .49*lace) + laceLine * (.35 + .63*flecks);
-          float froth = churn * smoothstep(.48,.78,.53*bubbles + .47*ripple);
-          foam = max(foam, strength * (arms + .95*froth));
-          turquoise = strength * churn;
         }
         vec4 clip=seaReflectionMatrix*vec4(world,1.);
         vec2 uv=clip.xy/max(.001,clip.w)*.5+.5;
@@ -294,8 +281,10 @@ export function atmosphere(scene: THREE.Scene) {
         // Dampen both inputs to the daylight glitter mask at the same distance.
         color=daylightSeaSurfaceReflect(color,offset,foam,mix(.4,wave,detail),mix(.4,ripple,detail),
           flash,waterNormal,reflectedColor,weight);
-        // Aerated water sits over the reflection, underneath the white crests.
-        color = mix(color, foamTint * vec3(.16,.94,.87), turquoise * (1. - smoothstep(.12,.86,foam)));
+        vec3 dye=mix(vec3(.053,.175,.42),vec3(.064,.67,.66),pigment);
+        color=mix(color,dye*(.42+.58*foamTint),blueWash);
+        color=mix(color,mix(foamTint,skyHorizon,.13),min(.52,wakeWash));
+        color=mix(color,foamTint*vec3(1.08,1.025,.94),bowWash);
         float alpha=smoothstep(0.,.55,depth)*mix(.53,1.,smoothstep(.45,1.75,depth));
         // At grazing angles the seabed drops out of view well before the
         // vertical depth reaches 1.75 m. Hide its edge under the moving wash.
@@ -314,11 +303,11 @@ export function atmosphere(scene: THREE.Scene) {
   scene.add(sea)
   const cloudCover = { value: 0 }
   const veils = [0, 1].map(layer => {
-    const geometry = new THREE.PlaneGeometry(1350, 1350, 112, 112)
+    const geometry = new THREE.PlaneGeometry(5600, 5600, 120, 120)
     const points = geometry.getAttribute('position')
     const valley = new THREE.BufferAttribute(new Float32Array(points.count), 1)
     for (let i = 0; i < points.count; i++) {
-      const x = islands.main.x + points.getX(i), z = islands.main.z - points.getY(i)
+      const x = points.getX(i), z = -points.getY(i)
       const hollow = 1 - THREE.MathUtils.smoothstep(terrainHeight(x, z), 45, CLOUD_LINE)
       valley.setX(i, hollow)
       points.setZ(i, -hollow * (layer ? 5 : 9))
@@ -347,14 +336,14 @@ export function atmosphere(scene: THREE.Scene) {
         void main(){
           vec2 point=world.xz+vec2(time*(.63+.29*layer),time*.16)+layer*74.;
           float body=wash(point*.016)*.46+wash(point*.047)*.38+wash(point*.13)*.16;
-          float radius=length(world.xz+vec2(0.,120.));
+          float radius=length(world.xz-vec2(-20.,120.));
           float density=smoothstep(.36,.76,body+.14*hollow-.1*layer);
-          density*=smoothstep(28.,83.,radius)*(1.-smoothstep(230.,465.,radius));
+          density*=smoothstep(85.,430.,radius)*(1.-smoothstep(2240.,2760.,radius));
           vec3 view = world - cameraPosition;
           float range = length(view);
           // Grazing rays can cross a folded veil many times. Dissolve its
           // silhouette well before those overlaps become a straight horizon.
-          density *= smoothstep(5.,30.,range) * (1. - smoothstep(290.,490.,range));
+          density *= smoothstep(5.,30.,range) * (1. - smoothstep(1800.,4100.,range));
           density *= smoothstep(.028,.17,abs(view.y)/max(.01,range));
           gl_FragColor=vec4(mix(cloudShadow,cloudHighlight,.16+.57*body+.2*layer),
             density*cloudCover*(.88-.21*layer));
@@ -363,65 +352,43 @@ export function atmosphere(scene: THREE.Scene) {
     veil.name = layer ? 'HighValleyMist' : 'LowValleyMist'
     veil.userData.noReflect = true
     veil.rotation.x = -Math.PI / 2
-    veil.position.set(islands.main.x, CLOUD_LINE + layer * 8, islands.main.z)
+    veil.position.set(0, CLOUD_LINE + layer * 16, 0)
     scene.add(veil)
     return veil
   })
-  return (boat: BoatController, camera: THREE.Camera) => {
+  return (boat: Pick<BoatController,'x'|'z'|'yaw'|'speed'>, camera: THREE.Camera) => {
     sky.position.copy(camera.position)
-    cloudCover.value = THREE.MathUtils.smoothstep(camera.position.y, 112, CLOUD_LINE) *
-      (.81 - .53 * THREE.MathUtils.smoothstep(camera.position.y, CLOUD_LINE, 185))
+    sea.position.set(camera.position.x,0,camera.position.z)
+    let inland=0
+    for(const id of islandIds) inland=Math.max(inland,shore(id,camera.position.x,camera.position.z))
+    scene.userData.coastReflection=1-THREE.MathUtils.smoothstep(inland,52,142)
+    cloudCover.value = THREE.MathUtils.smoothstep(camera.position.y, 148, CLOUD_LINE) *
+      (.82 - .25 * THREE.MathUtils.smoothstep(camera.position.y, CLOUD_LINE, 350))
     for (const veil of veils) veil.visible = cloudCover.value > 0
-    motion.value = wakeIntensity(boat.speed)
-    planing.value = Math.max(0, (motion.value - .52) / .48)
-    // Give even rowing speeds a readable crest. Reserve the tallest spray for planing.
-    wake.value = THREE.MathUtils.smoothstep(Math.abs(boat.speed), .55, 2) * (.69 + .31 * motion.value)
-    spray.visible = wake.value > 0
-    if (spray.visible) {
-      spray.position.set(boat.x, 0, boat.z)
-      spray.rotation.y = -boat.yaw
-      for (let i = 0; i < spray.count; i++) {
-        const life = (time.value * (1.78 + i % 4 * .19) + i * .618) % 1
-        const side = i % 2 ? -1 : 1
-        drop.position.set(side * (.63 + life * (1 + planing.value)), .08 + life * (1 - life) *
-          (1.38 + .55 * (i % 5)) * wake.value * (.65 + .35 * planing.value), -1.87 + life * (2.8 + i % 3))
-        drop.scale.set(.042, .083, .14).multiplyScalar((1 - life) * wake.value)
-        drop.rotation.set(life * 1.8 - .84, side * .4, 0)
-        drop.updateMatrix()
-        spray.setMatrixAt(i, drop.matrix)
-      }
-      spray.instanceMatrix.needsUpdate = true
+    const heading=Math.abs(boat.speed)>.12?Math.sign(boat.speed):direction
+    vessel.value.set(boat.x, boat.z, heading*Math.sin(boat.yaw), -heading*Math.cos(boat.yaw))
+    const now=time.value, energy=wakeIntensity(boat.speed)
+    if (heading!==direction || !Number.isFinite(lastFrame) || now<lastFrame || now-lastFrame>.6 ||
+        Math.hypot(boat.x-trail[0].x,boat.z-trail[0].y)>16) {
+      crestStrength=0
+      for(const sample of trail) sample.set(boat.x,boat.z)
     }
-    vessel.value.set(boat.x, boat.z, Math.sin(boat.yaw), -Math.cos(boat.yaw))
-    const now = time.value
-    if (now < lastFrame || Math.hypot(boat.x - trail[0].x, boat.z - trail[0].y) > 32) {
-      crestStrength = 0
+    direction=heading
+    lastFrame=now
+    wake.value=THREE.MathUtils.smoothstep(Math.abs(boat.speed),.25,2)*(.54+.46*energy)
+    const retained=crestStrength*(1-THREE.MathUtils.smoothstep(now-crestAt,0,2.5))
+    if(wake.value>0 && wake.value>=retained){
+      crestStrength=wake.value
+      crestAt=now
+      sternWake.value.y=energy
     }
-    lastFrame = now
-    const retained = crestStrength * (1 - THREE.MathUtils.smoothstep(now - crestAt, 0, 2.5))
-    if (wake.value > 0 && wake.value >= retained) {
-      crestAt = now
-      crestStrength = wake.value
+    sternWake.value.x=Math.max(wake.value,retained)
+    if (!wake.value) return
+    trail[0].set(boat.x,boat.z)
+    // Interpolate every 75 cm even if a frame crosses multiple stations.
+    for(let gap=trail[1].distanceTo(trail[0]); gap>=.75; gap-=.75) {
+      for(let j=trail.length-1;j>1;j--) trail[j].copy(trail[j-1])
+      trail[1].lerp(trail[0],.75/gap)
     }
-    sternWake.value.x = Math.max(wake.value, retained)
-    // Freeze the V's width as well as its track. A fading wake must not run back into the hull.
-    if (!spray.visible) {
-      if (!retained) sternWake.value.y = 0
-      return
-    }
-    sternWake.value.y = planing.value
-    trail.forEach((point, index) => {
-      const past = index === 0 ? boat : boat.wake[index]
-      if (past) point.set(past.x, past.z)
-      else {
-        // Extend the short launch history along the last valid tangent.
-        const end = boat.wake.at(-1) ?? boat, prior = boat.wake.at(-2)
-        const direction = boat.speed < 0 ? 1 : -1
-        const dx = prior ? end.x - prior.x : direction * vessel.value.z
-        const dz = prior ? end.z - prior.z : direction * vessel.value.w
-        const extra = Math.max(0, index - Math.max(0, boat.wake.length - 1)) * .66 / Math.max(.001, Math.hypot(dx, dz))
-        point.set(end.x + dx * extra, end.z + dz * extra)
-      }
-    })
   }
 }

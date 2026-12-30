@@ -1,9 +1,11 @@
 import type { SoundPostcardSpec } from '../game/v25Contracts'
+import type { SeasonId } from '../game/v30Contracts'
 
 export type MusicTheme = 'harbor' | 'east' | 'terrace' | 'spring' | 'autumn' | 'summit' | 'minigame'
 
 /** A full snapshot. Both region() labels and the short island IDs are accepted. */
 export interface MusicContextState {
+  season?: SeasonId
   island?: string | null
   area?: string
   mode?: string
@@ -15,18 +17,42 @@ export interface MusicContextState {
   paused?: boolean
 }
 
-export function themeFor(state: MusicContextState): MusicTheme {
-  const { island, area = '', minigame } = state
+// Keep the seven legacy score families stable for callers that enumerate them.
+// Snow and sky share the summit family, with independent scores and orchestrations.
+type Arrangement = MusicTheme | 'winter'
+
+export function arrangementFor({ island, area = '', season, minigame }: MusicContextState): Arrangement {
   if (minigame && minigame !== 'none') return 'minigame'
-  if (island === 'spring' || island?.includes('樱见')) return 'spring'
-  if (island === 'autumn' || island?.includes('红叶')) return 'autumn'
-  if (island === 'east' || island?.includes('鸣砂') || /鸣砂|海风风车/.test(area)) return 'east'
-  if (island === 'reef') return 'harbor'
-  if (/山樱|樱见/.test(area)) return 'spring'
-  if (/枯山水|红叶/.test(area)) return 'autumn'
-  if (/神乐|云顶|杉并木|雾林/.test(area)) return 'summit'
-  if (/茶畑|紫阳花|风铃|竹溪|竹林|水车|幽泉/.test(area)) return 'terrace'
+  const label = area + ' ' + (island ?? '')
+  if (season === 'sky' || island === 'sky' || /浮庭|天风圣殿|云顶|四时回响台/.test(label)) return 'summit'
+  if (season && season !== 'summer') return season
+  if (!season) {
+    if (island === 'spring' || island === 'autumn' || island === 'winter') return island
+    if (/银山|雪|树冰|秘汤|圣岳/.test(label)) return 'winter'
+    if (/樱|紫藤|浮花|春/.test(label)) return 'spring'
+    if (/红叶|清水|鸟居|合掌|银杏|岚山|枯山水/.test(label)) return 'autumn'
+    if (/神乐|杉并木|雾林/.test(area)) return 'summit'
+  }
+  if (island === 'east' || /鸣砂|海风风车/.test(label)) return 'east'
+  if (island === 'reef' || /港|镜海|青洞|葵|灯台/.test(area)) return 'harbor'
+  if (/茶|紫阳花|风铃|竹溪|竹林|水车|幽泉/.test(area)) return 'terrace'
   return 'harbor'
+}
+
+function family(key: Arrangement): MusicTheme { return key === 'winter' ? 'summit' : key }
+
+export function themeFor(state: MusicContextState): MusicTheme {
+  return family(arrangementFor(state))
+}
+
+export function seasonFor(state: MusicContextState): SeasonId {
+  return seasonForArrangement(arrangementFor(state))
+}
+
+function seasonForArrangement(key: Arrangement): SeasonId {
+  if (key === 'summit') return 'sky'
+  if (key === 'spring' || key === 'autumn' || key === 'winter') return key
+  return 'summer'
 }
 
 export const midiToHz = (midi: number) => 440 * 2 ** ((midi - 69) / 12)
@@ -51,7 +77,7 @@ export function postcardPhrase({ timbre, notes }: SoundPostcardSpec) {
 // reply is timed by the journey, so no timer survives a pause or a reset.
 const corridorNotes = [76, 79, 81, 84, 86] as const
 
-type TrackEffect = (source: OscillatorNode, start: number, envelope: GainNode) => void
+type TrackEffect = (source: OscillatorNode, start: number, envelope: GainNode, panner?: StereoPannerNode) => void
 function glassPartial(bus: AudioNode, hz: number, at: number, level: number, tail: number, attack: number, track?: TrackEffect) {
   const ctx = bus.context
   const osc = ctx.createOscillator(), env = ctx.createGain()
@@ -97,6 +123,37 @@ export function ringIslandNotes(bus: GainNode | undefined, notes: readonly numbe
       glassPartial(bus, midiToHz(midi) * ratio, at, gain, tail, .008)
     }
   })
+}
+
+// The no-bus game API uses the unlocked scene's effects channel. Hosts with
+// multiple worlds may pass an explicit output. Never create a second context.
+export interface ChimeOutput {
+  readonly sfxBus?: GainNode
+  readonly trackEffect: TrackEffect
+}
+let chimes: WeakRef<ChimeOutput> | undefined
+export function bindResonanceOutput(output: ChimeOutput) {
+  if (chimes?.deref() !== output) chimes = new WeakRef(output)
+}
+
+export function activeChimeOutput() { return chimes?.deref() }
+
+export function ringResonanceChord(midiNote: number, comboIndex = 0, output = activeChimeOutput()) {
+  const bus = output?.sfxBus
+  if (!output || !bus || !Number.isFinite(midiNote) || midiNote < 0 || midiNote > 127) return
+  const combo = Number.isFinite(comboIndex) ? Math.max(0, Math.min(3, Math.floor(comboIndex))) : 0
+  const intervals = [0, 2, 4, 7, 9, 12, 16, 19]
+  const start = bus.context.currentTime
+  for (let i = 0; i < 5 + combo; i++) {
+    const hz = midiToHz(midiNote + intervals[i])
+    if (hz > bus.context.sampleRate * .44) break
+    const at = start + i * (.084 - combo * .009)
+    const power = .064 / (1 + .26 * i)
+    glassPartial(bus, hz, at, power, 1.65 + .17 * combo, .009, output.trackEffect)
+    if (hz * 2.007 < bus.context.sampleRate * .44)
+      glassPartial(bus, hz * 2.007, at, power * .24, .56, .005, output.trackEffect)
+    if (i <= combo) glassPartial(bus, hz * .998, at + .045, power * .25, 2.1, .075, output.trackEffect)
+  }
 }
 
 // Bass first, followed by the actual inner voices. Keep the ninth above the third.
@@ -378,6 +435,38 @@ export const islandScores: Readonly<Record<MusicTheme, IslandScore>> = {
   ]),
 }
 
+// A small music box in compound time. The replies enter in the gaps between
+// strikes while the strings carry the third and seventh across the bar.
+export const winterScore = score('雪灯归巷', 72, '6/8', [
+  ['Gmaj9', '- D5 B5:2 A5 -'],
+  ['Bm7', 'F#5:3 - D5 B4'],
+  ['Em9', '- G5 F#5 E5:2 -'],
+  ['Cmaj9', 'D5:3 -:3', '-:3 E4 G4 B4'],
+  ['G/B', 'B4 D5 G5:2 B5 A5'],
+  ['Am7', 'E5:2 C5 A4:2 -'],
+  ['D7sus4', '- G5:2 A5:2 E5'],
+  ['D7', 'F#5:3 -:3', '-:3 A4 C5 D5'],
+
+  ['Em7', 'B5:2 D6 G5:2 -'],
+  ['B7', 'F#5 D#5:2 - B4 D#5'],
+  ['Cmaj7', 'E5:2 G5 B5:2 D6'],
+  ['G/D', 'B5:3 -:3', '-:3 G4 A4 B4'],
+  ['Am9', '- E5 C5 B4:2 A4'],
+  ['Em/G', 'G4 B4 E5:2 D5 -'],
+  ['A7', 'C#5:2 E5 G5:2 B5'],
+  ['D7', 'A5:3 -:3', '-:3 D5 C5 A4'],
+
+  ['Gmaj9', '- D5 B5:2 D6 A5'],
+  ['Bm7', 'F#5:3 - B4 D5'],
+  ['Em9', 'G5 F#5 E5:2 - B4'],
+  ['Cmaj9', 'D5:2 E5 -:3', '-:3 B4 G4 E4'],
+  ['G/B', 'D5 B4 G4:2 D5 -'],
+  ['Am7', 'C5:2 E5 G5:2 E5'],
+  ['D7', 'F#5 A5:2 - C5 A4'],
+  ['G6', 'G4:4 -:2', '-:4 B4 D5'],
+])
+const scores: Record<Arrangement, IslandScore> = { ...islandScores, winter: winterScore }
+
 // Reuse the samples after stopAll, never a convolver with an old tail in it.
 const rooms = new WeakMap<AudioContext, AudioBuffer>()
 function noiseGenerator(seed: number) {
@@ -448,7 +537,8 @@ function makeMixer(ctx: AudioContext, output: GainNode) {
   }
 }
 
-type Instrument = 'feltPiano' | 'acousticGuitar' | 'sakuraKoto' | 'shinobueFlute' | 'celestaBell'
+type Instrument = 'feltPiano' | 'acousticGuitar' | 'sakuraKoto' | 'shakuhachi' | 'celestaBell'
+  | 'marimba' | 'pipa' | 'bronzeBell' | 'strings' | 'choir' | 'glassBell'
 
 /** One musical note owns all of its partials, modulation, filters and transients. */
 class Voice {
@@ -614,10 +704,72 @@ class Voice {
     this.air(3200, .09, .028, .002)
   }
 
-  shinobueFlute() {
+  marimba() {
+    const life = Math.min(1.32, .64 + this.held * .55)
+    // A tuned wooden bar has a much wider first mode than a plucked string.
+    this.string(1, .89, .009, life)
+    this.string(3.98, .19, .004, life * .21)
+    this.string(9.2, .055, .003, life * .09)
+    this.air(850, .16, .048, .004)
+  }
+
+  pipa() {
+    this.soundboard(4600, 910 + this.hz, .23)
+    const life = Math.min(1.65, .39 + this.held)
+    this.string(1, .84, .004, life, 13)?.detune.linearRampToValueAtTime(0, this.start + .038)
+    this.string(2.004, .36, .003, life * .49)
+    this.string(3.011, .24, .002, life * .33)
+    this.string(4.02, .14, .001, life * .15)
+    this.air(2700, .2, .027, .002)
+  }
+
+  bronzeBell() {
+    const life = Math.min(5.2, 2.6 + this.held)
+    this.string(1, .61, .019, life)
+    this.string(1, .17, .024, life * .86, -5)
+    this.string(2.73, .14, .008, life * .4)
+    this.string(5.41, .052, .004, life * .14)
+  }
+
+  glassBell() {
+    const life = Math.min(5.6, 2.8 + this.held)
+    this.string(1, .67, .027, life)
+    this.string(1.003, .19, .039, life * .88)
+    this.string(2.008, .14, .009, life * .39)
+    this.string(3.012, .062, .005, life * .24)
+  }
+
+  // Slow bow changes and vowel-like formants share a single swell envelope.
+  private swell(choir: boolean) {
+    const t = this.start, life = this.held + .72
+    const envelope = this.own(this.ctx.createGain())
+    const a = envelope.gain
+    a.setValueAtTime(0, t)
+    a.linearRampToValueAtTime(1, t + this.held * (choir ? .48 : .25))
+    a.linearRampToValueAtTime(.72, t + this.held)
+    a.linearRampToValueAtTime(0, t + life)
+    envelope.connect(this.input)
+    this.input = envelope
+    for (const [ratio, level, cents] of [[1, .48, -4], [1, .42, 4], [2, .23, 1],
+      [3, choir ? .08 : .16, -2], [4, choir ? .12 : .065, 2]]) {
+      const osc = this.oscillator(this.hz * ratio, cents)
+      osc.detune.linearRampToValueAtTime(-cents * .58, t + this.held)
+      const gain = this.own(this.ctx.createGain())
+      gain.gain.value = level
+      osc.connect(gain).connect(envelope)
+      this.run(osc, life)
+    }
+    this.air(choir ? 940 : 1800, choir ? .14 : .046, life, .24)
+  }
+
+  strings() { this.swell(false) }
+  choir() { this.swell(true) }
+
+  shakuhachi() {
     const t = this.start, life = this.held + .13
     const attack = Math.min(.092, this.held * .33)
-    this.air(1500 + this.hz, .078, life, attack * .55)
+    this.air(1100 + this.hz, .14, life, attack * .55)
+    this.air(2450, .15, .15, .022)
     let vibrato: GainNode | undefined
     if (this.held > .25) {
       const lfo = this.oscillator(5.06)
@@ -656,7 +808,8 @@ class Voice {
 
 // Each stroke is [eighth, ...voicing indices]. Multiple strings roll together.
 type Pattern = readonly [number, number, ...number[]][]
-const picking: Record<MusicTheme, [Pattern, Pattern]> = {
+const picking: Record<Arrangement, [Pattern, Pattern]> = {
+  winter: [[[0, 0], [3, 2]], [[0, 0], [3, 1]]],
   east: [
     [[0, 0], [1, 2], [2.5, 3], [3, 1, 4], [5, 2]],
     [[0, 0, 1], [1.5, 3], [3, 2], [4, 1], [5, 4]],
@@ -674,8 +827,8 @@ const picking: Record<MusicTheme, [Pattern, Pattern]> = {
     [[0, 0, 2], [2, 1], [3, 2], [4, 4], [6, 3], [6.5, 2], [7, 1]],
   ],
   autumn: [
-    [[0, 0], [2, 1, 2], [4, 3], [6, 1]],
-    [[0, 0, 1], [3, 4], [4, 2], [5, 1]],
+    [[0, 1], [2, 2], [4, 3], [6, 1]],
+    [[0, 1], [3, 4], [4, 2], [5, 1]],
   ],
   summit: [[[0, 1], [4, 4]], [[2, 2]]],
   minigame: [
@@ -684,18 +837,21 @@ const picking: Record<MusicTheme, [Pattern, Pattern]> = {
   ],
 }
 
-const accompaniment: Record<MusicTheme, Instrument> = {
+const accompaniment: Record<Arrangement, Instrument> = {
   harbor: 'acousticGuitar', east: 'acousticGuitar', terrace: 'acousticGuitar', spring: 'sakuraKoto',
-  autumn: 'feltPiano', summit: 'feltPiano', minigame: 'acousticGuitar',
+  autumn: 'pipa', winter: 'strings', summit: 'choir', minigame: 'acousticGuitar',
 }
 
-function soloist(theme: MusicTheme, bar: number): Instrument {
-  if (theme === 'east') return bar % 8 < 6 ? 'shinobueFlute' : 'celestaBell'
-  if (theme === 'spring') return 'shinobueFlute'
-  if (theme === 'terrace') return bar % 4 < 2 ? 'shinobueFlute' : 'acousticGuitar'
-  if (theme === 'autumn' && (bar < 8 || bar >= 16)) return 'celestaBell'
-  if (theme === 'summit' && bar % 4 === 1) return 'celestaBell'
-  return 'feltPiano'
+function soloist(theme: Arrangement, bar: number): Instrument {
+  switch (theme) {
+    case 'spring': return 'shakuhachi'
+    case 'winter': return 'celestaBell'
+    case 'summit': return 'glassBell'
+    case 'autumn': return bar % 4 === 0 ? 'bronzeBell' : 'pipa'
+    case 'east': case 'terrace': return 'marimba'
+    case 'harbor': return bar % 4 === 0 ? 'feltPiano' : 'marimba'
+    case 'minigame': return 'feltPiano'
+  }
 }
 
 const phraseShape = [.9, .86, .98, .83, .95, .87, 1, .76]
@@ -711,11 +867,11 @@ export class GhibliComposer {
   private readonly output: GainNode
   private readonly voices = new Set<Voice>()
   private mix?: ReturnType<typeof makeMixer>
-  private selected: MusicTheme = 'harbor'
-  private playing?: MusicTheme
+  private selected: Arrangement = 'harbor'
+  private playing?: Arrangement
   private nextAt?: number
   private pausedAt = 0
-  private readonly upcoming: { at: number, step: number, tempo: number, playing?: MusicTheme,
+  private readonly upcoming: { at: number, step: number, tempo: number, playing?: Arrangement,
     enteredAt: number, chord?: readonly number[] }[] = []
   private enteredAt = -Infinity
   private step = 0
@@ -731,7 +887,7 @@ export class GhibliComposer {
   private readonly harmony: { at: number; measure: ScoreBar }[] = []
 
   getHarmonyAt(audioTime = this.ctx.currentTime): { rootMidi: number; scaleOffsets: readonly number[] } {
-    let measure = this.harmony[0]?.measure ?? islandScores[this.playing ?? this.selected].bars[0]
+    let measure = this.harmony[0]?.measure ?? scores[this.playing ?? this.selected].bars[0]
     for (let i = this.harmony.length - 1; i >= 0; i--) {
       if (this.harmony[i].at <= audioTime) { measure = this.harmony[i].measure; break }
     }
@@ -748,12 +904,19 @@ export class GhibliComposer {
   }
 
   /** Logical destination. The audible handoff occurs on the next musical beat. */
-  getActiveTheme() { return this.selected }
-  get arrangedTheme() { return this.playing ?? null }
+  getActiveTheme() { return family(this.selected) }
+  get activeSeason() { return seasonForArrangement(this.selected) }
+  get arrangedTheme() { return this.playing ? family(this.playing) : null }
+  // Follow the scheduled arrangement across beat-aligned handoffs, before family() merges snow and sky.
+  get seasonScore() {
+    if (!this.playing || this.playing === 'minigame') return null
+    const season = seasonForArrangement(this.playing)
+    return season === 'summer' ? 'harbor' : season
+  }
   get scheduled() { return this.voices.size }
 
   setContextState(state: MusicContextState) {
-    this.selected = themeFor(state)
+    this.selected = arrangementFor(state)
     const resting = !!state.resting, paused = !!state.paused
     const gliding = state.gliding ?? state.mode === 'glide'
     const speed = state.glideSpeed ?? state.speed ?? 0
@@ -809,7 +972,7 @@ export class GhibliComposer {
     // Opening the cape is a gesture, not a metrical event. Answer immediately
     // even between slow summit pulses, then rejoin the existing subdivision.
     if (this.takeoff) {
-      const chord = this.lastChord ?? islandScores[this.selected].bars[0].voicing
+      const chord = this.lastChord ?? scores[this.selected].bars[0].voicing
       this.play('celestaBell', chord[1] + 24, now + .016, .64, .043, .08, this.mix.flight)
       this.launchAt = now
       this.takeoff = false
@@ -820,14 +983,14 @@ export class GhibliComposer {
       const at = Math.max(now + .004, this.nextAt)
       this.upcoming.push({ at, step: this.step, tempo: this.tempo, playing: this.playing,
         enteredAt: this.enteredAt, chord: this.lastChord })
-      const beat = this.playing && islandScores[this.playing].meter === '6/8' ? 6 : 4
+      const beat = this.playing && scores[this.playing].meter === '6/8' ? 6 : 4
       if (this.playing !== this.selected && this.step % beat === 0) {
         this.voices.forEach(voice => voice.fade(at))
         this.enteredAt = this.playing ? at : -Infinity
         this.playing = this.selected
         this.step = 0
       }
-      const theme = this.playing ?? this.selected, score = islandScores[theme]
+      const theme = this.playing ?? this.selected, score = scores[theme]
       const stepsPerBar = score.meter === '6/8' ? 12 : 16
       const bar = Math.floor(this.step / stepsPerBar)
       const eighth = (this.step % stepsPerBar) / 2
@@ -839,8 +1002,8 @@ export class GhibliComposer {
     }
   }
 
-  private arrange(theme: MusicTheme, bar: number, eighth: number, at: number, unit: number) {
-    const mix = this.mix!, measure = islandScores[theme].bars[bar]
+  private arrange(theme: Arrangement, bar: number, eighth: number, at: number, unit: number) {
+    const mix = this.mix!, measure = scores[theme].bars[bar]
     const chord = measure.voicing
     if (eighth === 0) {
       this.harmony.push({ at, measure })
@@ -849,16 +1012,34 @@ export class GhibliComposer {
     this.lastChord = chord
     const dynamic = phraseShape[bar % 8] * (bar >= 8 && bar < 16 ? 1.08 : 1)
     const lead = soloist(theme, bar)
-    const solo = this.resting && lead !== 'shinobueFlute' ? 'feltPiano' : lead
+    const solo = this.resting && lead !== 'shakuhachi' ? 'feltPiano' : lead
     for (const note of measure.melody) {
       if (note.at !== eighth || note.midi === null) continue
       const accent = eighth === 0 || note.length >= 2 ? 1 : .87
       this.play(solo, note.midi, at, note.length * unit * (theme === 'minigame' ? .66 : .92),
         .091 * dynamic * accent, .09, mix.lead)
     }
+    if (eighth === 0 && (theme === 'autumn' || theme === 'winter' || theme === 'summit')) {
+      const sky = theme === 'summit'
+      const steps = theme === 'winter' ? 6 : 8
+      this.play(sky ? 'choir' : 'strings', theme === 'winter' ? chord[1] : chord[0],
+        at, unit * steps, .042 * dynamic, .24, mix.backing)
+      if (theme === 'winter' || sky)
+        this.play(sky ? 'choir' : 'strings', chord[3], at, unit * steps, .024 * dynamic, -.42, mix.backing)
+    }
     if (!this.resting) {
-      const answer = theme === 'spring' ? 'sakuraKoto' : theme === 'terrace' ? 'acousticGuitar'
-        : lead === 'celestaBell' ? 'feltPiano' : 'celestaBell'
+      // Re-articulate one upper string with alternating fingers before the cadence.
+      if (theme === 'autumn' && bar % 2 === 0 && eighth >= 4 && eighth < 5.5) {
+        for (let finger = 0; finger < 2; finger++) {
+          if (eighth === 4 && !finger) continue
+          this.play('pipa', chord[3], at + finger * unit / 4, .12,
+            (finger ? .018 : .025) * dynamic, -.14, mix.backing)
+        }
+      }
+      if (theme === 'harbor' && bar % 4 === 0 && (eighth === 1.5 || eighth === 4.5 || eighth === 6.5))
+        this.play('marimba', chord[eighth === 4.5 ? 2 : 1] + 12, at, unit, .043 * dynamic, .33, mix.backing)
+      const answer = theme === 'spring' ? 'sakuraKoto' : theme === 'autumn' ? 'pipa'
+        : theme === 'summit' ? 'glassBell' : lead === 'marimba' ? 'acousticGuitar' : 'celestaBell'
       for (const note of measure.answer) {
         if (note.at !== eighth || note.midi === null) continue
         this.play(answer, note.midi, at + .011, note.length * unit * .8, .052 * dynamic, .32, mix.backing)
@@ -869,13 +1050,13 @@ export class GhibliComposer {
     for (const stroke of pattern) {
       if (stroke[0] !== eighth || (this.resting && eighth !== 0 && eighth !== 3 && eighth !== 4)) continue
       // At phrase ends, leave the last beat open for the soloist's pickup.
-      if (bar % 8 === 7 && eighth >= (islandScores[theme].meter === '6/8' ? 4 : 6)) continue
+      if (bar % 8 === 7 && eighth >= (scores[theme].meter === '6/8' ? 4 : 6)) continue
       const spacing = .015 + ((bar * 7 + eighth * 2) % 11) * .001
       for (let i = 1; i < stroke.length; i++) {
         if (this.resting && i > 1) break
         const index = Math.min(chord.length - 1, stroke[i])
         const volume = (index === 0 ? .057 : .037) * dynamic / Math.sqrt(stroke.length - 1)
-        const held = theme === 'minigame' ? .15 : unit * (index === 0 ? 3.4 : 1.74)
+        const held = theme === 'minigame' ? .15 : unit * (theme === 'summit' ? 5 : index === 0 ? 3.4 : 1.74)
         this.play(accompaniment[theme], chord[index], at + (i - 1) * spacing, held,
           volume, -.27 + .043 * index, mix.backing)
       }

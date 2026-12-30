@@ -39,6 +39,7 @@ export function standAt({ x, y, z }: Position, yaw = 0) {
   const p = journey.player
   p.boat.underway = false
   Object.assign(p, { x, y, z, yaw, mode: 'walk', grounded: 0, vx: 0, vy: 0, vz: 0, draft: '', song: 0 })
+  p.snapPrevPose()
   rig.yaw = yaw
   advance(150)
 }
@@ -81,7 +82,7 @@ export function useSession() {
     const glider = vi.spyOn(await import('../src/player/sugarGliderAvatar'), 'sugarGliderAvatar')
     const angling = vi.spyOn(await import('../src/game/anglingAndGyotaku'), 'createAnglingSystem')
     const score = vi.spyOn(Expedition.prototype, 'updateScore')
-    const opening = vi.spyOn(CameraRig.prototype, 'opening')
+    const follow = vi.spyOn(CameraRig.prototype, 'updateRenderFrame')
     const mix = vi.spyOn(Soundscape.prototype, 'update')
     await import('../src/main')
     world = build.mock.results[0].value
@@ -89,11 +90,11 @@ export function useSession() {
     fishing = angling.mock.results[0].value
     journey = score.mock.instances[0] as Expedition
     sound = mix.mock.instances[0] as Soundscape
-    rig = opening.mock.instances[0] as CameraRig
+    rig = follow.mock.instances[0] as CameraRig
     expect(build).toHaveBeenCalledWith({ onOarDip: sound.onOarDip })
-    expect(state()).toMatchObject({ opening: 0, seconds: 0, camera: { view: 'opening' } })
+    expect(state()).toMatchObject({ opening: 6, seconds: 0, tutorialStep: 0, camera: { view: 'follow' } })
     expect(control('loading').hidden).toBe(true)
-    advance(6000)
+    advance(16)
     expect(state().camera.view).toBe('follow')
   }, 30000)
   beforeEach(() => {
@@ -105,8 +106,8 @@ export function useSession() {
     if (!control('menu').hasAttribute('open')) tap('Escape')
     control('newJourney').click()
     control('resetSave').click()
-    tap('Space', 0)
-    expect(state()).toMatchObject({ onboarding: 'meet_songbo', action: '与松伯交谈', opening: 6 })
+    advance(0)
+    expect(state()).toMatchObject({ onboarding: 'meet_songbo', tutorialStep: 0, opening: 6 })
   })
   afterAll(() => {
     sound?.end(true)

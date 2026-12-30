@@ -5,12 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#3c9caa">
   <link rel="icon" href="data:,">
-  <title>汐风风铃群岛：夏云寄声</title>
+  <title>汐风巡礼：四时风神之庭</title>
 </head>
 <body>
-  <canvas id="game" aria-label="汐风风铃群岛：夏云寄声，三维漫游"></canvas>
-  <div id="loading">汐风风铃群岛<span id="loadingText">正在展开海图…</span><div class="loading-track" aria-hidden="true"><i id="loadingBar"></i></div></div>
-  <div id="prologue" hidden><span>汐风风铃群岛</span><strong>夏云寄声</strong><small>点按听风　·　移动、空格或 Esc 跳过</small></div>
+  <canvas id="game" aria-label="汐风巡礼：四时风神之庭，三维漫游"></canvas>
+  <div id="loading">汐风巡礼：四时风神之庭<span id="loadingText">正在展开海图…</span><div class="loading-track" aria-hidden="true"><i id="loadingBar"></i></div></div>
+  <div id="prologue" hidden><span>汐风巡礼</span><strong>四时风神之庭</strong><small>春水初航　·　循风而行</small></div>
   <div id="bubbles"></div>
   <main id="hud" hidden>
     <header>
@@ -54,11 +54,21 @@
   <div id="toast" role="status"></div>
   <section id="frame" hidden><span id="caption"></span><div id="direction"></div><div id="frameHelp"></div></section>
   <dialog id="conversation" aria-labelledby="speaker"><div id="speaker"></div><p id="line"></p><div id="choices"></div></dialog>
-  <dialog id="journal" aria-label="风语邮差手账"></dialog>
+  <dialog id="journal" aria-label="四时风语手账"></dialog>
   <dialog id="menu">
-    <div class="seal">汐</div><small>汐风风铃群岛</small><h2>夏云寄声</h2>
+    <div class="menu-title"><div class="seal">汐</div><div><small>汐风巡礼</small><h2>四时风神之庭</h2></div></div>
     <div class="rule">画风选择 · F1</div><div id="styles"></div>
     <div class="rule">镜头模式 · C 归正</div><div id="cameraModes" role="group" aria-label="镜头模式"></div>
+    <fieldset id="comfort">
+      <legend>防眩晕与视野 · 舒适度</legend>
+      <div id="antiVimsButtons" role="group" aria-label="镜头稳定性">
+        <button value="on">强效防晕（推荐）</button><button value="off">标准灵动</button>
+      </div>
+      <div id="fovButtons" role="group" aria-label="视野角度">
+        <button value="52">52° 舒缓</button><button value="58">58° 均衡</button><button value="64">64° 辽阔</button>
+      </div>
+      <button id="centerAnchorToggle">屏幕中心稳像点：关</button>
+    </fieldset>
     <div class="rule">天光心境 · T</div><div id="moods" role="group" aria-label="天光心境"></div>
     <div class="mixer"><label for="volume">总音量</label><input id="volume" type="range" min="0" max="100"><button id="mute">静音</button></div>
     <div class="sub-mixers">
@@ -67,11 +77,12 @@
       <label><span>音效</span><input id="sfxVolume" type="range" min="0" max="100"></label>
     </div>
     <button id="photoButton">和纸写生相机 · P</button>
-    <p>移动或拖动环视，滚轮调远近，C 镜头归正（兼容手柄）。<br>按 W 向前，跳起长按空格滑翔；Shift 俯冲，S 拉升，J 旋尾。<br>按 R 呼风引路、采录海岛旬音或吹笛唤风。<br>按 P 开启和纸写生相机，按 E 互动，按 Tab 翻开四页手账。</p>
+    <p class="controls">移动鼠标或拖动环视，滚轮调远近，C 归正。支持手柄。<br>W 前进，跳起长按空格滑翔，Shift 俯冲，S 拉升，J 旋尾。<br>F / R 吹笛寻秘、采声或唤风。持竿时 F 优先垂钓。<br>P 留影，E 互动，Tab 翻开四时风语手账。</p>
+    <div class="menu-actions">
     <button id="newJourney">开启新旅程</button>
-    <section id="resetConfirm" hidden><p>这会清除本次旅程的收集与故事进度，保留音量和画风。确定重新出发吗？</p>
+    <section id="resetConfirm" hidden><p>这会清除本次旅程的收集与故事进度，保留音量、画风和镜头设置。确定重新出发吗？</p>
       <button id="keepSave">保留进度</button><button id="resetSave">确认开启新旅程</button></section>
-    <button id="return">返回汐见港</button><button id="resume">继续旅行</button>
+    <button id="return">返回春洲栈桥</button><button id="resume">继续旅行</button></div>
   </dialog>
   <script type="module" src="/src/main.ts"></script>
 </body>

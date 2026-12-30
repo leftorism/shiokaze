@@ -4,13 +4,13 @@ import { SOUND_POSTCARDS } from './v25Contracts'
 import { PHOTO_COMMISSIONS, WILDLIFE_SPECIES, type PhotoCommissionId } from '../game/v26Contracts'
 
 export const neighborsBook: Record<TalkableResident, { role: string; note: string; pitch: number }> = {
-  松伯: { role: '青瓦邮便舍的老局长', note: '邮戳上只有日期，没有时辰。松伯说，绕远一点也没关系。', pitch: 262 },
+  松伯: { role: '春洲初航港的老邮差', note: '邮戳上只有日期，没有时辰。松伯说，绕远一点也没关系。', pitch: 262 },
   小浪: { role: '夏滨球场的小队长', note: '他在沙地上画了条歪歪的边线，好把我的脚印也圈进去。', pitch: 494 },
   波波: { role: '东岸渔舍的老渔夫', note: '水獭爷爷的胡须一抖一抖，和浮漂一个节拍。', pitch: 294 },
   茶婶: { role: '石垣茶屋的主人', note: '她把茶叶包了三层，怕海风先偷喝一口。', pitch: 349 },
   云婆婆: { role: '樱见汤屋的主人', note: '她捞起一瓣落樱，轻轻贴在我的手背上。', pitch: 311 },
   墨墨: { role: '见晴台的小画师', note: '画里的海很大，画板却只往栏杆那边挪了一寸。', pitch: 330 },
-  阿澈: { role: '竹溪水车坊的发明家', note: '六个竹圈，六种绳结。他说风也要认路。', pitch: 415 },
+  阿澈: { role: '秋洲合掌水车坊的发明家', note: '六个竹圈，六种绳结。他说风也要认路。', pitch: 415 },
   璃音: { role: '岚岛的风铃匠', note: '她举起一枚蓝风铃，透过去，远处的船正好装在里面。', pitch: 554 },
   花音: { role: '压花见习生', note: '夹子里有一枚很像翼膜的蒲公英。', pitch: 587 },
   栗婶: { role: '茶坡的采茶人', note: '竹篓上搭着一片遮眉的茶叶。', pitch: 370 },
@@ -27,8 +27,8 @@ export interface Choice { label: string; action: Reply | Extract<Activity, 'batt
 export interface Conversation { name: TalkableResident; text: string; choices: Choice[] }
 
 const specimens = [
-  ['main', '汐风本岛的向日葵金瓣'], ['spring', '樱见汤岛的落樱粉瓣'],
-  ['autumn', '红叶岚岛的红枫叶'], ['east', '鸣砂东岛的金色海麦穗'],
+  ['main', '潮音镜海本洲的向日葵金瓣'], ['spring', '吉野千本樱洲的落樱粉瓣'],
+  ['autumn', '岚山红叶神洲的红枫叶'], ['east', '鸣砂风琴群礁的金色海麦穗'],
 ] as const
 const missingLeaves = (journey: Expedition) => specimens.filter(([island]) => !journey.visited.has(island)).map(([, leaf]) => leaf)
 const hasFish = (journey: Expedition) => Object.keys(journey.gyotaku).length > 0
@@ -43,7 +43,7 @@ const scope = choice('focus', '能帮我调一调青铜远望镜吗？')
 const bottle = choice('bottle', '北岸漂流瓶里，谁在用饭盒盖眨眼呀？')
 
 const photoResponses: Record<PhotoCommissionId, string> = {
-  'comm-harbor-post': '原来从海上望回来，我这间青瓦小屋这么小呀……难怪每次天快黑时，我总想把门廊那盏灯再拨亮一点。来，这张我就夹在邮局窗边啦。',
+  'comm-harbor-post': '原来从海上望回来，夏港的青瓦邮便舍这么小呀……难怪每次天快黑时，我总想把门廊那盏灯再拨亮一点。来，这张我就夹在邮局窗边啦。',
   'comm-cloud-sea': '你连那么高的云海都拍下来了！你看云缝里露出的白鸥岛……明天我也把画架再往前挪半步试试。',
   'comm-fish-school': '瞧！最大那尾躲在礁影后头偷看呢，跟我小时候头一回学扎猛子一个样。这张鱼影帖我挂在鱼篓旁咯！',
   'comm-morning-tea': '拍得真好，连第一沸茶烟往哪边飘都看得清。来，席上给你多温了一只青瓷小杯，跑累了随时回来喝。',
@@ -61,7 +61,11 @@ const handoffs = new Set<Choice['action']>([
 ])
 const fullAlbum = (j: Expedition) => j.completedCommissions?.size >= PHOTO_COMMISSIONS.length
 const fullGuide = (j: Expedition) => j.photographedWildlife?.size >= WILDLIFE_SPECIES.length
-const fullSummer = (j: Expedition) => j.recordedVoices?.size >= SOUND_POSTCARDS.length
+const countText = new Intl.NumberFormat('zh-CN-u-nu-hanidec', { useGrouping: false })
+const totalName = (n: number) => n < 20 && n >= 10 ? '十' + (n % 10 ? countText.format(n % 10) : '') : String(n)
+const wildlifeCount = totalName(WILDLIFE_SPECIES.length)
+const voiceCount = totalName(SOUND_POSTCARDS.length)
+const fullVoices = (j: Expedition) => j.recordedVoices?.size >= SOUND_POSTCARDS.length
 
 // The first sound reaches each island before news of the postman's return.
 const chimeGreetings: Record<Exclude<TalkableResident, '松伯' | '黑太'>, [string, string]> = {
@@ -81,15 +85,30 @@ const chimeGreetings: Record<Exclude<TalkableResident, '松伯' | '黑太'>, [st
   团子: ['咪？（云顶的风铃响过，团子的两只耳朵还朝着山尖。）', '喵呜！（山顶风铃一响就竖起来的那只耳朵，这会儿正贴着你的脚背。）'],
 }
 
+// The innkeeper writes from the summer harbour. Only cite places actually
+// sketched, even when the first three postcards came from the same season.
+export function innkeeperNote(j: Expedition) {
+  if (!j.quests.momoBrave || !j.postcards.size) return ''
+  const first = j.postcards.values().next().value
+  return `夏港旅舍老板的留言　「墨墨寄来的四时明信片，我贴在了房门背面。昨晚的客人认出《${first}》，说推开这扇门，就能回趟家。」`
+}
+
 function islandMemory(j: Expedition, name: TalkableResident) {
   switch (name) {
-    case '松伯': return fullAlbum(j) ? '六张委托都拍齐啦！我把窗台上的天竺葵挪开了，正好摆得下。' : ''
-    case '团子': return fullGuide(j) ? '喵！（八种生灵都拍齐了。团子把图鉴从头翻到尾，又翻回三花猫那页，呼噜声大了一倍。）' : ''
-    case '花音': return fullGuide(j) ? '八种生灵，一页都没空着！我把凤蝶那页挨着压花夹放，好像它又飞回来采蜜了。' : ''
-    case '璃音': return fullSummer(j) ? '你的风铃里，群岛的十二道夏声都齐啦！仔细听，竹笕一停，杉林里的小雨蛙就接上了。' : ''
+    case '猿吉': return j.quests.ginzanWarmth ? '夜里过银山桥，认准汤屋那扇亮窗。门阶下的木屐烘得暖暖的，挑双合脚的吧。' : ''
+    case '墨墨': return j.quests.koiCompanion ? '双鲤浮庭那道金色的旋风，我画了三遍。最后添上你的小翅膀，才看出是两尾金鲤在陪你飞。' : ''
+    case '松伯':
+      if (j.quests.leafBoatFound && !j.quests.bellDelivered)
+        return '咦，这封秋洲水车坊的回信，怎么在你口袋里响？快送到涌泉口去，豆豆天天来问我呢。'
+      if (j.quests.bellDelivered && !fullAlbum(j))
+        return '豆豆给我听了秋洲水车坊的回信。干了一辈子邮差，头一回听见一封信笑出声来。'
+      return fullAlbum(j) ? '六张委托都拍齐啦！我把窗台上的天竺葵挪开了，正好摆得下。' : ''
+    case '团子': return fullGuide(j) ? '喵！（' + wildlifeCount + '种生灵都拍齐了。团子把图鉴从头翻到尾，又翻回三花猫那页，呼噜声大了一倍。）' : ''
+    case '花音': return fullGuide(j) ? wildlifeCount + '种生灵，一页都没空着！我把凤蝶那页挨着压花夹放，好像它又飞回来采蜜了。' : ''
+    case '璃音': return fullVoices(j) ? '你的风铃里，群岛的' + voiceCount + '道旬音都齐啦！仔细听，竹笕一停，杉林里的小雨蛙就接上了。' : ''
     case '波波':
       if (j.bestRegatta > 0) return '帆船赛那天，你的白帆一穿过海蚀拱门，我才想起把咬钩的鱼提起来！'
-      return j.bestSkyglide > 0 ? '你从云海滑翔下来，鱼群跟着你的影子游了好远。老头子我也跟着划了两桨。' : ''
+      return j.bestSkyglide > 0 ? '你在云海上穿过风圈，鱼群跟着你的影子游了好远。老头子我也跟着划了两桨。' : ''
     case '阿澈':
       if (j.bestSkyglide > 0) return '云海滑翔那趟，你的翼尖从云里划下来，我举着秒表，竟忘了按停。'
       return j.bestRegatta > 0 ? '你的白帆从海拱底下闪出来那一刻，我才看懂那阵风怎么转弯。借我一张纸！' : ''
@@ -175,12 +194,12 @@ export function talk(journey: Expedition, name: TalkableResident, reply?: Reply)
       if (reply === 'more') return say(story.cocoaShared ? story.homecoming ? '第三罐已经分出去啦。现在轮到那位没带杯子的朋友，往山上背可可了。' : '第三罐留在这儿。等哪天，另一个忘带东西的家伙也爬上来。'
         : '你往山下跑，我就在这儿看着罐子。放心，没开罐器，我一口也偷喝不着。')
       if (reply === 'ask') return say(story.cocoaShared ? '你听，空罐子也能唱歌。对着山谷敲一下，过一会儿，山就给咱俩回个礼。'
-        : '我在汐见港系了回鞋带，大概就落在那儿了。松伯常去码头，竹溪水车坊的阿澈也有个工具卷。',
+        : '我在汐见夏港系了回鞋带，大概就落在那儿了。松伯常去码头，秋洲合掌水车坊的阿澈也有个工具卷。',
       story.canOpener ? hand : choice('more', story.cocoaShared ? '那第三罐，是留给大山的？' : '替我看好那罐奶泡最多的！'))
       if (story.cocoaShared) return say(summit + '听脚步就知道是你。杯子一直搁在背包最上头呢。',
         choice('refill', '再讨半杯热可可暖身'), choice('ask', '空罐子怎么还背着呀？'))
       return say(summit + (story.canOpener ? '你邮包上叮叮当当的，该不会是……' : first
-        ? '睡垫，带了。热可可，一、二、三罐。开罐器……在汐见港。我背着三罐热乎乎的石头爬了半天！'
+        ? '睡垫，带了。热可可，一、二、三罐。开罐器……在汐见夏港。我背着三罐热乎乎的石头爬了半天！'
         : '手倒是捂暖了，肚子还在咕噜。要是能借到一把小开罐器就好啦。'),
       ...story.canOpener ? [hand] : [], choice('ask', '我耳朵尖，帮你听听开罐器落哪儿了？'))
     }
@@ -225,7 +244,7 @@ export function talk(journey: Expedition, name: TalkableResident, reply?: Reply)
       if (reply === 'more') return say(story.flowersPressed ? '拿手对着光看。那块没压花的地方，像不像你张开翼膜，正从四座岛上飞过去？'
         : '不用专程去摘。落在邮包褶子里的就很好。每到一座岛，记得替我带一阵风回来。')
       if (reply === 'ask') return say(story.flowersPressed ? '有一片金瓣卷了边。压了三天，它还是想朝着太阳。'
-        : '本岛的向日葵金瓣，樱见汤岛的落樱粉瓣，红叶岚岛的红枫叶，还有鸣砂东岛的金色海麦穗。你瞧，正好四格！',
+        : '本岛的向日葵金瓣，吉野千本樱洲的落樱粉瓣，岚山红叶神洲的红枫叶，还有鸣砂风琴群礁的金色海麦穗。你瞧，正好四格！',
       !story.flowersPressed && !missing.length ? press : choice('more', story.flowersPressed ? '咦，中间怎么空着？' : '我要带一把小剪子吗？'))
       if (story.flowersPressed) return say('你一来，压花夹就被风翻到咱们那一页了。', choice('ask', '哪一片最难压平？'))
       return say(first ? '咦，刚才从红旗那儿飘下来的是你呀！我都摊开压花夹了，还以为是好大一朵蒲公英。' :
@@ -235,20 +254,20 @@ export function talk(journey: Expedition, name: TalkableResident, reply?: Reply)
     case '豆豆': {
       if (reply === 'launch' && !story.leafBoatLaunched) {
         record({ leafBoatLaunched: true })
-        return say('一、二、松爪！哇，转了个圈就出洞了！禾风，你下山去竹溪水车坊问问阿澈，认不认得船头那面小红旗？', choice('more', '船长不跟着下山吗？'))
+        return say('一、二、松爪！哇，转了个圈就出洞了！小船会顺着春洲竹溪漂向东海湾，请邮差捎去秋洲合掌水车坊阿澈那儿。禾风，你说他还认得船头那面小红旗吗？', choice('more', '船长不跟着下山吗？'))
       }
       if (reply === 'report' && story.leafBoatFound && !story.bellDelivered) {
         record({ bellDelivered: true })
-        return say('叮！阿澈真的收到啦！我把小铜铃系在笋尖上。下回风一吹，山脚就知道我也听见了。', choice('more', '下一趟，捎什么下去？'))
+        return say('叮！秋洲的水车真的把我的「咕嘟」捞起来啦！这枚小铜铃，阿澈以前来找我玩时总带着。我把它系在笋尖上，他就能听见我开门了。', choice('more', '下一趟，捎什么下去？'))
       }
       if (reply === 'more') return say(story.bellDelivered ? '一张船票。请阿澈上来，咱们一起听泉水打嗝。' : '船长得守着泉眼。万一它又打个嗝，把我也送下去怎么办？')
-      if (reply === 'ask') return say(story.leafBoatLaunched ? '五级瀑布我都数过了，水车在第三道下面。笋说它数出了六道，最后一道是我踩的水花。'
-        : '船底写着「给水车坊的阿澈」。他总说山脚听不见泉水打嗝，我要寄个咕嘟给他。', story.leafBoatLaunched ? choice('more', '那船长呢？') : launch)
-      if (story.bellDelivered) return say('咕嘟，叮！笋跟泉水也能聊天了。', choice('ask', '你俩数清瀑布了吗？'))
-      return say(story.leafBoatLaunched ? '嘘，听听下面水车那儿，有没有人喊「收到」？' : first
+      if (reply === 'ask') return say(story.leafBoatLaunched ? '我跟邮差约好了，东海湾见着小红旗，就把小船抱上邮船。过了海，再放进阿澈的水渠里。'
+        : '船底写着「给水车坊的阿澈」。他总说隔着海听不见泉水打嗝，我要寄个咕嘟给他。', story.leafBoatLaunched ? choice('more', '那船长呢？') : launch)
+      if (story.bellDelivered) return say('咕嘟，叮！笋跟泉水也能聊天了。', choice('ask', '小船是怎么过海的呀？'))
+      return say(story.leafBoatLaunched ? '邮船过海了吧？不知道那面小红旗，有没有在阿澈的水车边打转。' : first
         ? '咕嘟！听到了吗？这口涌泉会打嗝！我折了只竹叶小船，可我得抱着笋，腾不出爪子来。' : '船头朝外，船尾朝我。小红旗是笋挑的。',
       ...!story.leafBoatLaunched ? [launch] : story.leafBoatFound ? [choice('report', '阿澈收到啦！听，这是他的铜铃回信。')] : [],
-      choice('ask', story.leafBoatLaunched ? '一共要跳几道瀑布呀？' : '船上写了谁的名字？'))
+      choice('ask', story.leafBoatLaunched ? '竹叶船怎么过海呀？' : '船上写了谁的名字？'))
     }
     case '五郎': {
       if (reply === 'bottle' && story.bottleRead) {
@@ -258,7 +277,7 @@ export function talk(journey: Expedition, name: TalkableResident, reply?: Reply)
       }
       if (reply === 'focus') {
         if (!story.keeperFocus || !story.telescope) record({ telescope: true, keeperFocus: true })
-        return say('下巴搁稳，咔哒。正东边，鸣砂东岛的风车把云搅散啦！没找到的灯果和没醒的旋风花，都替你在旅图上圈好了。',
+        return say('下巴搁稳，咔哒。东北边，鸣砂风琴群礁的风车把云搅散啦！没找到的风绒露和没醒的旋风花，都替你在旅图上圈好了。',
           story.bottleRead && !story.captainStory ? bottle : choice('more', '转到海面上，怎么有一点光在眨眼？'))
       }
       if (reply === 'more') return say(story.captainStory ? '好。你眨一下，我眨两下。他认得这个暗号，意思是「饭还热着」。'
@@ -304,14 +323,14 @@ export function talk(journey: Expedition, name: TalkableResident, reply?: Reply)
         record({ waterfallPostcardDelivered: true })
         return say('这个「潮」字，最后一撇总拖得像条小船……是我老朋友的笔迹。三十年前那个夏天，我们约好水车一转，就在港口挂铃。禾风，替我把这枚潮音海螺徽章别上吧。你走到哪儿，他就能听到哪儿的海。')
       }
-      if (reply === 'more') return say(story.homecoming ? '好，寄到青瓦屋檐下。收信人就写「今天肯歇一歇的禾风」。' : '算。信封上写的是「夏天」，又没写几点几分。')
-      if (reply === 'ask') return say(story.homecoming ? '你一走，我就把门灯擦了三遍。倒不是怕你迷路，是想让你在云上也能看见家。'
-        : '那就劳驾你把第一阵风也捎上吧。屋后东北边有面红旗，朝向日葵草坡跳出去，长按空格就能接住它。',
+      if (reply === 'more') return say(story.homecoming ? '好，寄到青瓦屋檐下。收信人就写「今天肯歇一歇的禾风」。' : '算。信封上写的是「四时」，又没写几点几分。')
+      if (reply === 'ask') return say(story.homecoming ? '海上的金光淡下去，就剩檐下这盏灯了。你小时候也是，远远瞧见它，就知道该收起翅膀，慢慢走回来。'
+        : '那就劳驾你把第一阵风也捎上吧。沿栈桥向东跑，到断桥边跳起来，长按空格就能接住它。',
       choice('more', story.homecoming ? '我也想给自己寄一封信。' : '绕去海边吃口点心，也算顺路吧？'))
       const home = story.homecoming ? replies(journey).filter(note => note.name !== '松伯').map(note => note.name) : []
       return say(story.homecoming ? '禾风，回来啦！主风铃一响，我就把门口的灯点亮了。' + (home.length ? home.join('、') + '都捎了信来，等你拆呢。' : '茶还热着，来讲讲云上的事吧。') : first
-        ? '早呀，禾风！把这枚系着朱红长绳的夏祭主风铃，挂到 180 米高的云顶天风台吧。邮船铜铃匙也放进邮包啦。屋后东北边那面红旗，就是试飞坡。'
-        : '主风铃在包里安安稳稳的。沿屋后红旗北边的石阶上山，慢慢走，我在港口等你。',
+        ? '早呀，禾风！把这枚系着朱红长绳的四时主风铃，挂到 460 米高的四时天风圣殿吧。邮船铜铃匙也放进邮包啦。跟上那只折纸风雀，前面的断桥正好试飞。'
+        : '主风铃在包里安安稳稳的。越过断桥，攀上青苔紫藤壁，朝风车吹声笛子吧。我在春洲初航港等你。',
       ...oldMail ? [choice('deliverOldPostcard', '把飞瀑岩龛里拾到的陈年明信片交给松伯')] : [],
       ...needsOpener ? [borrow] : [], choice('ask', story.homecoming ? '在云上，我看见一盏好亮的小灯。' : '包在我身上！翼膜已经热好身啦'))
     }
@@ -319,10 +338,10 @@ export function talk(journey: Expedition, name: TalkableResident, reply?: Reply)
       if (reply === 'more') return say('那就说好，尾巴接的那一拍，咱们三个都得欢呼！', serve)
       if (reply === 'ask') return say('可以！不过得先给尾巴取个队名。它一摇，我都分不清球要往哪儿飞。', serve, choice('more', '就叫「再来一拍」队！'))
       return say((first ? '这副彩绘羽子板，挑一块喜欢的吧！' : '') + (story.rallyBanner ? '旗子在给咱们打拍子呢！今天能打破你的纪录吗？'
-        : '站到亮圈边，等球落到手边再按空格。连拍十下送灯果，十八下咱俩就戴一样的草帽！'), serve, choice('ask', '十八拍？我的尾巴也能帮忙接球吗？'))
+        : '站到亮圈边，等球落到手边再按空格。连拍十下送风绒露，十八下咱俩就戴一样的草帽！'), serve, choice('ask', '十八拍？我的尾巴也能帮忙接球吗？'))
     case '波波': {
       const fishing = choice('more', '离岛的大鱼都藏在哪片海呀？')
-      if (reply === 'more') return say('去樱见汤岛和红叶岚岛的栈桥尽头试试。再搭船往海峡里走，夜里船舷边的银光，可不全是月亮。')
+      if (reply === 'more') return say('去吉野千本樱洲和岚山红叶神洲的栈桥尽头试试。再搭船往海峡里走，夜里船舷边的银光，可不全是月亮。')
       if (reply === 'ask') return say(story.catPromise ? '嘘，别抖！上次团子跟着我的胡须扑，把我半边脸都扑进水里了。先在港口钓一条给它吧。'
         : '胡须比眼睛早醒半拍。你可别跟着它提竿，等浮漂上冒出「！」再动手。', fishing)
       return say((first ? '这根手作竹钓竿，昨天刚缠好线。朝水面按 F 抛竿，瞧见「！」再提竿。' : '') +
@@ -339,7 +358,7 @@ export function talk(journey: Expedition, name: TalkableResident, reply?: Reply)
       if (reply === 'ask') return say(story.firstBuds ? '栗婶说她只是去听蝉。我把杯子一递，她连蝉在哪棵树上都忘了。' : '海风嘴馋得很。茶包要裹三层，少一层，它都要先喝一口。',
         choice('more', story.firstBuds ? '您怎么知道她在哪儿听蝉？' : '我记一下，三层都有什么讲究？'))
       return say(flute + (story.firstBuds ? '栗婶刚坐下就说，明天咱俩换换，让我去歇第三块青石。' : '') + (story.yunParasol && !story.teaParcel ? '红伞撑开啦！隔着海，也能喝同一壶茶。'
-        : '向东五步，朝旋风花按 R 吹笛就有风来。顺路捎上' + (story.yunParasol ? '头道芽' : '新焙夏茶和绯红野点伞') + '，送到樱见汤岛的露天汤吧。'),
+        : '向西南走几步，朝旋风花按 F 或 R 吹笛就有风来。顺路捎上' + (story.yunParasol ? '头道芽' : '新焙夏茶和绯红野点伞') + '，送到吉野千本樱洲的露天汤吧。'),
       ...story.teaBasket ? [deliver] : [], choice('ask', story.firstBuds ? '栗婶上来时，还喘气吗？' : '茶包怎么比我的信还厚？'))
     }
     case '云婆婆': {
@@ -349,36 +368,37 @@ export function talk(journey: Expedition, name: TalkableResident, reply?: Reply)
         choice('more', story.yunParasol ? '我翅尖还湿着，能坐吗？' : '下回我把那阵风装进邮包。'))
       const refill = story.yunParasol
       const delivered = journey.deliverTea()
-      return say(delivered ? (refill ? '哎呀，还有续杯！' : '来，把红伞撑在池边。这颗灯果给你！') + (buds || '翅尖有露，去杉林里晒晒金色的木漏日就好。')
+      return say(delivered ? (refill ? '哎呀，还有续杯！' : '来，把红伞撑在池边。这滴风绒露给你！') + (buds || '翅尖有露，去杉林里晒晒金色的木漏日就好。')
         : story.yunParasol ? buds + '红伞底下空了个座，来歇歇？' : '这块石头正好摆一壶茶。脚往水里一放，就等花落了。', choice('ask', story.yunParasol ? '那只小垫子是给谁的？' : '您在等谁的茶呀？'))
     }
     case '墨墨': {
       const show = choice('show', '翻开写生夹')
-      if (reply === 'show' && journey.showSketches()) return say('这些远方，原来都连着同一片海呀。能帮我拿一下画板吗？我想去栏杆边画。这颗风绒灯果送给你。', choice('more', '我按住纸角，不催你。'))
+      if (reply === 'show' && journey.showSketches()) return say('这些远方，原来都连着同一片海呀。能帮我拿一下画板吗？我想去栏杆边画。这滴四时风绒露送给你。', choice('more', '我按住纸角，不催你。'))
       if (reply === 'more') return say(story.momoBrave ? '先别松手。好……现在松开一只爪子。我画到海平线了。' : '那就先画脚尖吧。等画完一只，说不定另一只已经往前挪了。')
       if (reply === 'ask') return say(story.momoBrave ? '今天我把脚伸到台子外边啦。看，鞋底沾了一点云。' : '我知道风很软。可我一低头，铅笔就开始画波浪线，连山也跟着晃。',
         !story.momoBrave && journey.postcards.size >= 3 ? show : choice('more', story.momoBrave ? '我帮你压住画纸。' : '咱们从脚尖这一小块开始画？'))
-      return say(story.momoBrave ? '站在栏杆边，纸上竟然装不下这么大的海。' : '我有一点怕高。你在路边画架上画的风景，可以挑三幅给我看吗？',
+      return say(story.momoBrave ? '夏港旅舍老板问，四时明信片上那一小块空白留给谁。我说，留给住过那间房的人，画一画窗外今天的海。' : '我有一点怕高。你在路边画架上画的风景，可以挑三幅给我看吗？',
         ...!story.momoBrave && journey.postcards.size >= 3 ? [show] : [], choice('ask', story.momoBrave ? '今天往前走了多远？' : '崖边的风超软的！要一起试试吗？'))
     }
     case '阿澈': {
       const arrived = story.leafBoatLaunched && !story.leafBoatFound
       if (arrived && reply === 'rescue') {
         record({ leafBoatFound: true })
-        return say('红旗！快搭把手……捞着了！船底写着「咕嘟」。我在船头系枚小铜铃，你带回涌泉口，替我跟豆豆说，山下听得清清楚楚！', choice('more', '回信只写一声「叮」？'))
+        return say('红旗！快搭把手……捞着了！船底写着「咕嘟」。我在船头系枚小铜铃，你带回涌泉口，替我跟豆豆说，隔着海也听得清清楚楚！', choice('more', '回信只写一声「叮」？'))
       }
-      if (reply === 'more') return say(story.leafBoatFound ? '他听得懂。小时候我俩隔着瀑布喊破嗓子，还不如一颗铃响。' : '对！把翅膀往下压一点，瞄准圈心。最后一圈，港口的小船会来接你。', fly)
+      if (reply === 'more') return say(story.leafBoatFound ? '他听得懂。小时候我俩隔着瀑布喊破嗓子，还不如一颗铃响。' : '对！把翅膀往下压一点，瞄准圈心。最后一圈就在红叶峡，记得抬头看看清水舞台。', fly)
       if (reply === 'ask') return say(story.leafBoatFound ? '这枚小铃原本挂在我的工具卷上。豆豆说，听见叮的一声，就知道我来找他玩了。' : '六个圈就像六个邮戳。风飞得太急，得请你替它挨个盖齐。',
         choice('more', story.leafBoatFound ? '不用写字，他也认得？' : '那我得低头钻过去？'), fly)
-      return say(flute + (arrived ? '咦，水车旁边那点红，一直在打转。' : story.bellDelivered ? '今天风里多了声叮。山上的笋也学会回话了。' : '') +
-        (story.acheVane ? '屋顶的风车转起来了！桥边的旋风花，能一口气把你送到杉林上方。' : '朝旋风花按 R 吹笛就有风来。来试飞吧？顺着竹溪穿过六个圈，最后一圈能看见汐见港。'),
+      return say(flute + (arrived ? '邮差刚往水渠里放了只小船。咦，水车旁那点红，一直在打转。' : story.bellDelivered ? '豆豆把小铜铃系在笋尖上了？怪不得今早水车歇下时，我听见有人开门。下趟邮船，我自己去敲门。'
+          : story.leafBoatFound ? '豆豆的竹叶船晾干啦。瞧，红旗还立着。我把它搁在水车窗边，给回涌泉口的那枚小铜铃送行。' : '') +
+        (story.acheVane ? '屋顶的风车转起来了！桥边的旋风花，能一口气把你送到杉林上方。' : '朝旋风花按 R 吹笛就有风来。来试飞吧？从合掌水车上空出发，穿过六个竹圈，飞到红叶溪谷。'),
       ...arrived ? [choice('rescue', '水车潭里漂来一只竹叶小船！')] : [], ...needsOpener ? [borrow] : [], fly, choice('ask', story.leafBoatFound ? '小铜铃是从哪儿来的？' : '为什么偏偏是六个圈？'))
     }
     case '璃音':
       if (reply === 'more') return say(story.liyinChimes ? '等你回港，把耳朵凑近一点。蓝风铃里装着我没来得及说的那声「谢谢」。' : '不用使劲。你敲一下，剩下的路，交给风。')
       if (reply === 'ask') return say(story.galleryHeard ? '回廊里的第五只，我特意留得长了些。玄叔说它响得慢，刚好够他扫完一座桥。' : '我把海装进了玻璃里。可我站在工坊这头，听不见港口那头的回音。',
         choice('more', story.liyinChimes ? '回港后，我帮你听。' : '晚钟要敲多响才够？'))
-      return say(story.liyinChimes ? '听见了吗？工坊和汐见港的蓝风铃，隔着一道海峡在应答。' : '听澜琉璃风铃就差最后一次试音了。请上岚山古祠，替我敲响秋风晚钟吧。我想让海那边也听得清。',
+      return say(story.liyinChimes ? '听见了吗？工坊和汐见夏港的蓝风铃，隔着一道海峡在应答。' : '听澜琉璃风铃就差最后一次试音了。请上岚山古祠，替我敲响秋风晚钟吧。我想让海那边也听得清。',
         choice('ask', story.galleryHeard ? '回廊里最后一声，怎么慢了半拍？' : '你举着风铃，在看什么？'))
   }
 }
@@ -387,17 +407,17 @@ export function neighborWish(journey: Expedition, name: TalkableResident) {
   const story = journey.quests
   switch (name) {
     case '松伯': return story.waterfallPostcardDelivered ? journey.wish + '。檐下那串铃，替老朋友留了一声。'
-      : story.waterfallPostcardFound ? '飞瀑岩龛里的旧明信片，收信人是汐见港的松伯。' : journey.wish
+      : story.waterfallPostcardFound ? '飞瀑岩龛里的旧明信片，收信人是春洲初航港的松伯。' : journey.wish
     case '小浪': return story.rallyBanner ? '球场的优胜旗迎风飘了起来。' : '和我再打几拍吧。最好的一回，连拍了 ' + journey.bestRally + ' 下。'
     case '波波': return story.fisheryCurtain ? '渔舍的风帘上，鱼群还在游。' : '想用三种离岛鱼拓做风帘。已拓了 ' + islandPrintCount(journey.gyotaku) + ' 种。'
     case '茶婶': return story.teaBasket ? '把栗婶的朝露茶篓交给茶婶。' : story.firstBuds && story.teaParcel ? '把揉进头道芽的新茶捎给云婆婆。'
-      : story.yunParasol ? '新焙的茶已经泡开了。' : '把夏茶和野点伞送到樱见汤岛的露天汤。'
+      : story.yunParasol ? '新焙的茶已经泡开了。' : '把夏茶和野点伞送到吉野千本樱洲的露天汤。'
     case '云婆婆': return story.yunParasol ? '红伞下留了个座位给你。' : '等樱花落满汤池。'
     case '墨墨': return story.momoBrave ? '现在，站在栏杆前也敢往下看了。' : '想看三幅写生。画夹里已有 ' + journey.postcards.size + ' 幅。'
-    case '阿澈': return story.leafBoatLaunched && !story.leafBoatFound ? '告诉阿澈，水车边有面小红旗！' : story.acheVane ? '水车坊的风柱能送你越过杉林。' : '沿着竹溪，穿过六个风圈回港。'
+    case '阿澈': return story.leafBoatLaunched && !story.leafBoatFound ? '告诉阿澈，水车边有面小红旗！' : story.acheVane ? '水车坊的风柱能送你越过杉林。' : '从合掌水车出发，穿过六个风圈到红叶溪谷。'
     case '璃音': return story.liyinChimes ? '工坊和港口都挂起了蓝风铃。' : '去山顶古祠，敲一声秋风晚钟。'
     case '黑太': return story.cocoaShared ? '杉林里的热可可，随时能再讨半杯暖身。' : story.canOpener ? '把便携开罐器带回杉木雾林。' : '向港口的松伯或水车坊的阿澈借把开罐器。'
-    case '栗婶': return story.firstBuds ? story.teaParcel ? '人到茶屋了，头道芽还要跟我去樱见汤岛。' : '老姐妹喝上了茶，海那头也尝到了头道芽。'
+    case '栗婶': return story.firstBuds ? story.teaParcel ? '人到茶屋了，头道芽还要跟我去吉野千本樱洲。' : '老姐妹喝上了茶，海那头也尝到了头道芽。'
       : story.teaBasket ? '穿过茶垄，把朝露茶篓捎给茶婶。' : '石垣脚下，第一篓新芽比她还想上山。'
     case '团子': return story.luckyShell ? '空碟换来猫爪幸运贝，邮资已付。' : hasFish(journey) ? '回秘湾，给团子分一条小鱼。'
       : journey.tools.fishingRod ? '在水边钓条小鱼，记得留给三花猫。' : '去东岸渔舍找波波爷爷讨根竹钓竿。'
@@ -406,7 +426,7 @@ export function neighborWish(journey: Expedition, name: TalkableResident) {
       return story.flowersPressed ? '四岛的风，都压在这页纸上了。' : missing.length ? `花叶 ${4 - missing.length} / 4，还差${missing.join('、')}。` : '花叶 4 / 4，去试飞坡下找花音合上压花夹。'
     }
     case '豆豆': return story.bellDelivered ? '山下回了一声叮，山上回了一个咕嘟。' : story.leafBoatFound ? '带着阿澈的小铜铃回涌泉口，告诉豆豆船到了。'
-      : story.leafBoatLaunched ? '到竹溪水车坊找阿澈，看看船头的小红旗。' : '在山上的涌泉口，帮忙放一只竹叶小船。'
+      : story.leafBoatLaunched ? '到秋洲合掌水车坊找阿澈，看看船头的小红旗。' : '在山上的涌泉口，帮忙放一只竹叶小船。'
     case '五郎': return !story.keeperFocus ? '请灯台守调一调青铜远望镜。' : story.captainStory ? '老船长的饭盒盖，闪了三十年。'
       : story.bottleRead ? '问五郎，谁在海上用饭盒盖眨眼？' : '灯台北岸，有只漂流瓶等着被读到。'
     case '猿吉': return !story.towelSecret ? '打听毛巾一路不歪的秘诀。' : !story.footbath ? '先去海边泡泡暖足汤。' : !story.summerEma ? '去山樱绘马架，看看谁留了晚饭。' : '脚暖了，晚饭也有人留了。'
@@ -420,7 +440,7 @@ export function replies(journey: Expedition) {
   const add = (done: boolean, name: TalkableResident, paper: string, text: string) => {
     if (done && (isTraveler(name) ? story.homecoming && journey.metTravelers.has(name) : journey.met.has(name))) notes.push({ name, paper, text })
   }
-  add(story.summitChimeHung, '松伯', '夏云寄声', '致小邮差禾风，今天五座岛一起替你签了收。')
+  add(story.summitChimeHung, '松伯', '四时寄声', '致小邮差禾风，今天六座岛一起替你签了收。')
   add(story.waterfallPostcardDelivered, '松伯', '油布旧明信片 · 又及', '三十年啦，风铃终于挂上了。今早水车转了头一圈，檐下就响了一声。我回了两声，告诉他，信收到了。')
   add(story.rallyBanner, '小浪', '沾着沙粒的球票', '第十八下我差点没接住！明天退潮，老地方。帽子飞了算海风得一分。')
   add(story.fisheryCurtain, '波波', '渔舍门帘小样', '小鱼的尾巴朝外，潮来就替我招呼客人。')
@@ -431,7 +451,7 @@ export function replies(journey: Expedition) {
   add(story.cocoaShared, '黑太', '画着可可罐碰杯的信', '铛！今天第三罐也开了。来的是个忘带杯子的家伙，幸好你的杯子还在。')
   add(story.firstBuds, '栗婶', '沾着茶香的篓签', '明年还在第三块青石碰头。带两块点心，茶婶说她也想来歇歇。')
   add(story.luckyShell, '团子', '梅花猫爪印明信片', '喵。（一朵小梅花盖在收信人旁边，另一朵，正好按在那条小鱼上。）')
-  add(story.flowersPressed, '花音', '花瓣信封', '今天翻开压花夹，掉出一粒金沙。现在我桌上也有一座小小的鸣砂东岛了。')
+  add(story.flowersPressed, '花音', '花瓣信封', '今天翻开压花夹，掉出一粒金沙。现在我桌上也有一座小小的鸣砂风琴群礁了。')
   add(story.leafBoatFound, '豆豆', '竹叶船票', story.bellDelivered ? '叮！阿澈的回信收到了。这张船票给你，笋说你可以坐船头。' : '我听见水车停了一拍。是阿澈在捞船吗？等你回来告诉我。')
   add(story.keeperFocus && story.captainStory, '五郎', '灯台值夜簿的一角', '天黑以后，港口有盏灯眨了两下。放心，我也吃过饭了。')
   add(story.towelSecret && story.footbath && story.summerEma, '猿吉', '一角蓝格布', '回程毛巾掉了。低头捡时，刚好看见一瓣樱花搭在脚背上。')
@@ -443,6 +463,10 @@ export function replies(journey: Expedition) {
     else add(true, name, paper, text)
   }
   const shown = journey.acknowledgedCommissions
+  if (story.ginzanWarmth && story.homecoming)
+    postscript(story.cocoaShared ? '黑太' : '猿吉', '银山桥头的便笺', '银山桥头的汤屋给夜归的客人留了盏暖灯。台阶下烘着一双小木屐，照着你留在雪地里的脚印挑的。')
+  if (story.koiCompanion && story.homecoming)
+    postscript('松伯', '沾着金粉的信笺', '你归港那天，双鲤浮庭的小金鲤一路送你到云边。你收了翅膀，它们还在屋檐上头绕了两圈。')
   if (fullAlbum(journey))
     postscript('松伯', '相片角贴夹着的便笺', '六张委托相片都拍齐啦。窗边给你留了第七个空位，等你也站到镜头前头去。')
   else if (shown?.has('comm-harbor-post')) postscript('松伯', '窗边的小字条', '今天有个头一回出海的孩子来取信。我指着你的相片，教他认了认回家的屋檐。')
@@ -450,16 +474,18 @@ export function replies(journey: Expedition) {
   if (shown?.has('comm-fish-school')) postscript('波波', '鱼篓上的纸签', '今早又见着相片里那尾大鱼了。这回换我躲在礁石后头。')
   if (shown?.has('comm-morning-tea')) postscript('茶婶', '青瓷杯下的茶笺', '把相片搁在茶炉旁，今早的茶烟竟拐了个弯，往你那只杯子去了。')
   if (shown?.has('comm-lit-beacon')) postscript('五郎', '值班日志的夹页', '老船长来看相片，指着那点灯光说，认得，快到家时就是这样。')
-  if (fullSummer(journey)) postscript('璃音', '系着十二个小结的铃签', (shown?.has('comm-night-arch') ? '我对着海拱的相片，重听了一遍。' : '') +
-    '那十二道夏声里，最静的一小段，我听见你屏住呼吸，等下一只雨蛙开口。')
+  if (fullVoices(journey)) postscript('璃音', '系着' + voiceCount + '个小结的铃签', (shown?.has('comm-night-arch') ? '我对着海拱的相片，重听了一遍。' : '') +
+    '那' + voiceCount + '道旬音里，最静的一小段，我听见你屏住呼吸，等下一只雨蛙开口。')
   else if (shown?.has('comm-night-arch')) postscript('璃音', '蓝玻璃压着的相纸', '照着你拍的海拱，我在铃身点了三颗小星。夜潮一来就亮。')
   if (fullGuide(journey)) {
-    postscript('花音', '夹着蝶形花瓣的图鉴书签', '八种生灵都到齐了。翻到凤蝶那一页，记得把这片花瓣放在它脚下。')
-    postscript('团子', '沾着绒毛的相片背面', '咪。（八张小像旁各有一个爪印，三花猫那张，盖了两个。）')
+    postscript('花音', '夹着蝶形花瓣的图鉴书签', wildlifeCount + '种生灵都到齐了。翻到凤蝶那一页，记得把这片花瓣放在它脚下。')
+    postscript('团子', '沾着绒毛的相片背面', `咪。（${wildlifeCount}张小像旁各有一个爪印，三花猫那张，盖了两个。）`)
   }
-  if (story.regattaCleared)
+  if (story.bellDelivered)
+    postscript('阿澈', '水车坊的回信', '小船安稳地停在窗台。今早我把工具卷翻了三遍，才想起来，最响亮的那件工具已经回到豆豆身边了。')
+  if (story.regattaCleared && journey.bestRegatta > 0)
     postscript('波波', '系着吹流彩带的船签', `那天见你的白帆从海拱下掠过去（${journey.bestRegatta.toFixed(1)} 秒），连浅湾的鱼群都追着船尾浪跑了一程。`)
-  if (story.skyglideCleared)
-    postscript('阿澈', '云海风圈记分笺', `从天风台一路俯冲掠海那趟（${journey.bestSkyglide.toFixed(1)} 秒），水车坊的风叶听见破风声都多转了两圈！`)
+  if (story.skyglideCleared && journey.bestSkyglide > 0)
+    postscript('阿澈', '云海风圈记分笺', `从天风台一路掠到浪尖那趟（${journey.bestSkyglide.toFixed(1)} 秒），水车坊的风叶听见破风声都多转了两圈！`)
   return notes
 }

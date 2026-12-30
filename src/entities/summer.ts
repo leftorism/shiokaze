@@ -5,7 +5,7 @@ import type { Minigame, Rally } from '../game/activities'
 import { batch, beam, box, group, oval, pole, sheet } from '../world/model'
 import { createGLBPropsFactory } from '../world/glbSceneUpgrade'
 import { model } from '../render/models'
-import { buildings, DECK, docks, smooth, windmill } from '../world/archipelagoV2'
+import { buildings, DECK, docks, effectiveWaterAt, smooth, walkingSurface, windmill } from '../world/archipelagoV2'
 import { gouache } from '../render/pixelRenderer'
 import { aura, homewardGuidance, petalGeometry, washRing } from './festival'
 
@@ -384,27 +384,73 @@ function shuttleTrail(parent: THREE.Group) {
 
 // A flute phrase sends a short pulse of fireflies upstream or into the arch.
 function nightFireflies(scene: THREE.Scene) {
-  const lights = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1), new THREE.MeshBasicMaterial({
-    color: 0xaaffcb, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false,
+  // A luminous core and a much softer penumbra share one depth-tested quad.
+  const lights = new THREE.InstancedMesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({
+    blending: THREE.AdditiveBlending, transparent: true, depthWrite: false,
+    vertexShader: `varying vec2 p;
+      void main() {
+        p = 2.7 * position.xy;
+        vec4 center = modelViewMatrix * instanceMatrix[3];
+        center.xy += p * instanceMatrix[0].x;
+        gl_Position = projectionMatrix * center;
+      }`,
+    fragmentShader: `varying vec2 p;
+      void main() {
+        float r = length(p);
+        float core = 1. - smoothstep(.48, 1.05, r);
+        float glow = 1. - smoothstep(.35, 2.7, r);
+        gl_FragColor = vec4(mix(vec3(.13,.94,.77), vec3(1.,.96,.46), core),
+                            .86 * core + .24 * glow * glow);
+      }`,
   }), 30)
   lights.name = 'FluteFireflies'
   lights.visible = lights.frustumCulled = false
   lights.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
   const pose = new THREE.Object3D()
+  const brow = new Float32Array(lights.count)
+  const surface = (x: number, z: number) => Math.max(walkingSurface(x, z), effectiveWaterAt(x, z) ?? -Infinity, 0)
+  let origin: PlayerPhysics['songAt'] | undefined, endX = NaN, endZ = NaN
   scene.add(lights)
   return (player: PlayerPhysics, seconds: number) => {
     const target = player.fireflyGuide
     lights.visible = !!target && player.song > 0
     if (!target || !lights.visible) return
     const age = 1 - player.song / 1.6
+    const start = player.songAt, dx = target.x - start.x, dz = target.z - start.z
+    const totalDist = Math.hypot(dx, dz), reach = Math.min(totalDist, 30)
+    const fraction = totalDist > 0 ? reach / totalDist : 0
+    // Trace the downhill skyline once per phrase. A point beyond a brow
+    // must clear the steepest sightline so far from the trailing eye.
+    if (origin !== start || endX !== target.x || endZ !== target.z) {
+      origin = start
+      endX = target.x
+      endZ = target.z
+      const eyeY = start.y + 1.5
+      let slope = -Infinity
+      for (let i = 0; i < lights.count; i++) {
+        const t = (i + .5) / lights.count, u = t * fraction
+        const ground = surface(start.x + dx * u, start.z + dz * u)
+        slope = Math.max(slope, Math.min(0, (ground - eyeY) / (8.7 + reach * t)))
+        brow[i] = eyeY + slope * (8.7 + reach * t)
+      }
+    }
+    const breath = Math.pow(Math.max(0, Math.sin(age * Math.PI)), .55)
+    // Carry a dimmer travelling light through the attack and release too.
+    // The envelope still takes every core and halo to zero at both ends.
+    const afterglow = .49 * (1 - smooth(.51, .89, breath))
     for (let i = 0; i < lights.count; i++) {
-      const t = i / lights.count, phase = seconds * 5 + i * 2.4
-      pose.position.lerpVectors(player.songAt, target, t)
-      pose.position.x += Math.sin(phase) * .95
-      pose.position.z += Math.cos(phase) * .95
-      pose.position.y += .84 + .65 * Math.sin(phase * .76)
-      const pulse = Math.max(0, 1 - Math.abs(1.55 * age - t - .26) * 3)
-      pose.scale.setScalar((.028 + .105 * pulse) * Math.sin(age * Math.PI))
+      const t = (i + .5) / lights.count, phase = seconds * 5 + i * 2.4
+      const arc = Math.sin(t * Math.PI), u = t * fraction
+      // Sample at the final float32 coordinates, even along abrupt deck edges.
+      const bend = 2.1 * Math.sin(2 * Math.PI * t) * arc * fraction / 30
+      const px = Math.fround(start.x + dx * u - dz * bend + arc * .73 * Math.sin(phase))
+      const pz = Math.fround(start.z + dz * u + dx * bend + arc * .73 * Math.cos(phase))
+      const groundY = surface(px, pz)
+      pose.position.set(px, Math.max(groundY + 1.15, brow[i] + .55) + arc * 1.6 + .14 * (1 + Math.sin(phase * .76)), pz)
+      // Let the pulse recede into smaller sparks at the far tip of the arc.
+      const wave = Math.max(afterglow, 1 - Math.abs(1.55 * age - t - .26) * 3)
+      const pulse = THREE.MathUtils.lerp(wave, -.08, smooth(.77, .88, t))
+      pose.scale.setScalar((.095 + .145 * pulse) * breath)
       pose.updateMatrix()
       lights.setMatrixAt(i, pose.matrix)
     }

@@ -1,11 +1,12 @@
 import { postcardNames } from '../game/expedition'
 
-const poems = ['白帆折起一角夏天。', '雨停在蓝色的花心。', '一溪绿荫，转了又转。', '一瓣春天，落进热汤。', '晚山红，风有琉璃声。', '云走得慢，铃声先到家。', '一声鸥哨，掀起白浪的边。', '白帆搅动晴空，沙粒唱起了歌。']
+const poems = ['白帆折起一角夏天。', '雨停在蓝色的花心。', '一溪绿荫，转了又转。', '一瓣春天，落进热汤。', '晚山红，风有琉璃声。', '云走得慢，铃声先到家。', '一声鸥哨，掀起白浪的边。', '白帆搅动晴空，沙粒唱起了歌。', '雪落汤街，灯火一盏盏醒来。']
 const washes = [
   ['#6fbfd1','#ffe4aa','#168484','#506654'], ['#8da9d9','#ffedd6','#728cab','#235c66'],
   ['#acdbc3','#fff1b8','#5d9b77','#235d53'], ['#a2cadd','#ffe2dd','#dd8d9e','#705668'],
   ['#e6ab7e','#ffdf90','#c55834','#734337'], ['#739dc2','#ffdead','#6583a1','#314e66'],
   ['#5ea1be','#ffe5ad','#52969b','#304f5d'], ['#73b8c4','#fff1be','#b9964f','#825334'],
+  ['#40587e','#f5cbac','#608596','#444360'],
 ]
 
 function spread(count: number, paint: (index: number) => string) {
@@ -27,6 +28,28 @@ function motif(index: number, ink: string) {
       <path fill="${ink}" d="M103 89V79Q107 73 111 79V89Z"/>
       <path stroke="#fff9e1" fill="none" stroke-width="3" d="M0 109q12 8 24 2t22 5l36 3M122 116q16-5 33 3t36-2l48-5M49 132q35-9 58-2"/>
       ${spread(4, i => `<path transform="translate(${152 + 19*i} ${37 + (i*17)%41}) rotate(${-18+i*9})" fill="none" stroke="#ffffeb" stroke-width="2.7" d="M-10-3Q-4-5 0 1Q4-5 10-3"/>`)}`
+    case 8: return `<g data-postcard="ginzan">
+      <path fill="#e3ecf6" d="M0 80L39 42L61 57L87 23L131 61L161 35L240 76V101H0Z"/>
+      <path fill="#91a5c4" d="M0 83L39 54L56 64L76 49L94 62L123 46L148 62L162 54L240 81V108H0Z"/>
+      <path fill="#547492" d="M0 92H240V146H0Z"/>
+      <path fill="#e8f0fa" d="M0 89L111 94L59 146H0ZM240 86L141 95L191 146H240Z"/>
+      ${[0, 1].map(side => `<g transform="${side ? 'translate(240 5) scale(-1 1)' : 'translate(0 0)'}">
+        ${[0,1,2].map(i => `<g transform="translate(${77-i*40} ${66-i*17}) scale(${.5+i*.3})">
+          <path fill="${ink}" d="M0 0H60V67H0Z"/>
+          ${[0,1,2].map(f => `<g transform="translate(0 ${f*21})">
+            <path fill="#f6fcff" d="M-7 0L7-10H50L66 0L59 4L12 2Z"/>
+            ${spread(5,k => `<rect x="${k*11+4}" y="6" width="8" height="10" fill="${(i+f+k)%4 ? '#ffda87' : '#ce9564'}"/>`)}
+            <path d="M1 18H60M1 5H58" stroke="#995336" stroke-width="2"/>
+          </g>`).join('')}
+        </g>`).join('')}
+        <path d="M55 116V75H66" stroke="#51393a" fill="none" stroke-width="3"/>
+        <circle cx="66" cy="82" r="14" fill="#ffd479" opacity=".32"/><rect x="62" y="76" width="8" height="12" rx="2" fill="#fff1b6"/>
+        <path d="M74 119h16M80 126h14M68 135h13" stroke="#ffda8c" stroke-width="2"/>
+      </g>`).join('')}
+      <path d="M72 110Q120 82 171 110M72 102Q120 74 171 102" stroke="#a44834" stroke-width="4" fill="none"/>
+      <path d="M72 99Q120 71 171 99" stroke="#fffaf2" stroke-width="3" fill="none"/>
+      ${spread(62, i => `<circle cx="${(i*73)%238}" cy="${i*43%146}" r="${i%3*.45+.65}" opacity=".88" fill="#fff"/>`)}
+    </g>`
     case 7: return `<path fill="#ebc36c" d="M0 113Q70 89 164 94T240 107V146H0Z"/><path fill="#ffdf95" d="M0 138Q78 104 162 118L240 105V146H0Z"/>
       <path fill="#fff5d9" d="M117 103L126 48H155L165 103Z"/><path fill="#dbb880" d="M152 49L164 102 150 104 145 52Z"/>
       <path fill="${ink}" d="M117 51L141 28 164 51ZM135 104V91Q140 82 146 91V104Z"/>

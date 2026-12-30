@@ -1,14 +1,16 @@
 /**
  * Shared v2.6.0 contracts for Multi-Round Masterpiece Evolution:
- * - Alba-style Wildlife Photography Field Guide (8 live island species)
+ * - Alba-style Wildlife Photography Field Guide (11 live island species)
  * - Eastshade-style Scenic Photography Commissions (6 neighbor commissions)
  * - Unified Cloud Thermal & Creek/Sea Drift Fields (visual == physical)
- * - 4-Phase Summit Symphony Soundscape Integration (12 recorded summer voices)
+ * - 4-Phase Summit Symphony Soundscape Integration (14 seasonal recordings)
  * - Ceremonial Sound Recording, Photo Poses, and 4-Mood Daylight ('dawn' support)
  * Pure data and deterministic math — zero DOM or Three.js side effects.
  */
 
 import { CLOUD_THERMAL_ORBITS, cloudThermalPosition, type IslandId } from './v25Contracts'
+
+export type { IslandId } from './v25Contracts'
 
 export type WildlifeId =
   | 'tit'
@@ -19,6 +21,9 @@ export type WildlifeId =
   | 'butterfly'
   | 'crab'
   | 'firefly'
+  | 'monkey'
+  | 'sky_koi'
+  | 'origami'
 
 export interface WildlifeSpec {
   readonly id: WildlifeId
@@ -30,7 +35,7 @@ export interface WildlifeSpec {
 }
 
 /**
- * 8 Photographable Island Wildlife Species (Alba: A Wildlife Adventure tribute).
+ * Photographable Island Wildlife Species (Alba: A Wildlife Adventure tribute).
  * IDs match `expansionScene.ts` `liveSightings` 1-to-1.
  */
 export const WILDLIFE_SPECIES: readonly WildlifeSpec[] = [
@@ -53,7 +58,7 @@ export const WILDLIFE_SPECIES: readonly WildlifeSpec[] = [
   {
     id: 'calico',
     name: '午睡三花猫',
-    habitat: '青瓦邮便舍 · 幽泉秘湾',
+    habitat: '青瓦邮便舍 · 石垣茶席',
     island: 'main',
     note: '最懂得在木廊与暖石上挑阴凉位置的岛猫，听见鱼篓轻响时耳朵会悄悄抖两下。',
     radius: 0.65,
@@ -61,7 +66,7 @@ export const WILDLIFE_SPECIES: readonly WildlifeSpec[] = [
   {
     id: 'capybara',
     name: '汤烟水豚',
-    habitat: '樱见汤岛 · 山樱露天汤',
+    habitat: '吉野千本樱洲 · 山樱露天汤',
     island: 'spring',
     note: '常年泡在桧木暖泉里的温顺邻居，头顶偶尔落着樱瓣，呼气时水面会浮起一串慢悠悠的小泡。',
     radius: 0.9,
@@ -98,6 +103,9 @@ export const WILDLIFE_SPECIES: readonly WildlifeSpec[] = [
     note: '暮色与星夜苏醒的微光生灵，听见呼风哨与青芦苇笛时会同步明灭，连成引向秘处的星河。',
     radius: 1.8,
   },
+  { id: 'monkey', name: '温泉雪猴', habitat: '地狱谷 · 雪岩秘汤', island: 'winter', note: '雪花落在红脸颊上，很快化成水珠。', radius: .8 },
+  { id: 'sky_koi', name: '巡天云鲤', habitat: '银山上空 · 双鲤浮庭', island: 'winter', note: '鱼尾扫过云层，山坡上便游过一片影子。', radius: 10 },
+  { id: 'origami', name: '折纸引路风雀', habitat: '樱渠断桥 · 四时秘龛', island: 'spring', note: '纸翼顺风展开，偶尔停在苔石堆上回头等人。', radius: .48 },
 ] as const
 
 export type PhotoCommissionId =
@@ -137,29 +145,29 @@ export const PHOTO_COMMISSIONS: readonly PhotoCommissionSpec[] = [
     title: '海上望归檐',
     client: '松伯',
     request: '从栈桥远端或海面上回望青瓦邮便舍，替老邮差留一张归港第一眼看见的屋檐。',
-    target: { x: 0, y: 3.4, z: 45 },
+    target: { x: -26, y: 4.6, z: 540 },
     minDistance: 14,
     maxDistance: 82,
     selfRadius: 6.2,
-    minCameraZ: 58.5,
+    minCameraZ: 554,
   },
   {
     id: 'comm-cloud-sea',
     title: '云海见晴图',
     client: '墨墨',
-    request: '登上高处雾林或云台（海拔 105m 以上），拍下翻涌云带与远方海岛同框的辽阔景致。',
-    target: { x: -14, y: 24, z: 276 },
+    request: '登上高处雾林或云台（海拔 175m 以上），拍下翻涌云带与远方海岛同框的辽阔景致。',
+    target: { x: -60, y: 66, z: 1360 },
     minDistance: 140,
-    maxDistance: 620,
+    maxDistance: 3800,
     selfRadius: 18,
-    minCameraY: 105,
+    minCameraY: 175,
   },
   {
     id: 'comm-fish-school',
     title: '浅湾聚鱼影',
     client: '波波',
     request: '在清澈浅滩把自然游弋的鱼影收入取景框，帮波波记下今天鱼群聚拢的水湾。',
-    target: { x: 18, y: -0.25, z: 60 },
+    target: { x: -13, y: -0.25, z: 569 },
     minDistance: 2,
     maxDistance: 54,
     selfRadius: 4.5,
@@ -170,7 +178,7 @@ export const PHOTO_COMMISSIONS: readonly PhotoCommissionSpec[] = [
     title: '朝雾第一盏',
     client: '茶婶',
     request: '在朝雾清晓或盛夏晴昼，拍下石垣茶席与朱红野点伞迎着山风的茶烟。',
-    target: { x: 98, y: 37.8, z: -50 },
+    target: { x: 173, y: 63, z: 358 },
     minDistance: 3.5,
     maxDistance: 38,
     selfRadius: 4.1,
@@ -181,7 +189,7 @@ export const PHOTO_COMMISSIONS: readonly PhotoCommissionSpec[] = [
     title: '星拱流萤夜',
     client: '璃音',
     request: '待到暮色入夜、夏祭星宵流萤亮起时，拍下海蚀拱门与夜海流萤相映的夜色。',
-    target: { x: -72, y: 6.5, z: 125 },
+    target: { x: -240, y: 6.5, z: 711 },
     minDistance: 12,
     maxDistance: 58,
     selfRadius: 9.5,
@@ -194,7 +202,7 @@ export const PHOTO_COMMISSIONS: readonly PhotoCommissionSpec[] = [
     title: '暮海守灯人',
     client: '五郎',
     request: '在晚霞或星宵灯塔真正点亮之后，从外海或邻岸远眺白鸥灯台岛的守夜灯火。',
-    target: { x: -14, y: 42, z: 276 },
+    target: { x: -60, y: 74, z: 1360 },
     minDistance: 22,
     maxDistance: 340,
     selfRadius: 7.5,
@@ -225,10 +233,10 @@ export const BACKCOUNTRY_NOTES: readonly {
   readonly z: number
   readonly text: string
 }[] = [
-  { x: -146, z: -194, text: '【听风回音石】把耳朵贴在背风的苔石上，竟能听见云顶风铃在山腹里轻轻回响。' },
-  { x: 288, z: 228, text: '【枫岭旧竹帚】靠在石边的老竹帚柄上刻着一行小字：「扫完这一阵落叶，先等第五声铃落定再下山。」' },
-  { x: 346, z: -36, text: '【背风观鱼岩】潮水退到第三道礁痕时，飞鱼会顺着暖流在月光下连跃三次。' },
-  { x: -308, z: 198, text: '【后山落樱笺】不知是谁夹在树杈里的旧茶签：「山背面的风更慢些，适合把没写完的信留给明年春天。」' },
+  { x: -152, z: -991, text: '【听风回音石】把耳朵贴在背风的苔石上，竟能听见云顶风铃在山腹里轻轻回响。' },
+  { x: 1254, z: 362, text: '【枫岭旧竹帚】靠在石边的老竹帚柄上刻着一行小字：「扫完这一阵落叶，先等第五声铃落定再下山。」' },
+  { x: 1320, z: -585, text: '【背风观鱼岩】潮水退到第三道礁痕时，飞鱼会顺着暖流在月光下连跃三次。' },
+  { x: -1308, z: 485, text: '【后山落樱笺】不知是谁夹在树杈里的旧茶签：「山背面的风更慢些，适合把没写完的信留给明年春天。」' },
 ] as const
 
 /**
@@ -236,7 +244,7 @@ export const BACKCOUNTRY_NOTES: readonly {
  * and physical thermal lift ALWAYS tell the player the exact same truth (P0-07).
  */
 export function inThermalExclusionLane(x: number, z: number): boolean {
-  return Math.abs(x) < 36 && z > 65
+  return Math.abs(x + 26) < 25 && z > 548 && z < 858
 }
 
 /**
@@ -270,7 +278,7 @@ export function sampleCloudThermal(
 }
 
 /**
- * Gentle maritime tailwind & surface current corridors between the 5 islands
+ * Gentle maritime tailwind & surface current corridors between the six islands
  * (Europa / Abzû / Wind Waker sailing & Naiad floating feel).
  */
 export interface SeaCurrentSample {
@@ -280,10 +288,11 @@ export interface SeaCurrentSample {
 }
 
 const SEA_LANES = [
-  { label: '樱见暖潮带', ax: -24, az: 78, bx: -238, bz: 112, halfWidth: 32, speed: 2.3 },
-  { label: '红叶顺风水道', ax: 28, az: 76, bx: 248, bz: 108, halfWidth: 32, speed: 2.3 },
-  { label: '鸣砂信风带', ax: 118, az: -26, bx: 278, bz: -108, halfWidth: 34, speed: 2.5 },
-  { label: '白鸥归航潮', ax: -62, az: 235, bx: -8, bz: 78, halfWidth: 28, speed: 2.1 },
+  { label: '樱见暖潮带', ax: -35, az: 894, bx: -628, bz: 556, halfWidth: 32, speed: 2.3 },
+  { label: '红叶顺风水道', ax: 341, az: 823, bx: 771, bz: 918, halfWidth: 32, speed: 2.3 },
+  { label: '鸣砂信风带', ax: 600, az: -96, bx: 1096, bz: -351, halfWidth: 34, speed: 2.5 },
+  { label: '银山融雪潮', ax: 104, az: -296, bx: 430, bz: -132, halfWidth: 30, speed: 2.1 },
+  { label: '白鸥归航潮', ax: -120, az: 1160, bx: -132, bz: 880, halfWidth: 28, speed: 2.1 },
 ] as const
 
 export function sampleSeaCurrent(x: number, z: number): SeaCurrentSample | null {
@@ -304,7 +313,7 @@ export function sampleSeaCurrent(x: number, z: number): SeaCurrentSample | null 
 }
 
 /**
- * 4-Phase Summit Symphony Categorization for the 12 Recorded Summer Voices (P0-10).
+ * 4-Phase Summit Symphony Categorization for the 14 Seasonal Recordings (P0-10).
  * Maps recorded voice IDs into 4 poetic phases across the 13.5s summit ensemble climax!
  */
 export const SUMMIT_VOICE_PHASES: readonly {
@@ -315,7 +324,7 @@ export const SUMMIT_VOICE_PHASES: readonly {
   {
     startSec: 1.1,
     label: '海港潮音',
-    voiceIds: ['voice-harbor-bell', 'voice-spring-footbath', 'voice-reef-lighthouse'],
+    voiceIds: ['voice-harbor-bell', 'voice-spring-footbath', 'voice-winter-ginzan', 'voice-reef-lighthouse'],
   },
   {
     startSec: 4.0,
@@ -325,7 +334,7 @@ export const SUMMIT_VOICE_PHASES: readonly {
   {
     startSec: 7.2,
     label: '幽谷溪轮与暖泉',
-    voiceIds: ['voice-mill-wheel', 'voice-waterfall-veil', 'voice-spring-onsen'],
+    voiceIds: ['voice-mill-wheel', 'voice-waterfall-veil', 'voice-spring-onsen', 'voice-winter-monkey'],
   },
   {
     startSec: 10.1,

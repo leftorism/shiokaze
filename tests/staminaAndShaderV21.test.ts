@@ -15,7 +15,7 @@ import { gouache, setGouacheAtlas, ShadowCamera, swayDepthMaterial } from '../sr
 import { travelMap, updateTravelHud } from '../src/ui/journal'
 import { StaminaWheel } from '../src/ui/staminaWheel'
 import { placeGLBInstancedFlora } from '../src/world/glbSceneUpgrade'
-import { FOG_LINE, islandIds, islands, registerTrunks } from '../src/world/archipelagoV2'
+import { islandIds, islands, registerTrunks } from '../src/world/archipelagoV2'
 import { daylightSkyGLSL } from '../src/world/daylightMoods'
 import { sampleEcology } from '../src/world/ecologyField'
 import { skyline } from '../src/world/landscape'
@@ -249,11 +249,11 @@ describe('风绒体力双显示', () => {
     expect(host.querySelectorAll('.frozen')).toHaveLength(1)
   })
 
-  it('空白档只标主岛，踏足后才在薄雾处标记岛名', () => {
+  it('空白档只标春洲，踏足后才在薄雾处标记岛名', () => {
     const j = new Expedition(new PlayerPhysics())
     for (const id of islandIds) {
       const svg = travelMap(j)
-      expect(svg.includes(islands[id].name)).toBe(id === 'main')
+      expect(svg.includes(islands[id].name)).toBe(id === 'spring')
       j.visited.add(id)
       expect(travelMap(j)).toContain(islands[id].name)
     }
@@ -423,10 +423,10 @@ describe('山坡连续行走、抓握与暖身', () => {
     expect(p.fluff).toBe(0)
   })
 
-  it('雾中风绒全冻结，斜推到坡脚后只沿壁移动，不反复上蹭回滑', () => {
-    const y = FOG_LINE + 5
-    const p = new PlayerPhysics({ ...start, y, z: start.z + .7 },
-      (_, z) => y + Math.max(0, start.z - z) * grade(52))
+  it('冬洲霜线之上风绒全冻结，斜推到坡脚后只沿壁移动，不反复上蹭回滑', () => {
+    const y = 195
+    const p = new PlayerPhysics({ x:-40,y,z:-1200+.7 },
+      (_, z) => y + Math.max(0,-1200-z)*grade(52))
     p.dew = p.capacity
     const input = { ...uphill, right: .6 }
     for (let frame = 0; frame < 1 / STEP; frame++) p.step(STEP, input)
@@ -439,19 +439,20 @@ describe('山坡连续行走、抓握与暖身', () => {
     expect(p.fluff).toBe(0)
   })
 
-  it('暖身在雾线以上清露并保持满风绒，到期恢复凝露与攀爬消耗', () => {
-    const y = FOG_LINE + 5
-    const p = new PlayerPhysics({ ...start, y }, (_, z) => y + (start.z - z) * grade(52))
-    p.capacity = 3
-    p.fluff = 0
+  it('冬洲暖盾清除凝露但攀岩仍耗体，过期后重新结霜', () => {
+    const y = 195
+    const p = new PlayerPhysics({x:-40,y,z:-1200}, (_,z)=>y+(-1200-z)*grade(52))
+    p.capacity = p.fluff = 6
     p.dew = 2
     p.warmShield = 3 + STEP / 2
     for (let frame = 0; frame < 3 / STEP; frame++) {
       p.step(STEP, uphill)
       expect(p.dew).toBe(0)
-      expect(p.fluff).toBe(p.capacity)
+    expect(p.available).toBe(p.capacity)
     }
     expect(p.mode).toBe('climb')
+    expect(p.fluff).toBeLessThan(p.capacity)
+    expect(p.fluff).toBeGreaterThan(0)
     expect(p.warmShield).toBeCloseTo(STEP / 2, 8)
     p.step(STEP, uphill)
     expect(p.warmShield).toBe(0)
@@ -664,45 +665,26 @@ describe('水粉图集、接地与材质兼容性', () => {
     }
   })
 
-  it('每片夏云都宽展贴近凝结层，云肩宽阔且中高部没有成片下陷的法线', () => {
-    const sky = new THREE.Group()
+  it('十八组远山云团环绕六洲之外，表面法向单位化且朝外', () => {
+    const sky=new THREE.Group()
     skyline(sky)
-    expect(sky.children.length).toBeGreaterThan(0)
-    for (const cloud of sky.children as THREE.Mesh[]) {
-      const geo = cloud.geometry, p = geo.attributes.position
-      // Each bank should be a single shell with no tunnels between lobes.
-      // On a closed triangular manifold 2E = 3F, so V - E + F = V - F/2.
-      expect(p.count - geo.index!.count / 6).toBe(2)
-      geo.computeBoundingBox()
-      const box = geo.boundingBox!, height = box.max.y - box.min.y
-      const centre = box.getCenter(new THREE.Vector3())
-      const tangent = new THREE.Vector3(centre.z, 0, -centre.x).normalize()
-      const width = new THREE.Box2(), point = new THREE.Vector2()
-      const shelf = new THREE.Box2(), shoulder = new THREE.Box2()
-      const normal = new THREE.Vector3()
-      let upper = 0, down = 0, unitError = 0
-      for (let i = 0; i < p.count; i++) {
-        const level = (p.getY(i) - box.min.y) / height
-        normal.fromBufferAttribute(geo.attributes.normal, i)
-        unitError = Math.max(unitError, Math.abs(normal.length() - 1))
-        if (level > .35) {
-          upper++
-          if (normal.y < -.15) down++
-        }
-        point.set(p.getX(i) * tangent.x + p.getZ(i) * tangent.z, level)
-        width.expandByPoint(point)
-        if (level < .2) shelf.expandByPoint(point)
-        if (level > .5) shoulder.expandByPoint(point)
-      }
-      const span = width.max.x - width.min.x
-      expect(span / height).toBeGreaterThanOrEqual(1.8)
-      expect(span / height).toBeLessThanOrEqual(2.6)
-      expect(shelf.max.x - shelf.min.x).toBeGreaterThan(.9 * span)
-      expect(shoulder.max.x - shoulder.min.x).toBeGreaterThan(.5 * span)
-      expect(unitError).toBeLessThan(1e-5)
-      expect(down / upper).toBeLessThan(.01)
-      geo.dispose()
+    expect(sky.children).toHaveLength(18*7)
+    for(const cloud of sky.children as THREE.Mesh[]) {
+      expect(Math.hypot(cloud.position.x,cloud.position.z)).toBeCloseTo(5400)
+      expect(cloud.position.y).toBeGreaterThanOrEqual(110)
+      expect(cloud.position.y).toBeLessThanOrEqual(230)
+      expect(Math.min(...cloud.scale.toArray())).toBeGreaterThan(100)
+      expect(cloud.geometry.attributes.position.count).toBeGreaterThan(300)
     }
+    const g=(sky.children[0] as THREE.Mesh).geometry
+    const p=new THREE.Vector3(), normal=new THREE.Vector3()
+    let error=0
+    for(let i=0;i<g.attributes.position.count;i++){
+      p.fromBufferAttribute(g.attributes.position,i)
+      normal.fromBufferAttribute(g.attributes.normal,i)
+      error=Math.max(error,Math.abs(normal.length()-1),Math.abs(normal.dot(p)-1))
+    }
+    expect(error).toBeLessThan(1e-5)
   })
 
   it('木条棱边、掠射面和远景抑制浮雕，九点比较滤波不随阴影纹素跳转', () => {
@@ -729,8 +711,8 @@ describe('水粉图集、接地与材质兼容性', () => {
   it('港湾同一离岸距离的湿沙有扇贝起伏，干湿两端都保留蜜沙色', () => {
     // Sample parallel to the real contour. B/R cancels the common patch brightness.
     const middle: number[] = []
-    for (let x = -12; x <= 12; x += .5) {
-      let z = 60
+    for (let x=-40;x<=-13;x+=.5) {
+      let z=554
       for (const d of [0, 1.55, 4]) {
         for (let i = 0; i < 4; i++) z += sampleEcology(x, z).coastDistance - d
         const { coastDistance, groundPigment: [r, g, b] } = sampleEcology(x, z)
@@ -818,7 +800,7 @@ describe('水粉图集、接地与材质兼容性', () => {
     }
   })
 
-  it('实载九库区分静态根部、悬挂和动态件，灯果与船体继续引用原单例', () => {
+  it('实载十库区分静态根部、悬挂和动态件，灯果与船体继续引用原单例', () => {
     const plain = gouache(0xffffff, 'painted')
     for (const library of libraries) {
       const scene = model(library, 'Scene')
@@ -831,7 +813,12 @@ describe('水粉图集、接地与材质兼容性', () => {
           return
         }
         const moving = ['GreatBell', 'Waterwheel', 'ShishiOdoshiPivot'].includes(node.parent!.name)
-        const grounded = !moving && (library === 'flora' || (library === 'landmarks' && asset.name !== 'EdoChime') ||
+        const planted=['CC0_AlpineBoulder','CC0_SeaStackRock','CC0_GorgeCliffRock','CC0_HollowSecretTrunk',
+          'CC0_JuhyoSnowPine','CC0_AncientMotherBough','CC0_ForestFern','CC0_GinzanGasLamp','WindDewNook',
+          'GreatSeaTorii','GinzanBathhouse','GasshoWatermill','PetalWindmill','WisteriaPergola','SanctuaryTemple']
+        const grounded = !moving && (library === 'flora' ||
+          (library === 'sanctuary' && node.parent===asset && planted.includes(asset.name)) ||
+          (library === 'landmarks' && asset.name !== 'EdoChime') ||
           (library === 'architecture' && asset.name !== 'NodateParasol' && node.name !== 'MillCurrent'))
         expect(material.defines.GROUND_BLEND, node.name).toBe(grounded ? 1 : undefined)
         expect(material.uniforms.gouacheAtlas, node.name).toBe(plain.uniforms.gouacheAtlas)
@@ -842,11 +829,11 @@ describe('水粉图集、接地与材质兼容性', () => {
       expect((model(library, name) as THREE.Mesh).material).toBe(plain)
   })
 
-  it('森林实例化更换材质后，树、灌木和岩石仍保留接地标记，动态道具没有标记', { timeout: 30000 }, () => {
+  it('森林实例化更换材质后，树、灌木和茶垄仍保留接地标记，动态道具没有标记', { timeout: 30000 }, () => {
     const plain = gouache(0xffffff, 'painted')
     try {
       const batches = placeGLBInstancedFlora(new THREE.Scene(), model)
-      for (const name of ['SummerCamphorA', 'LushShrub', 'MossRock']) {
+      for (const name of ['SummerCamphorA', 'HydrangeaBush', 'TeaHedge']) {
         const batch = batches.find(mesh => mesh.name === name)!
         const marker = batch.geometry.getAttribute('floraRoot')
         expect(marker.count).toBe(batch.geometry.getAttribute('position').count)
@@ -854,16 +841,8 @@ describe('水粉图集、接地与材质兼容性', () => {
         const material = batch.material as THREE.ShaderMaterial
         expect(material.uniforms.gouacheAtlas).toBe(plain.uniforms.gouacheAtlas)
         expect(material.vertexShader).toContain('if (floraRoot > .5) vRawLocalY = rawLocalY')
-        if (name === 'MossRock') {
-          expect(material).toBe(plain)
-          expect(material.defines.LEAF_LIGHTING).toBeUndefined()
-          expect(material.uniforms.sway.value).toBe(0)
-        } else {
-          expect(material.defines.LEAF_LIGHTING).toBe(1)
-          if (name === 'LushShrub') expect(material.uniforms).toMatchObject({
-            sway: { value: .14 }, swayStart: { value: .18 }, swayHeight: { value: 1.05 },
-          })
-        }
+        expect(material.defines.LEAF_LIGHTING).toBe(1)
+        expect(material.uniforms.sway.value).toBeGreaterThan(0)
       }
       const shell = model('props', 'PuffFruit_Pigment') as THREE.Mesh
       expect(shell.geometry.hasAttribute('floraRoot')).toBe(false)
@@ -922,7 +901,7 @@ describe('水粉图集、接地与材质兼容性', () => {
     }
   })
 
-  it('半分辨率镜像保持相机俯仰、材质和可见性，统计与主画面分开，失效时撤销倒影', async () => {
+  it('限幅镜像保持相机俯仰、材质和可见性，统计与主画面分开，失效时撤销倒影', async () => {
     vi.resetModules()
     vi.stubGlobal('innerWidth', 1920)
     vi.stubGlobal('innerHeight', 1080)
@@ -1004,7 +983,7 @@ describe('水粉图集、接地与材质兼容性', () => {
       const draw = () => pixels.draw(scene, camera, focus)
       draw()
       expect(passes).toEqual(['shadow', 'shadow', 'mirror', 'main', 'post'])
-      expect(mirrorTarget).toMatchObject({ width: 960, height: 540 })
+      expect(mirrorTarget).toMatchObject({ width: 768, height: 432 })
       expect(seaReflection.value).toBe(mirrorTarget!.texture)
       expect(seaReflection.value).toMatchObject({ minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter })
       expect(seaReflectionStrength.value).toBe(1)
@@ -1012,7 +991,7 @@ describe('水粉图集、接地与材质兼容性', () => {
         reflectionCalls: 3, reflectionTriangles: 6, mainCalls: 5, mainTriangles: 10, postCalls: 1, postTriangles: 2 })
       pixels.resize(1)
       draw()
-      expect(mirrorTarget).toMatchObject({ width: 960, height: 540 })
+      expect(mirrorTarget).toMatchObject({ width: 768, height: 432 })
       const sea = new THREE.Mesh(new THREE.PlaneGeometry(10, 10))
       sea.userData.isSeaSurface = sea.userData.noReflect = true
       sea.position.set(0, 0, 100)

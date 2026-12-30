@@ -1,6 +1,6 @@
 import * as THREE from 'three'
 import type { PlayerPhysics } from '../player/playerPhysics'
-import { buildings, homewardRings, islandIds, islands, smooth } from '../world/archipelagoV2'
+import { buildings, docks, homewardRings, islandIds, islands, neighbors, smooth } from '../world/archipelagoV2'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { beam, group, oval, seeded } from '../world/model'
 import { gouache, noiseGLSL } from '../render/pixelRenderer'
@@ -127,6 +127,13 @@ export function aura(color: number, radius: number) {
   return halo
 }
 
+// The pier and Songbo's door are separate arrival points. Start dimming
+// at 60 m while keeping the last elevated hoop legible from the air.
+export function homewardLight(p: PlayerPhysics) {
+  const range = (at: typeof docks[number]['bell']) => Math.hypot(p.x - at.x, p.y - at.y, p.z - at.z)
+  return smooth(9, 60, Math.min(range(docks[0].bell), range(neighbors.松伯)))
+}
+
 /** The world owns beacon visibility and placement. Keep progress local to this
  * scene and use one travelling wash plus one instanced stream for all five. */
 export function homewardGuidance(scene: THREE.Scene) {
@@ -150,6 +157,15 @@ export function homewardGuidance(scene: THREE.Scene) {
     halo.visible = petals.visible = false
     if (!beacons[0]?.visible) { next = 0; burstAt = -Infinity; return }
     if (inTrial) return
+    const light = homewardLight(player)
+    // World scenery refreshes the two translucent washes before this pass.
+    if (light < 1) for (const beacon of beacons) {
+      if (!(beacon instanceof THREE.Mesh)) continue
+      beacon.material.opacity *= light
+      const [glow, bell] = beacon.children
+      if (glow instanceof THREE.Mesh) glow.material.opacity *= light
+      if (bell) bell.scale.multiplyScalar(light)
+    }
     const gliding = player.mode === 'glide'
     const ring = homewardRings[next]
     if (gliding && ring && Math.hypot(player.x - ring.x, player.y + .8 - ring.y, player.z - ring.z) <= 8.5) {
@@ -162,20 +178,21 @@ export function homewardGuidance(scene: THREE.Scene) {
       if (halo.parent !== active) active.add(halo)
       halo.visible = true
       halo.material.uniforms.flow.value = seconds * 3.4
-      halo.material.uniforms.strength.value = 1.15 + .28 * Math.sin(seconds * 4.6)
+      halo.material.uniforms.strength.value = light * (1.15 + .28 * Math.sin(seconds * 4.6))
       halo.scale.setScalar(1.04 + .042 * Math.sin(seconds * 3))
     }
     const age = (seconds - burstAt) / 1.15
     let count = 0
     const put = (i: number, size: number) => {
       pose.rotation.set(.84 * Math.sin(seconds * 4 + i), i + seconds * 2, i * 2.4 + seconds * 3)
-      pose.scale.set(size * .65, size, size)
+      pose.scale.set(size * .65, size, size).multiplyScalar(light)
       pose.updateMatrix()
       petals.setMatrixAt(count++, pose.matrix)
     }
-    if (gliding && active?.visible) {
+    const landing = next === homewardRings.length && seconds - burstAt < 2.8 ? docks[0].bell : undefined
+    if (gliding && (active?.visible || landing)) {
       from.set(player.x, player.y + .8, player.z)
-      to.copy(homewardRings[next])
+      to.copy(landing ?? homewardRings[next])
       const fraction = Math.min(1, 43 / Math.max(1, from.distanceTo(to)))
       for (let i = 0; i < 20; i++) {
         const t = (i / 20 + seconds * .38) % 1, a = i * 2.4 + seconds * 1.8
@@ -196,7 +213,7 @@ export function homewardGuidance(scene: THREE.Scene) {
       }
     }
     petals.count = count
-    petals.visible = count > 0
+    petals.visible = count > 0 && light > 0
     if (count) petals.instanceMatrix.needsUpdate = true
   }
   update.reset = () => {

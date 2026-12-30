@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import * as THREE from 'three'
 import { joint, libraries, model } from '../src/render/models'
 import { isTraveler } from '../src/game/expedition'
+import { KIYOMIZU_STAGE_DECK, MIRROR_CAUSEWAY, RESONANCE_CHIME_RINGS, SANCTUARY_MODEL_NODES, SKY_KOI_ORBITS } from '../src/game/v30Contracts'
 import { islanders, residentModels, residentNames, residentSites } from '../src/entities/npcs'
 import { sugarGliderAvatar } from '../src/player/sugarGliderAvatar'
 import { PlayerPhysics } from '../src/player/playerPhysics'
@@ -11,8 +12,8 @@ import { batch, cluster } from '../src/world/model'
 import { createGLBPropsFactory, glbLibraries } from '../src/world/glbSceneUpgrade'
 
 describe('Blender GLB → 水粉着色器', () => {
-  it('九库保留顶点色，透明件和小道具不进阴影层', () => {
-    expect(libraries).toEqual(['hefeng', 'post_skiff', 'landmarks', 'neighbors', ...glbLibraries, 'expansion'])
+  it('十库保留顶点色，透明件和小道具不进阴影层', () => {
+    expect(libraries).toEqual(['hefeng', 'post_skiff', 'landmarks', 'neighbors', ...glbLibraries, 'expansion', 'sanctuary'])
     const glass = new Set<string>()
     for (const library of libraries) {
       const scene = model(library, 'Scene')
@@ -38,7 +39,10 @@ describe('Blender GLB → 水粉着色器', () => {
           while (asset.parent && asset.parent !== scene) asset = asset.parent
           const caster = ['hefeng', 'post_skiff', 'neighbors'].includes(library) ||
             (library === 'expansion' && !!asset.getObjectByName(asset.name + 'Head')) ||
-            ['Torii', 'Belfry', 'PostOffice', 'TownInn', 'FisheryHouse', 'WatermillHouse', 'OnsenRyokan', 'GlassWorkshop', 'Lighthouse', 'TaikoBridge', 'Waterwheel', 'MillAqueduct', 'SeaArch', 'FishingSkiff'].includes(asset.name)
+            ['Torii', 'Belfry', 'PostOffice', 'TownInn', 'FisheryHouse', 'WatermillHouse', 'OnsenRyokan', 'GlassWorkshop',
+              'Lighthouse', 'TaikoBridge', 'Waterwheel', 'MillAqueduct', 'SeaArch', 'FishingSkiff', 'GreatSeaTorii',
+              'KiyomizuStage', 'GinzanBathhouse', 'GasshoWatermill', 'PetalWindmill', 'WisteriaPergola',
+              'SkyRuinIsland', 'SanctuaryTemple'].includes(asset.name)
           expect(node.layers.isEnabled(1), name).toBe(caster)
         }
       })
@@ -46,6 +50,85 @@ describe('Blender GLB → 水粉着色器', () => {
     }
     expect(glass).toEqual(new Set(['EdoChime_Glass', 'GlassWorkshop_Glass', 'Lighthouse_Glass',
       'OnsenRyokan_Glass', 'ShishiOdoshi_Glass', 'HinokiBath_Glass', 'SeaGlass_Glass', 'DriftBottle_Glass']))
+  })
+
+  it('神域库的 22 个独立根节点与契约一致，动画支点可单独克隆', () => {
+    const scene = model('sanctuary', 'Scene')
+    expect(scene.children).toHaveLength(22)
+    expect(scene.children.map(node => node.name)).toEqual(SANCTUARY_MODEL_NODES)
+    for (const name of SANCTUARY_MODEL_NODES) {
+      const source = joint(scene, name)
+      expect(source.parent).toBe(scene)
+      const copy = model('sanctuary', name)
+      expect(copy.parent).toBeNull()
+      expect(new THREE.Box3().setFromObject(copy, true).isEmpty(), name).toBe(false)
+      copy.traverse(node => {
+        if (!(node instanceof THREE.Mesh)) return
+        const position = node.geometry.getAttribute('position')
+        expect(node.geometry.getAttribute('uv').count, node.name).toBe(position.count)
+        expect(node.geometry.getAttribute('normal').count, node.name).toBe(position.count)
+        expect(node.geometry.index.count, node.name).toBeGreaterThan(0)
+      })
+    }
+    for (const [parent, children] of Object.entries({
+      PetalWindmill: ['PetalWheel'], SkyRuinIsland: ['AstrolabeRing'], SanctuaryTemple: ['SanctuaryBell'],
+      SkyKoiSpirit: ['SkyKoiHead', 'SkyKoiMid'], SkyKoiMid: ['SkyKoiTail', 'SkyKoiFinL', 'SkyKoiFinR'],
+      OrigamiGuideBird: ['OrigamiBody'], OrigamiBody: ['OrigamiWingL', 'OrigamiWingR'],
+    })) {
+      for (const name of children) {
+        const pivot = joint(scene, name)
+        expect(pivot.parent?.name).toBe(parent)
+        expect(joint(pivot, name + '_Pigment')).toBeInstanceOf(THREE.Mesh)
+        const copy = model('sanctuary', parent)
+        joint(copy, name).rotation.z = .35
+        expect(pivot.rotation.z).toBeCloseTo(0)
+      }
+    }
+    const material = (name: string) =>
+      (joint(scene, name) as THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>).material
+    for (const name of ['CC0_GinzanGasLamp', 'GinzanBathhouse', 'WisteriaPergola', 'WindDewNook'])
+      expect(material(name + '_PigmentGlow').uniforms.emissive.value.r, name).toBeCloseTo(.52)
+    expect(material('PetalWindmill_Pigment').defines.GROUND_BLEND).toBe(1)
+    for (const name of ['PetalWheel', 'KiyomizuStage', 'SkyRuinIsland', 'SanctuaryBell', 'SkyKoiTail', 'OrigamiWingR'])
+      expect(material(name + '_Pigment').defines.GROUND_BLEND, name).toBeUndefined()
+  })
+
+  it('神域库按米对齐镜海净空、悬台、浮岛、云鲤和风雀', () => {
+    const scene = model('sanctuary', 'Scene')
+    scene.updateMatrixWorld(true)
+    const bounds = (name: string) => new THREE.Box3().setFromObject(joint(scene, name), true)
+    const height = (name: string, x: number, from: number, direction: number) =>
+      new THREE.Raycaster(new THREE.Vector3(x, from, 0), new THREE.Vector3(0, direction, 0))
+        .intersectObject(joint(scene, name), true)[0]?.point.y
+    const gate = MIRROR_CAUSEWAY.torii
+    expect(bounds('GreatSeaTorii').max.y).toBeCloseTo(gate.height)
+    expect(bounds('GreatSeaTorii').min.y).toBeLessThan(0)
+    for (const x of [-5, 0, 5]) expect(height('GreatSeaTorii', x, 0, 1)).toBeCloseTo(gate.clearHeight)
+    for (const x of [-gate.pillarHalfSpan, gate.pillarHalfSpan])
+      expect(height('GreatSeaTorii', x, -4, 1)).toBeLessThan(0)
+    const ring = RESONANCE_CHIME_RINGS.find(site => site.x === gate.x && site.z === gate.z)!
+    const hoop = bounds('ResonanceBellRing')
+    const scale = ring.radius / 6.68
+    expect(Math.max(-hoop.min.x, hoop.max.x) * scale).toBeLessThan(gate.pillarHalfSpan - gate.pillarRadius)
+    expect(ring.y + hoop.max.y * scale).toBeLessThan(gate.clearHeight)
+    const bell = bounds('SanctuaryBell')
+    for (const side of [-1, 1]) {
+      for (const x of [bell.min.x, 0, bell.max.x]) {
+        const ray = new THREE.Raycaster(new THREE.Vector3(x, 4, side * 12), new THREE.Vector3(0, 0, -side))
+        expect(ray.intersectObject(joint(scene, 'SanctuaryTemple_Pigment'))).toHaveLength(0)
+      }
+    }
+    const stage = bounds('KiyomizuStage')
+    expect(stage.max.x).toBeCloseTo(KIYOMIZU_STAGE_DECK.halfWidthX)
+    expect(stage.max.z).toBeCloseTo(KIYOMIZU_STAGE_DECK.halfDepthZ)
+    expect(stage.min.y).toBeCloseTo(-18)
+    expect(height('KiyomizuStage', 0, 2, -1)).toBeCloseTo(0)
+    expect(height('SkyRuinIsland', 9.8, 2, -1)).toBeCloseTo(0)
+    expect(bounds('SkyKoiSpirit').getSize(new THREE.Vector3()).z).toBeCloseTo(SKY_KOI_ORBITS[0].lengthMeters, 0)
+    expect(bounds('SkyKoiHead').min.z).toBeLessThan(-12)
+    expect(bounds('SkyKoiTail').max.z).toBeGreaterThan(12)
+    expect(bounds('OrigamiGuideBird').getSize(new THREE.Vector3()).x).toBeCloseTo(.85 * 1.45)
+    expect(bounds('WindDewNook').max.y).toBeCloseTo(1.1, 1)
   })
 
   it('植物库包含二十一种独立原型，地表草本保留入土段和轻量面数', () => {

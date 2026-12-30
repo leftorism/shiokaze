@@ -15,21 +15,20 @@ import { idle, PlayerPhysics } from '../src/player/playerPhysics'
 import { anchor, arch, bridges, DECK, docks, onPier, seaGate, spawn, waterfallTiers } from '../src/world/islandLayout'
 import { distance, islands, LIMIT, terrainHeight, terraces } from '../src/world/islandTerrain'
 
-const south = Math.PI
 const walker = (x: number, z: number, yaw = 0): Angler => ({ ...anchor(x, z), yaw, mode: 'walk' })
 const pier = (index: number) => {
   const dock = docks[index]
-  return walker(dock.x, dock.end, dock.direction === 1 ? south : 0)
+  return walker(dock.x, dock.end - 8, Math.PI / 2)
 }
-const port = walker(0, docks[0].end - 8, Math.PI / 2)
-const pool = walker(bridges[0].x, bridges[0].z, south)
-const north = walker(0, -284)
+const port = walker(docks[1].x, docks[1].end - 8, Math.PI / 2)
+const pool = walker(bridges[0].x, bridges[0].z, Math.PI / 2)
+const north = walker(18, 13)
 const boat = (x: number, z: number, speed = 0): Angler => ({ x, z, y: boatDeck, yaw: 0, mode: 'boat', boat: { speed } })
-const torii = boat(seaGate.x, seaGate.z + 7.5)
+const torii = { ...boat(seaGate.x, seaGate.z), yaw: Math.PI / 2 }
 const stoneArch = boat(arch.x, arch.z + 7.5)
 const reef = boat(islands.reef.x, islands.reef.z + islands.reef.radius + 20)
-const reefShallows = { x: islands.reef.x, z: islands.reef.z + islands.reef.radius + 4 }
-const channel = boat(-210, 380)
+const reefShallows = { x: -81, z: 1525 }
+const channel = boat(-800, 1250)
 const species = (id: GyotakuId) => GYOTAKU_SPECIES.find(entry => entry.id === id)!
 function album(kinds: number) {
   const records: GyotakuRecords = {}
@@ -75,24 +74,24 @@ describe('向面前 2.5 至 7.5 米的水面抛竿', () => {
     expect(game.phase).toBe('idle')
   })
 
-  it('汐见海岸及四座栈桥都落在真正的海面，绝不把桥面下的海底当成落点', () => {
-    for (const player of [walker(10, 58, south), port, pier(0), pier(1), pier(2), pier(3)]) {
+  it('汐见海岸及五座栈桥都落在真正的海面，绝不把桥面下的海底当成落点', () => {
+    for (const player of [port, pier(0), pier(1), pier(2), pier(4), pier(5)]) {
       const target = findCastTarget(player)!
       expect(distance(player, target)).toBeGreaterThanOrEqual(2.5)
-      expect(distance(player, target)).toBeLessThanOrEqual(7.5)
+      expect(distance(player, target)).toBeLessThanOrEqual(7.5 + 1e-10)
       expect(target.y).toBe(0)
       expect(terrainHeight(target.x, target.z)).toBeLessThan(-.35)
       expect(docks.some(dock => onPier(dock, target.x, target.z))).toBe(false)
     }
-    expect([0, 1, 2, 3].map(i => findCastTarget(pier(i))!.island)).toEqual(['main', 'spring', 'autumn', 'east'])
-    expect([1, 2, 3].map(i => findCastTarget(pier(i))!.area)).toEqual(['spring', 'autumn', 'east'])
-    expect(findCastTarget({ ...port, yaw: Math.PI / 2 })!.x).toBeCloseTo(7.5)
+    expect([0, 1, 2, 4, 5].map(i => findCastTarget(pier(i))!.island)).toEqual(['spring', 'main', 'autumn', 'reef', 'east'])
+    expect([0, 2, 5].map(i => findCastTarget(pier(i))!.area)).toEqual(['spring', 'autumn', 'east'])
+    expect(findCastTarget({ ...port, yaw: Math.PI / 2 })!.x).toBeGreaterThan(port.x + 7)
   })
 
   it('东岛近海可钓，岚岛钓台从入口到台端都能抛入深水，六拓后解锁龙鱼', () => {
-    const target = findCastTarget(pier(3), 'sunset')!
+    const target = findCastTarget(pier(5), 'sunset')!
     expect(eligibleGyotakuSpecies(target).map(s => s.id)).toEqual(['aji', 'seahorse'])
-    const east = findCastTarget(boat(336, -154))!
+    const east = findCastTarget({ ...boat(1472, -680), yaw: -Math.PI / 2 })!
     expect(east.area).toBe('east')
     expect(eligibleGyotakuSpecies(east)[0].id).toBe('ribbon')
     const { x, z, halfLength } = fishingPlatform
@@ -108,7 +107,7 @@ describe('向面前 2.5 至 7.5 米的水面抛竿', () => {
   })
 
   it('竹溪桥、潭岸和瀑布下方都能钓到高于海平面的淡水，水车台地不算清潭', () => {
-    for (const player of [pool, walker(-110, -90)]) {
+    for (const player of [pool, walker(696, 412)]) {
       const target = findCastTarget(player)!
       expect(target.area).toBe('pool')
       expect(target.y).toBe(terraces.pool[2])
@@ -122,7 +121,7 @@ describe('向面前 2.5 至 7.5 米的水面抛竿', () => {
   })
 
   it('可直接接入 PlayerPhysics，邮船前进、倒车或重新开航时不许拖钓', () => {
-    const player = new PlayerPhysics({ x: 1.8, y: DECK, z: docks[0].berth.z })
+    const player = new PlayerPhysics({ x: docks[0].x + 1.8, y: DECK, z: docks[0].berth.z })
     expect(player.boardBoat()).toBe(false)
     player.tools.sailboat = true
     expect(player.boardBoat()).toBe(true)
@@ -243,7 +242,7 @@ describe('十景生态、冠冕与离岛鱼拓', () => {
     const { game, events } = setup(0)
     const route: [Angler, AnglingMood, GyotakuId][] = [
       [port, 'day', 'aji'], [stoneArch, 'day', 'tai'], [pool, 'day', 'yamame'],
-      [pier(1), 'day', 'koi'], [pier(2), 'day', 'ayu'], [north, 'day', 'moss'],
+      [pier(0), 'day', 'koi'], [pier(2), 'day', 'ayu'], [north, 'day', 'moss'],
       [channel, 'day', 'ribbon'], [reef, 'sunset', 'seahorse'], [port, 'night', 'jelly'],
       [torii, 'day', 'dragon'],
     ]
@@ -308,7 +307,7 @@ describe('十景生态、冠冕与离岛鱼拓', () => {
     expect(recordGyotaku(records, koi, 62.4).newBest).toBe(false)
     expect(records.koi).toEqual({ count: 4, maxCm: 62.4 })
     const restored = new AnglingController({ records: serializeGyotakuRecords(records), random: () => 1 })
-    const best = fish(restored, pier(1))
+    const best = fish(restored, pier(0))
     expect(best.cm).toBe(koi.maxCm)
     expect(islandPrintCount(restored.records)).toBe(2)
     expect(records.koi?.count).toBe(4)
@@ -387,7 +386,7 @@ describe('存档、印版与 Three.js 挂载', () => {
     const { controller, rig } = system
     const start = rig.root.children.length
     const trip: [Angler, AnglingMood][] = [
-      [port, 'day'], [torii, 'day'], [pool, 'day'], [pier(1), 'day'], [pier(2), 'day'],
+      [port, 'day'], [torii, 'day'], [pool, 'day'], [pier(0), 'day'], [pier(2), 'day'],
       [north, 'day'], [reef, 'day'], [channel, 'sunset'], [port, 'night'], [torii, 'day'], [port, 'day'],
     ]
     for (const [player, mood] of trip) {

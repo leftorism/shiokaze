@@ -2,16 +2,54 @@ import { neighborsBook } from '../game/dialogue'
 import type { Expedition } from '../game/expedition'
 import { SOUND_POSTCARDS, type MotionCueEvent, type SoundPostcardSpec } from '../game/v25Contracts'
 import { SUMMIT_VOICE_PHASES } from '../game/v26Contracts'
+import { CLOUD_LINE_V3, SKY_ISLANDS_V3, SLOPE_SURF_CONFIG } from '../game/v30Contracts'
 import type { PlayerPhysics } from '../player/playerPhysics'
 import { seaBreeze } from '../world/breeze'
 import { buildings, bridges, docks, lookout, onPier } from '../world/islandLayout'
 import type { Position } from '../world/islandTerrain'
-import { clamp, distance, road, smooth } from '../world/islandTerrain'
-import { GhibliComposer, midiToHz, postcardPhrase, ringCorridorChime, themeFor } from './ghibliComposer'
-import type { MusicContextState, MusicTheme } from './ghibliComposer'
+import { clamp, distance, road, smooth, walkingSurface } from '../world/islandTerrain'
+import {
+  activeChimeOutput, arrangementFor, bindResonanceOutput, GhibliComposer, midiToHz, postcardPhrase, ringCorridorChime,
+  ringResonanceChord, type MusicContextState,
+} from './ghibliComposer'
 
 export function attenuation(listener: Position, source: Position, range: number) {
   return 1 - smooth(1, range, Math.hypot(listener.x - source.x, listener.y - source.y, listener.z - source.z))
+}
+
+/** Clockwise yaw from north (-Z). Project the source onto camera right,
+ * retaining a little signal in the far ear even at a full side bearing. */
+export function playSecretSonarEcho(dx: number, dz: number, cameraYaw: number, midiNote: number,
+  output = activeChimeOutput()) {
+  const bus = output?.sfxBus
+  const range = Math.hypot(dx, dz)
+  if (!output || !bus || !Number.isFinite(range + cameraYaw + midiNote) || range > 95 ||
+      midiNote < 0 || midiNote > 127) return
+  const audio = bus.context
+  const start = audio.currentTime + .38
+  const right = dx * Math.cos(cameraYaw) + dz * Math.sin(cameraYaw)
+  const pan = .85 * clamp(right / (range || 1), -1, 1)
+  const panner = audio.createStereoPanner?.()
+  if (panner) {
+    panner.pan.setValueAtTime(pan, start)
+    panner.connect(bus)
+  }
+  const hz = midiToHz(midiNote)
+  const power = .092 / (1 + (range / 54) ** 2)
+  // The fundamental outlives every partial and owns the shared spatial node.
+  for (const [ratio, gain, delay, life] of [[1, 1, 0, 2.45], [2.008, .26, 0, .89],
+    [3.012, .11, .008, .46], [.997, .23, .063, 1.92]]) {
+    const source = audio.createOscillator(), envelope = audio.createGain()
+    const at = start + delay
+    source.frequency.setValueAtTime(hz * ratio, at)
+    envelope.gain.setValueAtTime(0, at)
+    envelope.gain.linearRampToValueAtTime(power * gain, at + .014)
+    envelope.gain.exponentialRampToValueAtTime(.00005, at + life)
+    source.connect(envelope).connect(panner ?? bus)
+    output.trackEffect(source, at, envelope, ratio === 1 ? panner : undefined)
+    source.start(at)
+    source.stop(at + life + .01)
+  }
 }
 
 type MixSettings = Pick<Expedition, 'muted' | 'volume'> & {
@@ -22,7 +60,7 @@ type MixSettings = Pick<Expedition, 'muted' | 'volume'> & {
   sfxVolume?: number
 }
 type Zone = 'harbor' | 'garden' | 'summit'
-export type MusicScene = Pick<MusicContextState, 'island' | 'area' | 'minigame' | 'resting'> & {
+export type MusicScene = Pick<MusicContextState, 'island' | 'area' | 'season' | 'minigame' | 'resting'> & {
   movementFrozen?: boolean
   speaking?: boolean
   menu?: boolean
@@ -36,6 +74,7 @@ type AcousticWorld = {
   docks: typeof docks
   lookout: typeof lookout
   road: typeof road
+  walkingSurface: typeof walkingSurface
   waterfallTiers?: { pool: Position }[]
 }
 type Cue = 'flute' | 'spin' | 'rally' | 'ring' | 'fruit' | 'paper' | 'stamp'
@@ -43,10 +82,10 @@ const musicLevel = .72
 const amplitude = (db: number) => 10 ** (db / 20)
 export const TARGET_LUFS = -18
 type Stop = (at?: number) => void
-type Stream = 'surf' | 'wind' | 'falls' | 'wake' | 'sail' | 'wings'
+type Stream = 'waves' | 'surf' | 'wind' | 'falls' | 'wake' | 'sail' | 'wings'
 const footsteps = {
   wood: [420, .106], stone: [1380, .071], grass: [2280, .142],
-  sand: [1020, .175], water: [680, .207], rock: [840, .094],
+  sand: [1020, .175], water: [680, .207], rock: [840, .094], snow: [960, .218],
 } as const
 export type FootSurface = keyof typeof footsteps
 const scale = [0, 2, 4, 7, 9]
@@ -141,8 +180,21 @@ export class Soundscape {
   private reading = false
   private zone: Zone = 'harbor'
   private area = ''
-  private region?: { island?: string | null; area: string }
-  private pending?: { theme: MusicTheme; since: number }
+  private region?: Pick<MusicScene, 'island' | 'area' | 'season'>
+  private pending?: { theme: ReturnType<typeof arrangementFor>; since: number }
+  private high?: boolean
+  private hushUntil = 0
+  private skyBellAt = 0
+  private skyNote = 0
+  private insectAt = 0
+  private snowy = false
+  private surfing = false
+  private surfRelease = 0
+  private ringMidi = 0
+  private ringTimer = 0
+  private drafting = false
+  private resonanceAt = -Infinity
+  private combo = 0
   private foot = 0
   private lastAutoFoot = -Infinity
   private nextDip = 0
@@ -153,10 +205,12 @@ export class Soundscape {
   private keys = new Set<string>()
   private input?: AbortController
 
-  constructor(private readonly world: AcousticWorld = { buildings, bridges, docks, lookout, road }) {}
+  constructor(private readonly world: AcousticWorld = { buildings, bridges, docks, lookout, road, walkingSurface }) {}
   get sfxBus(): GainNode | undefined { return this.silent ? undefined : this.foleyBus }
+  get musicSeason() { return this.composer?.activeSeason ?? null }
   get musicTheme() { return this.composer?.getActiveTheme() ?? null }
   get arrangedTheme() { return this.composer?.arrangedTheme ?? null }
+  get seasonScore() { return this.composer?.seasonScore ?? null }
   get musicNotes() { return this.composer?.scheduled ?? 0 }
   get scheduled() { return this.voices.size + this.musicNotes }
   get ensembleVoices() {
@@ -212,6 +266,7 @@ export class Soundscape {
       }
       this.adjust(journey)
     }
+    bindResonanceOutput(this)
     // A host can provide its own synchronized animation/audio callback.
     // Otherwise bind the walking notes here, leaving the manual peal intact.
     if (journey.hooks) journey.hooks.corridorChime ??= (index, echo) =>
@@ -261,9 +316,14 @@ export class Soundscape {
       for (const bus of [this.foleyBus, this.uiBus, this.voiceBus]) bus.gain.setTargetAtTime(sfx, now, .045)
     }
   }
-  private trackEffect = (source: OscillatorNode, start: number, envelope: GainNode) => {
-    this.track(source, start, this.foleyBus, [envelope])
+  readonly trackEffect = (source: OscillatorNode, start: number, envelope: GainNode, panner?: StereoPannerNode) => {
+    this.track(source, start, this.foleyBus, panner ? [envelope, panner] : [envelope])
   }
+  readonly playSecretSonarEcho = (dx: number, dz: number, cameraYaw: number, midiNote: number) =>
+    playSecretSonarEcho(dx, dz, cameraYaw, midiNote, this)
+
+  readonly ringResonanceChord = (midiNote: number, comboIndex = 0) =>
+    ringResonanceChord(midiNote, comboIndex, this)
   trackAnglingCue = this.trackEffect
   private track(source: AudioScheduledSourceNode, start: number, bus: GainNode, nodes: AudioNode[], stream?: Stream) {
     const release = () => {
@@ -337,6 +397,22 @@ export class Soundscape {
     sound.start(start)
     sound.stop(start + duration + .01)
   }
+  mirrorEcho(midiNote: number) {
+    if (!this.context || !this.sfxBus) return
+    // Two quiet reflections trail the direct note. All partials share the
+    // normal effects bus, including its mute, pause and cancellation rules.
+    const pentatonic = [72, 74, 76, 79, 81, 84, 86, 88, 91, 93]
+    const start = pentatonic.indexOf(midiNote)
+    if (start < 0 || start + 4 >= pentatonic.length) return
+    for (const [i, step] of [0, 2, 1, 4, 3].entries()) {
+      const hz = midiToHz(pentatonic[start + step])
+      const delay = i * .165 + (i > 2 ? .19 : 0)
+      const level = .082 * .78 ** i
+      this.tone(hz, delay, 2.5, level)
+      this.tone(hz * 2.004, delay + .012, .94, level * .21)
+      this.tone(hz * .998, delay + .27, 2.8, level * .32)
+    }
+  }
   private pluck(degree: number, offset: number, zone: Zone, output: GainNode, power = 1,
     frequency = pitch(degree) * (zone === 'summit' ? 2 : 1)) {
     const bell = zone === 'summit', garden = zone === 'garden'
@@ -348,19 +424,63 @@ export class Soundscape {
     this.flying = mode === 'glide'
     if (this.area === area) return
     this.area = area
-    this.zone = /云顶|神乐|杉并木/.test(area) ? 'summit' : /渔港|海峡|夏滨|灯台/.test(area) ? 'harbor' : 'garden'
+    this.zone = /浮庭|天风圣殿|云顶|神乐|杉并木/.test(area) ? 'summit' :
+      /港|镜海|海峡|夏滨|青洞|灯台|鸣砂/.test(area) ? 'harbor' : 'garden'
   }
+  // Use the audio clock, including on slow frames. Keep a small descent band
+  // so bobbing in one updraft cannot repeatedly restart the quiet interval.
+  private cloudLayer(player: PlayerPhysics, now: number) {
+    const { y, mode, vy } = player
+    const airborne = mode === 'glide' || mode === 'air'
+    const crossing = y >= CLOUD_LINE_V3 && y <= 225 && Math.abs(vy) > 1
+    const garden = y >= SKY_ISLANDS_V3[0].deckY - 2 &&
+      SKY_ISLANDS_V3.some(s => y >= s.deckY - 2 && distance(player, s) <= s.radius + 4)
+    // A deck overhead is not support. Pass the foot height through to the multi-level terrain query.
+    const aloft = airborne && (this.high ? y >= CLOUD_LINE_V3 - 2 : y >= 205 || crossing)
+    const agl = aloft && !garden ? y - this.world.walkingSurface(player.x, player.z, y) : 0
+    const high = garden || (aloft && agl > 16)
+    if (high && this.high === false) {
+      this.hushUntil = now + 1.2
+      this.skyBellAt = this.hushUntil
+      this.balance(.13)
+    }
+    this.high = high
+    if (this.hushUntil && (!high || now >= this.hushUntil)) {
+      this.hushUntil = 0
+      this.balance(.65)
+    }
+    if (!high) this.skyBellAt = this.skyNote = 0
+  }
+
   private landscape(player: PlayerPhysics, now: number, gust: number) {
     const { buildings, waterfallTiers } = this.world
     const places = [buildings.post, buildings.mill, buildings.court, buildings.shrine]
-    const falls = waterfallTiers
+    const falls = this.high ? 0 : waterfallTiers
       ? Math.max(0, ...waterfallTiers.map(({ pool }) => attenuation(player, pool, 44)))
       : attenuation(player, { x: buildings.mill.x + 4, y: buildings.mill.y, z: buildings.mill.z + 7 }, 32)
-    this.stream('falls', 1550, 'lowpass', falls * .085, .36)
-    this.stream('wind', 495, 'bandpass', .012 + gust * .023 + (this.zone === 'summit' ? .025 : 0), .46)
-    this.stream('surf', 740, 'lowpass', this.zone === 'harbor' ? .053 + .018 * Math.sin(now * .87) : .006, .88)
+    this.stream('falls', 1550, 'lowpass', falls * .085, this.high ? .15 : .36)
+    const wind = .012 + gust * .023 + (this.high ? .031 : this.zone === 'summit' ? .025 : 0)
+    this.stream('wind', 495, 'bandpass', wind, .46)
+    const waves = this.zone === 'harbor' ? .053 + .018 * Math.sin(now * .87) : .006
+    this.stream('waves', 740, 'lowpass', this.high ? 0 : waves, this.high ? .15 : .88)
     if (this.ensemble || this.openingBus) return
     const bus = this.ambienceBus
+    if (this.high) {
+      if (now >= this.skyBellAt && !this.hushUntil) {
+        const hz = midiToHz([81, 88, 83, 86, 78][this.skyNote++ % 5])
+        const level = this.skyNote === 1 ? .018 : .025
+        this.tone(hz, 0, 3.6, level, 'sine', 1, bus)
+        this.tone(hz * 2.008, .045, 1.42, level * .26, 'sine', 1, bus)
+        this.tone(hz * .997, .132, 3.1, level * .42, 'sine', 1, bus)
+        this.skyBellAt = now + 5.7 + 3 * gust
+      }
+      return
+    }
+    if (!this.insectAt) this.insectAt = now + 4
+    if (this.zone === 'garden' && !this.snowy && now >= this.insectAt) {
+      for (let i = 0; i < 3; i++) this.breath(3280 - 90 * i, 'bandpass', .12, .008, bus, undefined, i * .132)
+      this.insectAt = now + 6.3 + gust * 4
+    }
     places.forEach((at, index) => {
       if (now < this.ambientAt[index]) return
       const amp = attenuation(player, at, [32, 25, 35, 49][index])
@@ -390,7 +510,7 @@ export class Soundscape {
   private balance(fade: number) {
     const cinematic = this.ensemble || this.openingBus
     const duck = this.reading ? amplitude(-6) : this.speaking ? amplitude(-4.5) : 1
-    const music = musicLevel * (cinematic ? .18 : 1) * duck
+    const music = musicLevel * (cinematic ? .18 : 1) * duck * (this.hushUntil ? .04 : 1)
     const now = this.context!.currentTime
     this.musicBus.gain.setTargetAtTime(music * this.musicVolume, now, fade)
     this.ambienceBus.gain.setTargetAtTime((this.speaking ? amplitude(-2) : 1) * this.ambientVolume, now, fade)
@@ -418,9 +538,10 @@ export class Soundscape {
   }
 
   private selectRegion(scene: MusicScene, now: number) {
-    const next = { island: scene.island, area: scene.area ?? (scene.island ? '' : this.area) }
-    const theme = themeFor(next)
-    if (!this.region || theme === themeFor(this.region)) {
+    const next = { island: scene.island, area: scene.area ?? (scene.island ? '' : this.area), season: scene.season }
+    const theme = arrangementFor(next)
+    this.snowy = theme === 'winter'
+    if (!this.region || theme === arrangementFor(this.region)) {
       this.region = next
       this.pending = undefined
     } else if (theme !== this.pending?.theme) {
@@ -458,16 +579,24 @@ export class Soundscape {
     this.frozen = !!(paused || speaking || this.ensemble || this.openingBus || scene.resting || scene.movementFrozen)
     this.score(scene.area ?? this.area, player.mode)
     const now = audio.currentTime
+    this.cloudLayer(player, now)
+    const region = this.selectRegion(scene, now)
     this.composer.setContextState({
-      ...this.selectRegion(scene, now), minigame: scene.minigame, resting: scene.resting,
+      ...region, season: this.high ? 'sky' : region.season,
+      minigame: scene.minigame, resting: scene.resting,
       mode: player.mode, speed: player.speed, paused: reading,
     })
     if (audio.state !== 'running') return
     this.composer.tick(now)
-    if (motion) for (const cue of motion) this.playMotionCue(cue)
-    this.meter?.(now, !!(speaking || this.ensemble || this.openingBus || scene.resting))
+    const ring = this.resonance(player, now)
+    if (motion) for (const cue of motion) {
+      if (ring && cue.kind === 'thermal_enter') continue
+      this.playMotionCue(cue)
+    }
+    this.meter?.(now, !!(speaking || this.ensemble || this.openingBus || scene.resting || this.hushUntil))
     this.landscape(player, now, seaBreeze(seconds).gust)
     this.sailing(player, scene, now)
+    this.slopeWind(player, now)
     if (this.flying && !this.frozen) {
       const speed = clamp((player.speed - 8) / 16, 0, 1)
       const flare = player.flaring ? .64 : 1
@@ -477,7 +606,7 @@ export class Soundscape {
       wing.filter.frequency.setTargetAtTime(hz, now, .095)
       wing.sheen?.frequency.setTargetAtTime(hz * (player.inThermal ? 3 : 2), now, .16)
     } else this.loops.get('wings')?.stop()
-    if (this.frozen || player.riding || now < this.foot || scene.footTiming === 'frames') return
+    if (this.frozen || player.riding || this.surfing || now < this.foot || scene.footTiming === 'frames') return
     const speed = Math.hypot(player.vx, player.vz)
     if (speed < .9 && player.mode !== 'climb') return
     if (player.mode !== 'swim' && player.mode !== 'walk' && player.mode !== 'climb') return
@@ -490,6 +619,43 @@ export class Soundscape {
     this.lastAutoFoot = now
     this.foot = now + (player.mode === 'swim' ? .48 : clamp(1.64 / speed, .19, .42))
   }
+  private resonance(player: PlayerPhysics, now: number) {
+    // Physics resets the boost countdown on a new gate, even for repeated pitches.
+    const gate = player.resonanceBoostTimer > 0 && player.lastResonanceMidi > 0 &&
+      (player.resonanceBoostTimer > this.ringTimer || player.lastResonanceMidi !== this.ringMidi)
+    this.ringMidi = player.lastResonanceMidi
+    const koi = player.koiDrafting && !this.drafting
+    this.ringTimer = player.resonanceBoostTimer
+    this.drafting = player.koiDrafting
+    if (!this.frozen && (gate || koi) && now - this.resonanceAt > .24) {
+      this.combo = now - this.resonanceAt < 5.5 ? Math.min(3, this.combo + 1) : 0
+      this.resonanceAt = now
+      this.ringResonanceChord(gate ? player.lastResonanceMidi : 81, this.combo)
+    }
+    return gate
+  }
+
+  private slopeWind(player: PlayerPhysics, now: number) {
+    this.surfing = player.surfing && !this.frozen && !player.riding
+    const loop = this.loops.get('surf')
+    if (!this.surfing) {
+      if (!loop) return
+      if (!this.surfRelease) {
+        loop.gain.gain.setTargetAtTime(0, now, .055)
+        this.surfRelease = now + .32
+      } else if (now >= this.surfRelease) loop.stop()
+      return
+    }
+    this.surfRelease = 0
+    // PlayerPhysics.speed tracks gliding. Use the slope velocity on foot.
+    const pace = Math.hypot(player.vx, player.vz) || player.speed
+    const rush = smooth(3, SLOPE_SURF_CONFIG.maxSurfSpeed, pace)
+    const hz = this.snowy ? 520 + 720 * rush : 710 + 1020 * rush
+    const rustle = 1 + .065 * Math.sin(now * 7.3) + .045 * Math.sin(now * 11.6)
+    this.stream('surf', hz, 'lowpass', (.012 + .044 * rush) * rustle, .13, this.foleyBus)
+    this.loops.get('surf')!.filter.frequency.setTargetAtTime(hz, now, .11)
+  }
+
   private sailing(player: PlayerPhysics, scene: MusicScene, now: number) {
     this.rowing = false
     if (!player.riding) {
@@ -538,6 +704,14 @@ export class Soundscape {
         case 'sand':
           pcm[i] = (.8 * dust + .11 * noise) * (grain(t, .021, .018) + .73 * grain(t, .09, .026))
           break
+        case 'snow': {
+          // The heel compresses a soft bed, then the crust crumbles under the toe.
+          const crust = grain(t, .052, .026) + .68 * grain(t, .13, .037)
+          const crunch = .65 + .22 * wave(76, t) + .13 * wave(133, t)
+          pcm[i] = .52 * dust * grain(t, .032, .031) + (.63 * dust + .074 * noise) * crust * crunch +
+            .065 * wave(670 + 900 * t, t) * grain(t, .097, .032)
+          break
+        }
         case 'stone':
           pcm[i] = .68 * noise * Math.exp(-153 * t) + .36 * wave(1430, t) * Math.exp(-67 * t)
           break
@@ -557,6 +731,7 @@ export class Soundscape {
     return buffer
   }
   private playFoot(surface: FootSurface, speed: number, side?: 'L' | 'R') {
+    if (this.snowy && (surface === 'grass' || surface === 'sand')) surface = 'snow'
     const [center, duration] = footsteps[surface]
     const frequency = center * (.91 + .18 * Math.random())
     const peak = .045 + .01 * clamp(Math.abs(speed) / 8.6, 0, 1)
@@ -565,7 +740,7 @@ export class Soundscape {
   }
   stepFoot = (surface: FootSurface, side?: 'L' | 'R', speed = 5.8) => {
     const audio = this.context
-    if (!audio || this.silent || this.speaking || this.frozen || this.ensemble || this.openingBus || this.loops.has('wake')) return
+    if (!audio || this.silent || this.speaking || this.frozen || this.surfing || this.ensemble || this.openingBus || this.loops.has('wake')) return
     // Leave a grace window for the next animation frame. Do not double a
     // contact which arrived in the same frame as a legacy automatic step.
     this.foot = audio.currentTime + .62
@@ -840,6 +1015,7 @@ export class Soundscape {
     const bus = this.ensemble ?? this.openingBus
     const now = this.context?.currentTime ?? 0
     const keepTail = !all && this.context?.state === 'running'
+    const restoreMusic = all && this.hushUntil > 0
     if (bus && keepTail && bus === this.openingBus) {
       bus.gain.setValueAtTime(bus.gain.value, now)
       bus.gain.linearRampToValueAtTime(0, now + .025)
@@ -859,6 +1035,16 @@ export class Soundscape {
       for (const stop of this.tails.keys()) stop()
       for (const loop of this.loops.values()) loop.stop()
       this.ambientAt.fill(0)
+      this.high = undefined
+      this.hushUntil = this.skyBellAt = this.skyNote = this.insectAt = this.surfRelease = 0
+      this.snowy = this.surfing = false
+      this.combo = 0
+      // A menu suspension retains contact with the current hoop/slipstream.
+      if (!this.silent) {
+        this.drafting = false
+        this.ringTimer = 0
+      }
+      this.resonanceAt = -Infinity
       this.foot = this.nextDip = 0
       this.lastAutoFoot = -Infinity
       this.nextMotion.clear()
@@ -872,7 +1058,7 @@ export class Soundscape {
     if (bus && ![...this.tails.values()].includes(bus)) bus.disconnect()
     this.ensemble = this.openingBus = undefined
     if (all && this.speaking) this.dialogue(false)
-    else if (bus) this.balance(.5)
+    else if (bus || restoreMusic) this.balance(.5)
   }
   private silence() {
     const now = this.context!.currentTime

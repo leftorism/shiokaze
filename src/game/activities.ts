@@ -1,7 +1,7 @@
 import type { Controls, PlayerPhysics } from '../player/playerPhysics'
 import { idle } from '../player/playerPhysics'
 import { cameraAxes } from '../player/boatController'
-import { bridges, buildings, clamp, distance, docks, mix, navigable, seaArch, trialSigns, type Point, type Position } from '../world/archipelagoV2'
+import { buildings, clamp, distance, docks, mix, navigable, seaArch, trialSigns, type Point, type Position } from '../world/archipelagoV2'
 import type { Expedition } from './expedition'
 import type { PhotoAvatarPose } from './v26Contracts'
 
@@ -153,12 +153,11 @@ export class Rally {
   }
 }
 
-const bridge = bridges[0], port = docks[0]
-export const launchPad = { x: bridge.x - 9, z: bridge.z, y: bridge.y + 11 }
-// Skim the outlet of the koi pond, bank over the western beach and
-// leave a clear turn onto the pier after the last hoop.
-const route = [[-119, 77, -85], [-108, 72, -54], [-91, 65, -24],
-  [-73, 51, 7], [-50, 35, 38], [port.x - 21, 18, port.bell.z - 6]]
+// Launch above the waterwheel and follow the contour of the maple gorge
+// into the ravine below the cantilever stage.
+export const launchPad = { x: buildings.mill.x - 5, y: 128, z: buildings.mill.z + 3 }
+const route = [[711, 122, 406], [752, 117, 413], [794, 112, 414],
+  [836, 122, 407], [878, 112, 406], [919, 121, 425]]
 export const rings = route.map(([east, up, south], index) => {
   const previous = route[index - 1]
   const from = previous ? { x: previous[0], z: previous[2] } : launchPad
@@ -166,13 +165,43 @@ export const rings = route.map(([east, up, south], index) => {
   return { ...target, yaw: yawTo(from, target), radius: 4.15 }
 })
 
-export const skyglideLaunch = { x: trialSigns.skyglide.x + 6, y: 181, z: trialSigns.skyglide.z + 7 }
+export const skyglideLaunch = { x: trialSigns.skyglide.x + 6, y: trialSigns.skyglide.y + 6, z: trialSigns.skyglide.z + 7 }
 const skyPath = [
-  { x: 63, y: 166, z: -135 }, { x: 99, y: 146, z: -113 }, { x: 123, y: 119, z: -76 },
-  { x: 125, y: 93, z: -31 }, { x: 106, y: 70, z: 5 }, { x: 80, y: 45, z: 39 },
-  { x: 48, y: 21, z: 68 }, { x: 14, y: 3.2, z: 98 },
+  { x: -25, y: 465, z: 176 }, { x: -14, y: 454, z: 218 }, { x: 9, y: 439, z: 250 },
+  { x: 44, y: 421, z: 273 }, { x: 85, y: 402, z: 280 }, { x: 126, y: 383, z: 270 },
+  { x: 163, y: 362, z: 248 }, { x: 192, y: 342, z: 216 },
+  // Follow the last cloud hoop out over the deep channel north of the main island.
+  { x: 258, y: 222, z: 143 }, { x: 330, y: 94, z: 63 },
+  { x: 400, y: 2.2, z: -23 }, { x: 428, y: 1.6, z: -58 },
 ]
 export const skyglideRings = skyPath.map((p, i) => ({ ...p, yaw: yawTo(skyPath[i - 1] ?? skyglideLaunch, p), radius: 5.4 }))
+
+// The long dive exceeds the short hoops' 52 m aiming range and 16 m/s sink
+// limit. A descending current carries the wing down the centre of each leg.
+// Leave heading, integration, collisions and the water cushion to live physics.
+const descentStart = 8
+export const SKIM_TARGET_METERS = 35
+export const SKIM_TARGET_SECONDS = 1.5
+function descentWind(p: PlayerPhysics, dt: number, index: number, remaining: number, lateral: number) {
+  const gate = skyglideRings[index], from = skyglideRings[index - 1]
+  const length = distance(from, gate)
+  const alignment = Math.cos(p.yaw - gate.yaw)
+  if (alignment < .65 || Math.abs(lateral) > 14) return
+  const flare = gate.y <= 8 && from.y > 8 ? 52 : 0
+  const lead = flare ? 11 : 0
+  // Integrate a slope that feathers to zero ahead of the first sea gate.
+  const run = Math.max(0, remaining - lead)
+  const entry = index === descentStart ? 16 : 0
+  const approach = Math.max(0, length - remaining)
+  const slope = (from.y - gate.y) / (length - lead - (flare + entry) / 2)
+  const height = gate.y - .8 + slope * (run < flare ? run * run / (2 * flare) : run - flare / 2)
+    - (approach < entry ? slope * (entry - approach) ** 2 / (2 * entry) : 0)
+  const tangent = slope * (approach < entry ? approach / entry : run < flare ? run / flare : 1)
+  const fall = -tangent * p.speed * alignment
+  const desired = fall + clamp((height - p.y) * 5, -8, 8)
+  p.vy = mix(p.vy, desired, 1 - Math.exp(-dt * 26))
+  if (p.speed < 24) p.speed = mix(p.speed, 24, 1 - Math.exp(-dt * 6))
+}
 
 abstract class RingTrial {
   abstract readonly kind: 'flightTrial' | 'skyglide'
@@ -180,6 +209,16 @@ abstract class RingTrial {
   elapsed = 0
   failed = false
   record = false
+  skimDistance = 0
+  skimTime = 0
+  missedSkim = false
+  get skimComplete() { return this.skimDistance >= SKIM_TARGET_METERS && this.skimTime >= SKIM_TARGET_SECONDS }
+  get skimProgress() {
+    const metres = Math.floor(this.skimDistance)
+    const seconds = (Math.floor(this.skimTime * 10) / 10).toFixed(1)
+    return this.skimComplete ? `已掠浪 ${metres} m · ${seconds} 秒`
+      : `掠浪 ${metres} / ${SKIM_TARGET_METERS} m · ${seconds} / ${SKIM_TARGET_SECONDS} 秒`
+  }
   private crossing?: Pick<Controls, 'forward' | 'right'>
   private release = 0
   get target() { return this.course[this.passed] }
@@ -205,12 +244,28 @@ abstract class RingTrial {
     const east = Math.sin(target.yaw), south = -Math.cos(target.yaw)
     const plane = () => (player.x - target.x) * east + (player.z - target.z) * south
     const before = plane()
+    const offset = () => (player.x - target.x) * south - (player.z - target.z) * east
+    const descent = this.kind === 'skyglide' && this.passed >= descentStart
+    const inCurrent = descent && player.y > 3
+    if (inCurrent) descentWind(player, dt, this.passed, -before, offset())
     player.step(dt, { ...idle(), jump: true, forward: input.forward, right: input.right,
-      pull: input.pull, worldSeconds: input.worldSeconds, dive: input.dive ?? input.run }, target)
-    const lateral = (player.x - target.x) * south - (player.z - target.z) * east
-    if (player.mode !== 'glide' || distance(player, target) > 58) this.failed = true
+      pull: input.pull, worldSeconds: input.worldSeconds, dive: input.dive ?? input.run }, inCurrent ? undefined : target)
+    const lateral = offset()
+    if (descent && player.seaSkimming && plane() > before) {
+      this.skimDistance += plane() - before
+      this.skimTime += dt
+    }
+    const offCourse = descent
+      ? Math.abs(lateral) > 22 || -plane() > distance(this.course[this.passed - 1], target) + 12
+      : distance(player, target) > 58
+    if (player.mode !== 'glide' || offCourse) this.failed = true
     else if (before <= 0 && plane() > 0) {
-      if (Math.hypot(lateral, player.y + .8 - target.y) > target.radius) { this.failed = true; player.handOffGlide(); return }
+      this.missedSkim = descent && this.passed === this.course.length - 1 && !this.skimComplete
+      if (Math.hypot(lateral, player.y + .8 - target.y) > target.radius || this.missedSkim) {
+        this.failed = true
+        player.handOffGlide()
+        return
+      }
       this.passed++
       player.speed = Math.min(25, player.speed + (this.kind === 'skyglide' ? 3.5 : 3.7))
       chime()
@@ -220,7 +275,7 @@ abstract class RingTrial {
         this.release = .18
       }
     }
-    if (this.finished || this.failed) player.handOffGlide(this.finished && this.kind === 'flightTrial')
+    if (this.finished || this.failed) player.handOffGlide()
   }
 }
 
@@ -231,13 +286,17 @@ export class Flight extends RingTrial {
 
 export class Skyglide extends RingTrial {
   readonly kind = 'skyglide'
+  get inSkimFinale() { return this.passed >= 9 || this.target.y <= 12 }
   constructor(player: PlayerPhysics) { super(player, skyglideLaunch, skyglideRings) }
 }
 
-export const regattaStart = { x: -8, z: 95 }
+// Leave the registration pier under sail, round the south coast and
+// approach the white arch from the open sea.
+const springPort = docks.find(d => d.id === 'spring')!
+export const regattaStart = { x: springPort.berth.x, z: springPort.end + 6 }
 const seaPath = [
-  { x: -18, z: 112 }, { x: seaArch.x, z: seaArch.z - 14 }, seaArch, { x: seaArch.x, z: seaArch.z + 14 },
-  { x: -59, z: 214 }, { x: -23, z: 231 }, { x: 26, z: 196 }, { x: 14, z: 104 },
+  { x: -585, z: 545 }, { x: -516, z: 626 }, { x: -441, z: 718 }, { x: -357, z: 786 },
+  { x: -289, z: 803 }, { x: -247, z: 775 }, { x: seaArch.x, z: 742 }, seaArch,
 ]
 export const regattaBuoys = seaPath.map((p, i) => ({
   ...p, y: .55, yaw: yawTo(seaPath[i - 1] ?? regattaStart, p), radius: p === seaArch ? 4.6 : 6.5,
@@ -255,9 +314,19 @@ export class Regatta {
   constructor(player: PlayerPhysics) {
     const yaw = this.target.yaw
     if (!navigable(regattaStart.x, regattaStart.z, yaw)) throw new Error('Regatta start line is obstructed')
+    player.boat.underway = false
+    player.boat.call(springPort)
     Object.assign(player.boat, regattaStart, { yaw, underway: true, speed: 0, rowingTime: 0, wake: [] })
     player.song = player.spin = player.glideDistance = 0
     player.placeOnBoat()
+  }
+
+  returnToPier(player: PlayerPhysics) {
+    player.boat.underway = false
+    player.boat.call(springPort)
+    const at = { x: springPort.x, y: springPort.bell.y, z: springPort.start + 3 }
+    player.teleport({ ...at, yaw: 0 })
+    player.lastSafePosition = at
   }
 
   step(dt: number, input: Controls, journey: Expedition, chime: () => void) {
@@ -268,16 +337,22 @@ export class Regatta {
     const x = boat.x, z = boat.z
     boat.step(dt, input.forward, input.right)
     player.placeOnBoat()
-    const target = this.target
-    if (seaPath[this.passed] === seaArch) {
-      // Intersect the swept centreline with the opening, in race direction.
-      if (z > target.z || boat.z < target.z || boat.z <= z) return
-      const crossing = x + (boat.x - x) * (target.z - z) / (boat.z - z)
-      if (Math.abs(crossing - target.x) > target.radius) return
-    } else if (distance(player, target) > target.radius) return
-    this.passed++
-    boat.speed = Math.min(14.6, Math.max(boat.speed, 9.5) + 2.2)
-    chime()
+    // Intersect the swept boat centre with each successive gate, in order.
+    // Parking on a gate, reversing and cutting outside a buoy cannot score.
+    let lastT = -1
+    while (this.passed < regattaBuoys.length) {
+      const gate = this.target, ux = Math.sin(gate.yaw), uz = -Math.cos(gate.yaw)
+      const d0 = (x - gate.x) * ux + (z - gate.z) * uz
+      const d1 = (boat.x - gate.x) * ux + (boat.z - gate.z) * uz
+      if (!(d0 < 0 && d1 >= 0)) break
+      const t = -d0 / (d1 - d0)
+      const dx = mix(x, boat.x, t) - gate.x, dz = mix(z, boat.z, t) - gate.z
+      if (t <= lastT || Math.abs(dx * uz - dz * ux) > gate.radius) break
+      lastT = t
+      this.passed++
+      boat.speed = Math.min(26, Math.max(boat.speed, 9.5) + 2.2)
+      chime()
+    }
     if (this.passed === regattaBuoys.length) {
       this.finished = true
       this.record = Boolean(journey.finishRegatta?.(this.elapsed))

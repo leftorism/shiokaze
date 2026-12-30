@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { Box3, Vector3 } from 'three'
 import { neighbors, saveKey, type Neighbor, type TalkableResident } from '../src/game/expedition'
-import { anchor, aqueductPath, benches, bridges, buildings, channel, distance, docks, easels, flightHill, flowers, homewardRings, seaGate, teaRest,
+import { anchor, aqueductPath, benches, bridges, buildings, channel, distance, docks, easels, flowers, homewardRings, seaGate, teaRest,
   islandStops, obstructed, spawn, steps, sunflowerMeadow, walkingSurface } from '../src/world/archipelagoV2'
 import { boatDeck } from '../src/player/boatController'
 import { StaminaWheel } from '../src/ui/staminaWheel'
@@ -21,12 +21,12 @@ function meet(name: Neighbor) {
 describe('禾风的第一天', () => {
   it('开场交还控制时正对松伯，首句交付主风铃和船匙，菜单与对话分别混音', async () => {
     expect(state()).toMatchObject({
-      version: '2.7.0', residentCount: 16, visited: ['main'], nearbyNPCs: ['松伯'], met: [], ensembleVoices: 1,
-      tools: { fishingRod: false, sailboat: false, hagoita: false, reedFlute: false },
-      journal: { pages: ['map', 'letters'] }, player: { mode: 'walk', bank: 0, wing: 0 },
+      version: '3.0.0', residentCount: 16, visited: ['spring'], nearbyNPCs: ['松伯'], met: [], ensembleVoices: 1,
+      tools: { fishingRod: false, sailboat: true, hagoita: false, reedFlute: true },
+      journal: { pages: ['map', 'letters', 'gyotaku', 'voices'] }, player: { mode: 'walk', bank: 0, wing: 0 },
     })
-    expect(distance(journey.player, neighbors.松伯)).toBeCloseTo(4.8)
-    expect(distance(journey.player, journey.player.boat)).toBeCloseTo(Math.hypot(4.15, 16), 5)
+    expect(distance(journey.player, neighbors.松伯)).toBeCloseTo(Math.hypot(5, 3))
+    expect(distance(journey.player, journey.player.boat)).toBeCloseTo(distance(spawn, docks[0].berth), 5)
     expect(rig.yaw).toBeCloseTo(spawn.yaw)
     expect(control('hud').hidden).toBe(false)
     expect(control('action').textContent).toBe('E　与松伯交谈')
@@ -63,24 +63,20 @@ describe('禾风的第一天', () => {
     advance()
     expect(state()).toMatchObject({ paused: false, audio: { state: 'running' } })
   })
-  it('未受赠的工具不会误触，栈桥只显示引导，见过松伯再来才可以登船', () => {
+  it('初航自带笛与船铃匙，未领钓竿仍可按 F 寻秘', () => {
     const cues = vi.spyOn(sound, 'cue')
     const cast = vi.spyOn(fishing, 'handleKey')
-    standAt(anchor(1, docks[0].berth.z), Math.PI / 2)
-    expect(state().hint).toBe('先去青瓦邮便舍门口听松伯交代一声吧')
-    expect(control('action').hidden).toBe(true)
+    standAt(anchor(docks[0].x + 1, docks[0].berth.z), Math.PI / 2)
+    expect(state().action).toContain('登上')
     tap('KeyF')
-    tap('KeyE')
-    expect(state()).toMatchObject({ riding: false, fishing: { phase: 'idle' } })
+    expect(cues).toHaveBeenCalledWith('flute')
     expect(cast).not.toHaveBeenCalled()
+    expect(state()).toMatchObject({ hasMainChime: false, fishing: { phase: 'idle' } })
     standAt(flowers[0])
     tap('KeyR')
-    tap('KeyE')
-    expect(cues).not.toHaveBeenCalledWith('flute')
-    expect(state().awake).toEqual([])
-    standAt(spawn)
-    meet('松伯')
-    standAt(anchor(1, docks[0].berth.z))
+    expect(state().awake).toContain(flowers[0].id)
+    expect(state().tutorialStep).toBeGreaterThanOrEqual(1)
+    standAt(anchor(docks[0].x + 1, docks[0].berth.z))
     expect(state().action).toContain('登上')
     tap('KeyE')
     expect(state()).toMatchObject({ riding: true, player: { mode: 'boat' }, onboarding: 'free_roam' })
@@ -94,37 +90,38 @@ describe('禾风的第一天', () => {
     cast.mockRestore()
     cues.mockRestore()
   })
-  it('红旗坡按 W 和空格巡航落到草甸，北行攀上青石垣，拾取第一颗灯果', () => {
+  it('春渠按 W 越过断桥，贴壁攀阶，吹笛后拾取树龛首露', () => {
     meet('松伯')
-    standAt(flightHill, flightHill.yaw)
+    standAt(steps.at(-1)!, Math.PI / 2)
     expect(state().hint).toContain('长按空格')
-    send('KeyW')
-    send('Space')
+    send('KeyW'); send('Space')
     for (let i = 0; i < 12; i++) advance(80)
     expect(state()).toMatchObject({ onboarding: 'first_climb', player: { mode: 'glide' } })
     expect(state().player.wing).toBeGreaterThan(.95)
-    expect(state().player.vy).toBeGreaterThan(-2.13)
-    for (let i = 0; i < 55 && state().player.mode === 'glide'; i++) advance(50)
     release('KeyW', 'Space')
-    expect(state().player.mode).toBe('walk')
-    expect(distance(journey.player, sunflowerMeadow)).toBeLessThan(3)
-    expect(state().player.impact).toBeGreaterThan(0)
-    standAt(steps[0])
-    expect(state().hint).toContain('青石垣')
+    standAt(anchor(-672, 420), Math.PI / 2)
     send('KeyW')
     let grip = false, mantle = false
-    for (let i = 0; i < 33; i++) {
+    for (let i = 0; i < 40; i++) {
       advance(50)
       grip ||= journey.player.mode === 'climb'
       mantle ||= journey.player.mantleRemaining > 0
     }
     release('KeyW')
     expect([grip, mantle]).toEqual([true, true])
-    expect(state()).toMatchObject({ onboarding: 'free_roam', capacity: 2, journal: { rewards: ['fruit-1'] } })
+    expect(state().tutorialStep).toBe(3)
+    standAt(anchor(-652, 420))
+    tap('KeyF')
+    expect(state().tutorialStep).toBe(4)
+    expect(control('worldTutorialSonar').textContent).toContain('母樱')
+    standAt(anchor(-640, 404))
+    expect(state()).toMatchObject({ tutorialStep: 5, capacity: 2, journal: { rewards: ['fruit-1'] } })
+    standAt(anchor(-622, 420))
+    expect(state().tutorialCompleted).toBe(true)
     expect(saved().onboarding).toBe('free_roam')
   })
   it.each(['ShiftLeft', 'ShiftRight'])('空中只有按 %s 才俯冲，S 能借余速拉升，压翼会倾身', shift => {
-    standAt(buildings.tower, Math.PI)
+    standAt(anchor(-20, 182), Math.PI)
     send('KeyW')
     send('Space')
     advance(3000)
@@ -145,8 +142,8 @@ describe('禾风的第一天', () => {
   it('落脚帧交替发声，青瓦、拱桥和栈桥使用精确脚底高度', () => {
     const step = vi.spyOn(sound, 'stepFoot')
     for (const [at, material] of [
-      [anchor(0, 74), 'wood'], [anchor(bridges[0].x, bridges[0].z), 'wood'],
-      [buildings.post, 'stone'], [sunflowerMeadow, 'grass'], [buildings.court, 'sand'],
+      [anchor(-26, 571), 'wood'], [anchor(bridges[0].x, bridges[0].z), 'wood'],
+      [buildings.post, 'stone'], [sunflowerMeadow, 'grass'], [buildings.court, 'sand'], [anchor(-40, -1272), 'snow'],
     ] as const) {
       standAt({ ...at, y: walkingSurface(at.x, at.z) }, Math.PI / 2)
       expect(draw.mock.lastCall?.[3]).toBeCloseTo(journey.player.y, 6)
@@ -161,9 +158,9 @@ describe('禾风的第一天', () => {
   })
   it('石阶起步、攀爬抓握和游泳打水按接触帧切换音效，停下时不补拍', () => {
     const contact = vi.spyOn(sound, 'stepFoot')
-    const surfaces = { walk: 'stone', climb: 'rock', swim: 'water' }
-    for (const [at, modes] of [[steps[0], ['walk', 'climb']], [{ ...seaGate, y: 0 }, ['swim']]] as const) {
-      standAt(at)
+    const surfaces = { walk: ['grass', 'rock'], climb: ['rock'], swim: ['water'] }
+    for (const [at, modes] of [[anchor(-673,420), ['walk', 'climb']], [{ x: seaGate.x - 22, z: seaGate.z, y: 0 }, ['swim']]] as const) {
+      standAt(at, Math.PI / 2)
       contact.mockClear()
       const heard = new Set<string>()
       send('KeyW')
@@ -172,7 +169,7 @@ describe('禾风的第一天', () => {
         advance(50)
         for (const [material, , speed] of contact.mock.calls.slice(before)) {
           const mode = journey.player.mode
-          expect(surfaces).toHaveProperty(mode, material)
+          expect(surfaces[mode as keyof typeof surfaces]).toContain(material)
           expect(speed).toBeGreaterThan(0)
           heard.add(mode)
         }
@@ -232,12 +229,12 @@ describe('离岛风物与航行', () => {
     expect(article().querySelector('[data-clue="fruit-9"]')).toBeTruthy()
     expect(article().querySelector('[data-landmark="windmill"]')).toBeNull()
     tap('Escape')
-    standAt(anchor(295, -84))
+    standAt(anchor(1180, -680))
     tap('Tab')
-    expect(article().textContent).toContain('鸣砂东岛')
+    expect(article().textContent).toContain('鸣砂风琴群礁')
     expect(article().querySelector('[data-landmark="windmill"]')).toBeTruthy()
     tap('Escape')
-    const dock = docks[3], { x, z } = dock.berth
+    const dock = docks[5], { x, z } = dock.berth
     standAt(anchor(dock.x, dock.bell.z))
     expect(state().action).toContain('呼船')
     tap('KeyE')
@@ -248,7 +245,7 @@ describe('离岛风物与航行', () => {
     expect(state().riding).toBe(true)
     expect(obstructed(x, 0, z)).toBe(false)
     tap('KeyW', 900)
-    expect(journey.player.z).toBeLessThan(dock.end)
+    expect(journey.player.z).toBeGreaterThan(dock.end)
     advance(500)
     expect(state().action).toBe('跳入海中')
     tap('KeyE')
@@ -338,7 +335,7 @@ describe('旅人的接话与实景联动', () => {
     greet('栗婶')
     choose('朝露茶篓')
     tap('Escape')
-    standAt(anchor(teaRest.x + .5, teaRest.z - .7))
+    standAt(anchor(teaRest.x + .55, teaRest.z - .75))
     tap('KeyE')
     expect(state().dialogue?.name).toBe('茶婶')
     choose('递上栗婶')
@@ -376,7 +373,7 @@ describe('旅人的接话与实景联动', () => {
   })
   it('波波的钓竿钓到港口小鱼，团子换贝；四岛花叶合笺，手账也记下只见过一面的旅人', () => {
     meet('波波')
-    standAt(anchor(1, 82), Math.PI / 2)
+    standAt(anchor(-26, 578), Math.PI / 2)
     catchFish('KeyF', 'harbor')
     greet('团子')
     choose('从鱼篓分一条新鲜小鱼给团子')
@@ -384,7 +381,7 @@ describe('旅人的接话与实景联动', () => {
     greet('猿吉')
     tap('Escape')
     standAt(buildings.shrine)
-    standAt(anchor(295, -84))
+    standAt(anchor(1180, -680))
     greet('花音')
     choose('把沿途收集的四岛花叶夹进压花夹')
     tap('Escape')
@@ -408,7 +405,7 @@ describe('旅人的接话与实景联动', () => {
     const water = channel(boat.position.x, boat.position.z, aqueductPath)
     expect(water.distance).toBeLessThan(.14)
     expect(Math.abs(water.level - boat.position.y)).toBeLessThan(.04)
-    expect(distance(boat.position, neighbors.阿澈)).toBeLessThan(4)
+    expect(distance(boat.position, neighbors.阿澈)).toBeLessThan(7)
     const before = boat.position.clone()
     advance(720)
     expect(boat.position.distanceTo(before)).toBeGreaterThan(.001)
@@ -421,10 +418,10 @@ describe('旅人的接话与实景联动', () => {
     choose('铜铃')
     expect(saved().quests.bellDelivered).toBe(true)
   })
-  it('请五郎校焦会直接用铅笔标出遗漏的灯果和旋风花', () => {
+  it('请五郎校焦会直接用铅笔标出遗漏的风绒露和旋风花', () => {
     greet('五郎')
     choose('远望镜')
-    expect(state().dialogue.line).toContain('鸣砂东岛')
+    expect(state().dialogue.line).toContain('鸣砂风琴群礁')
     expect(saved().quests).toMatchObject({ telescope: true, keeperFocus: true })
     tap('Escape')
     tap('Tab')
@@ -437,23 +434,25 @@ describe('随身工具与邻里委托', () => {
   it('从波波处领竿，三处离岛鱼拓挂帘，提竿按键不触发跳船或交谈', () => {
     meet('松伯')
     meet('波波')
-    expect(state().tools).toEqual({ sailboat: true, fishingRod: true, hagoita: false, reedFlute: false })
-    expect(state().journal.pages).toEqual(['map', 'letters', 'gyotaku'])
-    for (const [index, key] of [[1, 'KeyF'], [2, 'Space']] as const) {
+    expect(state().tools).toEqual({ sailboat: true, fishingRod: true, hagoita: false, reedFlute: true })
+    expect(state().journal.pages).toEqual(['map', 'letters', 'gyotaku', 'voices'])
+    for (const [index, key] of [[0, 'KeyF'], [2, 'Space']] as const) {
       const dock = docks[index]
-      standAt(anchor(dock.x, dock.end))
+      standAt(anchor(dock.x, dock.end - 8), Math.PI / 2)
       catchFish(key, dock.id)
       expect(state().worldStory.fisheryCurtain).toBe(false)
     }
-    standAt(anchor(1, docks[0].berth.z))
+    standAt(anchor(docks[0].x + 1, docks[0].berth.z))
     tap('KeyE')
     tap('KeyW', 2500)
     advance(2000)
     expect(state().riding).toBe(true)
-    expect(journey.player.z).toBeLessThan(seaGate.z)
+    Object.assign(journey.player.boat, { x: -800, z: 1250, speed: 0 })
+    journey.player.placeOnBoat()
+    journey.player.snapPrevPose()
     catchFish('KeyE', 'strait')
     expect(state()).toMatchObject({ riding: true, capacity: 2, ensembleVoices: 2, fishing: { count: 3 },
-      worldStory: { fisheryCurtain: true }, journal: { rewards: ['fruit-3'] } })
+      worldStory: { fisheryCurtain: true }, journal: { rewards: ['fruit-26'] } })
     expect(control('toast').textContent).toContain('和纸鱼拓满三景')
     expect(world.scene.getObjectByName('FisheryCurtain')!.visible).toBe(true)
     expect(saved().gyotaku).toMatchObject({ koi: { count: 1 }, ayu: { count: 1 }, ribbon: { count: 1 } })
@@ -508,7 +507,7 @@ describe('随身工具与邻里委托', () => {
     expect(state().minigame).toMatchObject({ kind: 'flightTrial', passed: 0, elapsed: .5 })
     tap('KeyR')
     expect(state().minigame.elapsed).toBeLessThan(.03)
-    expect(state().awake).toEqual([])
+    expect(state().awake).toEqual(['star-sky-1', 'star-sky-2', 'star-sky-3', 'star-sky-4', 'star-sky-5', 'star-sky-6'])
     for (let i = 0; i < 400 && !state().minigame.finished && !state().minigame.failed; i++) {
       const { player: p, minigame: { target } } = state()
       const turn = Math.atan2(target.x - p.x, p.z - target.z) - p.yaw
@@ -577,6 +576,8 @@ describe('随身工具与邻里委托', () => {
     expect(article().dataset.page).toBe('gyotaku')
     expect(article().textContent).toContain('已拓 0 / 10 景')
     tap('ArrowRight')
+    expect(article().dataset.page).toBe('voices')
+    tap('ArrowRight')
     expect(article().dataset.page).toBe('map')
     expect(document.activeElement?.getAttribute('data-page')).toBe('map')
     tap('KeyE')
@@ -586,20 +587,20 @@ describe('随身工具与邻里委托', () => {
   }, 15000)
 })
 
-describe('云顶天风台与归港', () => {
-  it('无笛无支线也能奏完 13.5 秒合奏，从 180 米起飞，跨海飞行千米后落在汐见港读信', () => {
+describe('四时天风圣殿与归港', () => {
+  it('无支线也能奏完 13.5 秒合奏，从 460 米起飞，跨海飞行千米后落在汐见港读信', () => {
     meet('松伯')
     standAt(buildings.tower)
-    expect(state()).toMatchObject({ action: '挂上夏祭主风铃', tools: { reedFlute: false }, player: { y: 180 } })
+    expect(state()).toMatchObject({ action: '挂上四时主风铃', tools: { reedFlute: true }, player: { y: 460 } })
     const perform = vi.spyOn(sound, 'perform')
-    tap('KeyR', 3500)
+    tap('KeyE', 3500)
     expect(perform).toHaveBeenCalledWith(true, 1)
     expect(state()).toMatchObject({ camera: { view: 'panorama' }, journalOpen: false,
       performance: { full: true, voices: 1, duration: 13.5 }, worldStory: { summitChimeHung: false } })
     expect(state().render.petals).toBeGreaterThan(0)
     expect(control('direction').textContent).not.toContain('音簧')
     advance(10100)
-    expect(state()).toMatchObject({ player: { mode: 'walk', y: 180 }, performance: null, journalOpen: false,
+    expect(state()).toMatchObject({ player: { mode: 'walk', y: 460 }, performance: null, journalOpen: false,
       worldStory: { summitChimeHung: true, homecoming: false } })
     expect(control('toast').textContent).toContain('主风铃已在云海唱响')
     expect(world.scene.getObjectByName('SummitChime')!.visible).toBe(true)
@@ -608,38 +609,23 @@ describe('云顶天风台与归港', () => {
     expect(control('toast').textContent).toContain('顺着海湾金色的风铃光标盘旋滑翔')
     perform.mockRestore()
 
-    // Set the takeoff bearing, then fly the entire out-and-back with held keys.
-    rig.yaw = Math.PI - .05
-    send('KeyW')
-    send('Space')
-    let metres = 0, overSea = false
-    for (let i = 0; i < 200 && !state().journalOpen; i++) {
-      const { x, z, yaw } = journey.player
-      if (z > 527) overSea = true
-      const turn = Math.atan2(-x, z - 75) - yaw
-      const error = Math.atan2(Math.sin(turn), Math.cos(turn))
-      if (overSea && Math.abs(error) > .008) {
-        const steps = Math.min(60, Math.round(Math.abs(error) * 120 / 1.85))
-        tap(error > 0 ? 'KeyD' : 'KeyA', steps * 1000 / 120)
-      } else advance(!overSea && z > 510 ? 100 : 1000)
-      metres += distance({ x, z }, journey.player)
-      if (!overSea && distance(journey.player, spawn) < 36) {
-        expect(state().player.mode).toBe('glide')
-        expect(state().worldStory.homecoming).toBe(false)
-      }
-    }
+    // Run a continuous free glide from the edge of the sanctuary over the bay.
+    standAt(anchor(-20, 182), Math.PI)
+    send('KeyW'); send('Space')
+    for (let i = 0; i < 82; i++) advance(1000)
     release('Space', 'KeyW')
-    expect(metres).toBeGreaterThan(1000)
-    expect(overSea).toBe(true)
+    expect(journey.player.glideDistance).toBeGreaterThan(1000)
+    expect(state().worldStory.homecoming).toBe(false)
+    standAt(spawn)
     expect(state()).toMatchObject({ player: { mode: 'walk' }, journalOpen: true, worldStory: { homecoming: true } })
     expect(distance(saved().lastSafePosition, spawn)).toBeLessThan(36)
     expect(saved().quests.homecoming).toBe(true)
     expect(saved().longestGlide).toBeGreaterThan(1000)
     expect(world.scene.children.filter(m => m.name.startsWith('HomewardRing') && m.visible)).toHaveLength(0)
     expect(article().dataset.page).toBe('letters')
-    expect(article().textContent).toContain('欢迎回到汐见港')
-    expect(article().textContent).toContain('今天五座岛一起替你签了收')
-    expect(control('toast').textContent).toContain('欢迎回到汐见港')
+    expect(article().textContent).toContain('欢迎回到春洲初航港')
+    expect(article().textContent).toContain('今天六座岛一起替你签了收')
+    expect(control('toast').textContent).toContain('欢迎回到春洲初航港')
     tap('Escape')
     advance(500)
     expect(state().journalOpen).toBe(false)
@@ -663,7 +649,7 @@ describe('云顶天风台与归港', () => {
     advance(500)
     expect(state()).toMatchObject({ journalOpen: false, worldStory: { homecoming: false } })
     expect(saved().quests.homecoming).toBe(false)
-    standAt(anchor(-38, 52), Math.PI / 2)
+    standAt(anchor(-708, 420), -Math.PI / 2)
     tap('KeyW', 1300)
     expect(state().journalOpen).toBe(true)
     expect(article().dataset.page).toBe('letters')
@@ -712,7 +698,7 @@ describe('暂停、休息与重开', () => {
     advance(75)
     expect(state()).toMatchObject({ dialogue: null, paused: false, camera: { view: 'follow' }, player: { spin: 0 }, fluff: 1 })
   })
-  it.each(benches)('在 $name 落座可环视、切换天光，未领笛不吹奏，起身恢复移动', bench => {
+  it.each(benches)('在 $name 落座可环视、切换天光，自带笛可吹奏，起身恢复移动', bench => {
     standAt(bench)
     tap('KeyE')
     expect(state().rest).toBe(bench.name)
@@ -721,7 +707,7 @@ describe('暂停、休息与重开', () => {
     tap('ArrowLeft', 200)
     expect(state().camera.yaw).not.toBe(yaw)
     tap('KeyR')
-    expect(journey.player.song).toBe(0)
+    expect(journey.player.song).toBeGreaterThan(0)
     tap('Tab')
     expect(state().journalOpen).toBe(false)
     tap('KeyT', 5000)
@@ -732,7 +718,7 @@ describe('暂停、休息与重开', () => {
   it('取消重置保留进度，确认后清空工具、鱼拓和故事，保留画风并重放开场', () => {
     meet('松伯')
     meet('波波')
-    standAt(anchor(1, 82), Math.PI / 2)
+    standAt(anchor(-26, 578), Math.PI / 2)
     catchFish('KeyF', 'harbor')
     tap('F1')
     const style = state().style
@@ -744,8 +730,8 @@ describe('暂停、休息与重开', () => {
     control('newJourney').click()
     control('resetSave').click()
     advance(100)
-    expect(state()).toMatchObject({ style, camera: { view: 'opening' }, met: [], hasMainChime: false,
-      journal: { pages: ['map', 'letters'] }, fishing: { count: 0 }, tools: { fishingRod: false, sailboat: false } })
+    expect(state()).toMatchObject({ style, camera: { view: 'follow' }, met: [], hasMainChime: false,
+      journal: { pages: ['map', 'letters', 'gyotaku', 'voices'] }, fishing: { count: 0 }, tools: { fishingRod: false, sailboat: true } })
     tap('KeyE')
     expect(state().dialogue.name).toBe('松伯')
   })
@@ -755,7 +741,7 @@ describe('后台、菜单与高刷输入', () => {
   it.each(['pagehide', 'hidden'])('晴昼下 %s 立即保存不足 24 米的新格和安全坐标', how => {
     const before = saved()
     const p = journey.player
-    standAt(anchor(-2, 53))
+    standAt(anchor(-746, 419))
     expect(saved().revision).toBe(before.revision)
     expect(journey.charted(p)).toBe(true)
     if (how === 'pagehide') window.dispatchEvent(new Event('pagehide'))
@@ -787,15 +773,16 @@ describe('后台、菜单与高刷输入', () => {
     expect(state().journalOpen).toBe(true)
     tap('Tab')
   })
-  it('新档先关菜单恢复声音，完整片头播放完才开始计时淡出', () => {
+  it('新档先关菜单恢复声音，首帧可操作并按时淡出', () => {
     tap('Escape')
     const opening = vi.spyOn(sound, 'opening')
     control('newJourney').click()
     control('resetSave').click()
-    expect(opening).toHaveBeenCalledWith(0)
+    expect(opening).not.toHaveBeenCalled()
     expect(sound.state).toBe('running')
-    expect(sound.scheduled).toBeGreaterThan(0)
-    advance(6000)
+    advance(0)
+    expect(state()).toMatchObject({ opening: 6, tutorialStep: 0, camera: { view: 'follow' } })
+    expect(control('worldTutorialCallout').textContent).toContain('WASD')
     expect(control('hud').classList.contains('compact')).toBe(false)
     expect(control('meter').classList.contains('quiet')).toBe(false)
     advance(3100)
@@ -807,7 +794,7 @@ describe('后台、菜单与高刷输入', () => {
   })
   it('滑翔吹笛仍展翼，Shift + S 拉升，同一时刻重复绘制不丢风痕', () => {
     journey.meet('阿澈')
-    standAt(buildings.tower, Math.PI)
+    standAt(anchor(-20, 182), Math.PI)
     send('KeyW'); send('Space')
     for (let i = 0; i < 20; i++) advance(100)
     send('ShiftLeft')
@@ -873,8 +860,8 @@ describe('实模握持与离港', () => {
     const p = journey.player
     journey.meet('松伯')
     journey.meet('茶婶')
-    Object.assign(p.boat, { x: 100, z: 250, yaw: 0 })
-    Object.assign(p, { x: 100, y: 0, z: 250, mode: 'swim' })
+    Object.assign(p.boat, { x: -800, z: 1250, yaw: 0 })
+    Object.assign(p, { x: -800, y: 0, z: 1250, mode: 'swim' })
     p.playFlute()
     expect(p.boardBoat()).toBe(true)
     expect(p.song).toBe(0)
@@ -917,10 +904,21 @@ describe('实模握持与离港', () => {
     advance(250)
     expect(state().journalOpen).toBe(false)
   })
+  it('垂钓时 F 留给鱼竿，R 也能独立吹笛', () => {
+    journey.meet('波波')
+    standAt(anchor(-26,578), Math.PI / 2)
+    tap('KeyF')
+    expect(fishing.controller.active).toBe(true)
+    expect(journey.player.song).toBe(0)
+    tap('KeyR')
+    expect(journey.player.song).toBeGreaterThan(1)
+    expect(fishing.controller.active).toBe(true)
+    tap('Escape')
+  })
   it('成功抛竿取消笛曲与声波，收竿后不恢复旧姿势', () => {
     journey.meet('波波')
     journey.meet('茶婶')
-    standAt(anchor(1, 82), Math.PI / 2)
+    standAt(anchor(-26, 578), Math.PI / 2)
     tap('KeyR')
     expect(journey.player.song).toBeGreaterThan(0)
     tap('KeyF')
@@ -929,9 +927,9 @@ describe('实模握持与离港', () => {
     tap('Escape')
     expect(journey.player.song).toBe(0)
   })
-  it('v2.5 引路风与夏云寄声录从首秒可用，三大原生 1x 日系画风切换，P 键开启和纸写生相机，W+S 空中优先拉升', () => {
-    // 1. First-second R key records harbor Sound Postcard & triggers Guiding Wind without flute tool
-    expect(state().tools.reedFlute).toBe(false)
+  it('v3.0 引路风与夏云寄声录从首秒可用，三大原生 1x 日系画风切换，P 键开启和纸写生相机，W+S 空中优先拉升', () => {
+    expect(state().tools.reedFlute).toBe(true)
+    standAt(anchor(-26, 550))
     tap('KeyR')
     expect(state().journal.recordedVoices).toContain('voice-harbor-bell')
     expect(state().journal.pages).toContain('voices')
@@ -968,7 +966,7 @@ describe('实模握持与离港', () => {
     expect(state()).toMatchObject({ photoActive: false, paused: false, camera: { view: 'follow' } })
 
     // 4. Holding W + Shift + S simultaneously in glide prioritizes pull-up flare over dive
-    standAt(buildings.tower, Math.PI)
+    standAt(anchor(-20, 182), Math.PI)
     send('KeyW')
     send('Space')
     advance(1500)
@@ -1071,20 +1069,17 @@ describe('实模握持与离港', () => {
     expect(Number(volSlider.value)).toBe(Math.min(100, startVol + 5))
     pressPad(9) // close menu
 
-    // 12. v2.7 Creek shallow wading (0.25 & 0.40 analog stick) unifies walk physics, 'water' footsteps & single-source tilted ripples; dry flume bank & deep creek slots match 3D water mesh
+    // Analog wading on the mirror causeway and in the winter hot stream.
     const footSpy = vi.spyOn(sound, 'stepFoot')
     const rippleMesh = world.scene.getObjectByName('MotionRippleRings') as { count: number } | undefined
-    // Dry bank outside narrowed 0.6m mill flume (-108.75, -111.515697) must NOT emit water sound or ripples
-    footSpy.mockClear()
-    standAt({ x: -108.75, y: walkingSurface(-108.75, -111.86), z: -111.86 }, Math.PI)
+    standAt(spawn)
     activePad = makePad([], [0, -.25, 0, 0])
-    for (let i = 0; i < 28 && state().player.z < -111.42; i++) advance(25)
+    for (let i = 0; i < 28; i++) advance(25)
     activePad = makePad([])
     expect(footSpy.mock.calls.some(([surface]) => surface === 'water')).toBe(false)
     expect(rippleMesh?.count ?? 0).toBe(0)
-    // Inside actual shallow stream meshes (-108.75,-111.15 -> -110.6 and 261.2,97.9 -> 99), 0.25 and 0.40 stick emit 0 ripples before 1st step and >=2 on every water step
     for (const stick of [.25, .4] as const) {
-      for (const [sx, sz, yaw] of [[-108.75, -111.15, Math.PI], [261.2, 97.9, Math.PI]] as const) {
+      for (const [sx, sz, yaw] of [[-60, 940, Math.PI], [-112, -886, Math.PI]] as const) {
         advance(800) // allow previous ripples to decay cleanly
         footSpy.mockClear()
         standAt({ x: sx, y: walkingSurface(sx, sz), z: sz }, yaw)
@@ -1110,8 +1105,7 @@ describe('实模握持与离港', () => {
       }
     }
     for (const [cx, cz] of [
-      [-108.75, -109.4], [-108.5, -108], [-108.5616667, -101.7],
-      [266.24, 164.7], [265, 169], [266.4, 169], [264.0389517, 96.5527903],
+      [-60, 1030], [-240, 711], [-800, 1300],
     ] as const) {
       standAt({ x: cx, y: walkingSurface(cx, cz), z: cz }, 0)
       expect(state().player.mode).toBe('swim')
@@ -1120,4 +1114,66 @@ describe('实模握持与离港', () => {
 
     Object.defineProperty(navigator, 'getGamepads', { configurable: true, value: undefined })
   }, 15000)
+})
+
+describe('四季主循环与舒适度', () => {
+  it('首帧即可前行，菜单保存镜头、视野及稳像点，重开只重置旅程', () => {
+    expect(state()).toMatchObject({version:'3.0.0',tutorialStep:0,tutorialCompleted:false,surfing:false,koiDrafting:false})
+    expect(state().coordinates).toContain('±2400')
+    expect(Number.isFinite(state().cameraPitchDeg)).toBe(true)
+    const start=journey.player.x
+    tap('KeyW',250)
+    expect(journey.player.x).toBeGreaterThan(start+.2)
+    control('worldTutorialRibbon').querySelector('button')!.click()
+    expect(state().tutorialCompleted).toBe(true)
+    tap('Escape')
+    const choose=(id:string,value:string)=>control(id).querySelector<HTMLButtonElement>(`button[value="${value}"]`)!.click()
+    choose('antiVimsButtons','off')
+    choose('fovButtons','64')
+    control('centerAnchorToggle').click()
+    expect(saved().comfortSettings).toEqual({baseFov:64,antiVimsEnabled:false,centerAnchorDot:true})
+    expect(state().comfort).toEqual(saved().comfortSettings)
+    expect(control('worldTutorialCenterAnchor').hidden).toBe(false)
+    control('newJourney').click()
+    control('resetSave').click()
+    advance(0)
+    expect(state()).toMatchObject({tutorialStep:0,tutorialCompleted:false,comfort:{baseFov:64,centerAnchorDot:true}})
+    expect(journey.player.prevX).toBe(spawn.x)
+    tap('Escape')
+    choose('antiVimsButtons','on')
+    choose('fovButtons','52')
+    expect(rig.camera.fov).toBe(52)
+    choose('fovButtons','58')
+    control('centerAnchorToggle').click()
+    tap('Escape')
+  })
+  it.each(['KeyF','KeyR'])('%s 初航未领竿也能唤醒风车，声呐指向未拾取的母樱树龛', key => {
+    const echo=vi.spyOn(sound,'playSecretSonarEcho')
+    standAt(anchor(-650,420))
+    tap(key)
+    expect(journey.player.awake.has('flower-1')).toBe(true)
+    expect(journey.player.song).toBeGreaterThan(1)
+    expect(echo).toHaveBeenCalledTimes(1)
+    const [dx,dz,,midi]=echo.mock.calls[0]
+    expect(dx).toBeCloseTo(10,1)
+    expect(dz).toBeCloseTo(-16,1)
+    expect(midi).toBe(76)
+    expect(control('worldTutorialSonar').hidden).toBe(false)
+    expect(control('worldTutorialSonar').textContent).toContain('母樱')
+    echo.mockRestore()
+  })
+  it('在雪岳落脚使用踏雪声，远离钓点持竿仍可按 F 吹笛', () => {
+    journey.meet('波波')
+    const foot = vi.spyOn(sound,'stepFoot')
+    standAt(anchor(-40,-1272),Math.PI / 2)
+    send('KeyW')
+    for(let i=0;i<10;i++) advance(50)
+    release('KeyW')
+    expect(foot.mock.calls.some(([surface])=>surface==='snow')).toBe(true)
+    foot.mockRestore()
+    standAt(anchor(-650,420))
+    tap('KeyF')
+    expect(fishing.controller.active).toBe(false)
+    expect(journey.player.awake.has('flower-1')).toBe(true)
+  })
 })

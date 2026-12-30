@@ -133,13 +133,14 @@ function residentMesh(scene: THREE.Scene, name: Resident, journey?: Expedition) 
       }
       case '松伯': {
         const wave = greeting * (1 - near), hello = gesture(t, 3.8, .22, 1.19) * near
-        if (lantern) lantern.visible = night
+        const welcoming = night || !!journey?.summitChimeHung
+        if (lantern) lantern.visible = welcoming
         pitch += .046 * hello
         nod += .165 * hello
         tilt += .049 * near
         right.rotation.set(-.18 - .08 * sway, -.14 * near, mix(.04 - .092 * hello, 2.24 + .34 * Math.sin(7.6 * t), wave), 'YXZ')
         left.rotation.set(-.09 + .09 * breath, .05 * sway, -.085 - .11 * wave)
-        if (night && lantern) {
+        if (welcoming && lantern) {
           left.rotation.set(-1.07 + .043 * breath, .32, -.08)
           nod += .23 * (1 - near)
           glance -= .24 * (1 - near)

@@ -1,19 +1,22 @@
 import './style.css'
+import { computeRenderPose } from './player/renderPose'
+import { WorldTutorialController } from './ui/worldTutorial'
+import { WORLD_VERSION_V3, WORLD_LIMIT, type ComfortCameraSettings } from './game/v30Contracts'
 import { joint, loadModels } from './render/models'
 import { bindDialog } from './ui/dialogs'
-import { PixelRenderer, setCameraOccluderEnabled, styles } from './render/pixelRenderer'
+import { PixelRenderer, buildFramePerfSnapshot, setCameraOccluderEnabled, styles } from './render/pixelRenderer'
 import { buildWorld } from './world/worldBuilder'
-import { benches, bridgeDeck, bridges, buildings, clamp, creekWaterAt, distance, docks, easels, flowers, ground, inWarmth, islandStops, lookout, onPier,
-  onFishingPlatform, reefDeck, region, road, signs, skiffDeck, smooth, spawn, standingRoof, homewardRings, terrainNormalY, waterfallTiers, waterSurfaceAt, waystones, windSites } from './world/archipelagoV2'
-import { daylight, MOODS, MOOD_NAMES, type DaylightMood } from './world/daylightMoods'
+import { benches, bridgeDeck, bridges, buildings, clamp, creekWaterAt, distance, docks, easels, flowers, ground, inWarmth, islandAt, islandStops, lookout, mirrorStone, onPier,
+  onFishingPlatform, reefDeck, region, road, signs as worldSigns, skiffDeck, smooth, spawn, standingRoof, homewardRings, terrainHeight, terrainNormalY, walkingSurface, waterfallTiers, waterSurfaceAt, waystones, windSites } from './world/archipelagoV2'
+import { daylight, MOODS, type DaylightMood } from './world/daylightMoods'
 import { HOLD, idle, lotusSiteAt, near, PlayerPhysics, STEP } from './player/playerPhysics'
 import { sugarGliderAvatar } from './player/sugarGliderAvatar'
 import { CameraRig } from './player/cameraRig'
 import { boatDeck } from './player/boatController'
-import { Expedition, finds, talkableNames, type Activity, type Candidate, type Interaction } from './game/expedition'
+import { Expedition, finds, neighbors, talkableNames, type Activity, type Candidate, type Interaction } from './game/expedition'
 import { CAMERA_MODE_LABELS, LOTUS_BOUNCE_SITES, NATURAL_LAWS, SOUND_POSTCARDS, type CameraMode, type GazeTarget } from './game/v25Contracts'
 import { type PhotoAvatarPose } from './game/v26Contracts'
-import { neighborsBook, replies, talk, type Choice } from './game/dialogue'
+import { innkeeperNote, neighborsBook, replies, talk, type Choice } from './game/dialogue'
 import { Flight, Rally, Regatta, Skyglide, regattaBuoys, rings, skyglideRings, type Minigame } from './game/activities'
 import { ANGLING_TIMING, createAnglingSystem, gyotakuCount } from './game/anglingAndGyotaku'
 import { ringCorridorChime, ringIslandNotes } from './audio/ghibliComposer'
@@ -24,7 +27,7 @@ import { GamepadPoller } from './input/gamepadAndPointer'
 import { createPhotoCamera, journeyPhotoCallbacks } from './ui/photoCamera'
 import { islanders, residentNames, type Resident } from './entities/npcs'
 import { summerGames } from './entities/summer'
-import { festival as createCelebration, type Performance } from './entities/festival'
+import { festival as createCelebration, homewardLight, type Performance } from './entities/festival'
 
 declare global {
   interface Window {
@@ -33,6 +36,14 @@ declare global {
   }
 }
 
+const MOOD_NAMES = { day: '晴昼流云', sunset: '暮霞鎏金', night: '星宵雪灯', dawn: '朝雾初樱' } as const
+const signs = worldSigns.map(site => {
+  if (site === worldSigns[0]) return { ...site, name: '汐见夏港 · 潮音邮便舍',
+    text: '夏港收寄六洲来信。拍青瓦归檐，请从栈桥尽头回望。找松伯，过西边的紫藤长桥回春洲。' }
+  if (site.name === '春渠栈桥') return { ...site, name: '春洲初航港 · 春渠栈桥',
+    text: '松伯在春渠栈桥旁等你。往东过断桥，跟着纸雀去找母樱树洞。' }
+  return site
+})
 const element = <Tag extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as Tag
 const canvas = element<HTMLCanvasElement>('game'), menu = element<HTMLDialogElement>('menu')
 await loadModels(undefined, (done, total) => {
@@ -50,7 +61,7 @@ try {
   element('loading').textContent = '当前浏览器或显卡环境未开启 WebGL 2，请开启硬件加速或更换桌面浏览器再试。'
   throw error
 }
-const sound = new Soundscape({ buildings, bridges, docks, lookout, road, waterfallTiers })
+const sound = new Soundscape({ buildings, bridges, docks, lookout, road, walkingSurface, waterfallTiers })
 const world = buildWorld({ onOarDip: sound.onOarDip }), rig = new CameraRig()
 const staminaWheel = new StaminaWheel()
 const gamepad = new GamepadPoller()
@@ -58,6 +69,21 @@ let player = new PlayerPhysics()
 const journey = new Expedition(player, daylight)
 rig.yaw = player.yaw
 rig.mode = journey.cameraMode
+rig.renderFrameDriven = true
+function leaveLessons() {
+  if (journey.onboarding === 'free_roam') return
+  journey.onboarding = 'free_roam'
+  journey.save()
+}
+const worldTutorial = new WorldTutorialController(element('hud'), {
+  runId: () => journey.runId,
+  canSave: () => !journey.readOnly && !journey.corrupt,
+  onComplete: leaveLessons,
+  onDismiss: leaveLessons,
+  onSonar: (dx, dz, yaw, midi) => sound.playSecretSonarEcho(dx, dz, yaw, midi),
+})
+let flutePlayed = false
+let lastRenderDt = STEP
 const residents = islanders(world.scene, journey)
 
 function wadingWaterY(): number | undefined {
@@ -74,10 +100,12 @@ function detectFootSurface(): FootSurface {
   const { x, y, z, mode } = player
   if (mode === 'swim' || distance(player, buildings.bath) < 1.315) return 'water'
   if (mode === 'climb') return 'rock'
+  if (mirrorStone(x, z) !== undefined && wadingWaterY() !== undefined) return 'water'
   if (skiffDeck(x, z) !== undefined || reefDeck(x, z) !== undefined || onFishingPlatform(x, z) ||
       player.riding || docks.some(d => onPier(d, x, z)) || bridgeDeck(x, z) !== undefined ||
       (Math.abs(x - lookout.x) <= lookout.width / 2 && Math.abs(z - lookout.z) <= lookout.depth / 2)) return 'wood'
   if (wadingWaterY() !== undefined) return 'water'
+  if (islandAt(x, z) === 'winter' && y <= terrainHeight(x, z) + .1) return 'snow'
   if (road(x, z).stairs || y > ground(x, z) + .1) return 'stone'
   if (terrainNormalY(x, z) < .73) return 'rock'
   return y <= 2.4 ? 'sand' : 'grass'
@@ -105,7 +133,7 @@ const avatar = sugarGliderAvatar(world.scene, {
 world.useFootstepContacts()
 const summer = summerGames(world.scene, avatar.toolSocket, world.factory), celebration = createCelebration(world.scene)
 const homewardBeacons = homewardRings.map((_, i) => world.scene.getObjectByName('HomewardRing' + (i + 1)))
-let nextHomewardIndex = 0
+let nextHomewardIndex = 0, approachUntil = -1
 const book = element<HTMLDialogElement>('journal'), conversation = element<HTMLDialogElement>('conversation')
 const volume = element<HTMLInputElement>('volume'), mute = element<HTMLButtonElement>('mute')
 const musicSlider = document.getElementById('musicVolume') as HTMLInputElement | null
@@ -113,7 +141,7 @@ const ambientSlider = document.getElementById('ambientVolume') as HTMLInputEleme
 const sfxSlider = document.getElementById('sfxVolume') as HTMLInputElement | null
 let game: Minigame | undefined, show: Performance | undefined, speaking: Resident | undefined
 let sign = signs[0]
-let opening = journey.introSeen ? 6 : 0
+journey.introSeen = true
 let seat: typeof benches[number] | undefined
 let teaStep: { x: number; z: number; start: number } | undefined
 let dirty = true
@@ -123,11 +151,15 @@ const held = new Set<string>(), pressed = new Set<string>()
 const shiftHeld = () => held.has('ShiftLeft') || held.has('ShiftRight')
 const axis = (plus: string, minus: string) => Number(held.has(plus)) - Number(held.has(minus))
 const clearKeys = () => { held.clear(); pressed.clear(); player.cancelInput() }
+let openLettersAfterTalk = false
 const conversationState = bindDialog(conversation, () => {
   speaking = undefined
   clearKeys()
   rig.preview(null)
-  rig.update(player, STEP)
+  if (openLettersAfterTalk) {
+    openLettersAfterTalk = false
+    celebrateReturn()
+  }
 })
 const bookState = bindDialog(book, clearKeys)
 book.addEventListener('click', event => {
@@ -138,7 +170,7 @@ const menuState = bindDialog(menu, () => {
   element('resetConfirm').hidden = true
   element('newJourney').hidden = false
 })
-const labels = ['青瓦邮便舍', '石垣茶畑', '紫阳花崖', '竹林水车', '幽泉秘湾', '杉并木雾林', '云顶天风台', '桧木露天汤', '海湾风铃工坊', '夏滨球场']
+const labels = ['汐见夏港邮便舍', '石垣茶畑', '紫阳花崖', '合掌水车', '幽泉秘湾', '杉并木雾林', '四时天风圣殿', '桧木露天汤', '海湾风铃工坊', '夏滨球场']
 let seconds = 0, accumulator = 0, lastFrame = performance.now(), toastTimer = 0
 function toast(text: string) {
   const note = element('toast')
@@ -161,7 +193,7 @@ const fishing = createAnglingSystem(world.scene, {
     if (event.type === 'catch') {
       gamepad.rumble(.34, .52, 115)
       const hung = journey.recordFishing(fishing.controller.records)
-      toast(hung ? '和纸鱼拓满三景 · 波波在渔舍旁挂起了鱼拓风帘，赠你风绒灯果' : event.message)
+      toast(hung ? '和纸鱼拓满三景 · 波波在渔舍旁挂起了鱼拓风帘，赠你四时风绒露' : event.message)
       if (hung) sound.cue('fruit')
     } else if (event.message && event.type !== 'release' && event.type !== 'cast') toast(event.message)
   },
@@ -178,7 +210,7 @@ const photo = createPhotoCamera({
   cycleStyle: () => { setStyle((renderer.style + 1) % styles.length); return styles[renderer.style].name },
   getMeta: () => ({ ...region(player), moodLabel: `${MOOD_NAMES[daylight.mood]} · ${styles[renderer.style].medium}` }),
 })
-const canPhotoAction = () => opening >= 6 && !game && !show && !speaking && !rig.view &&
+const canPhotoAction = () => !game && !show && !speaking && !rig.view &&
   !book.open && !fishing.controller.active && !photo.active
 const canExploreAction = () => canPhotoAction() && !seat
 const canOpenModal = () => canExploreAction() && !menu.open
@@ -247,6 +279,27 @@ if (cameraModesHost) {
     cameraModesHost.append(button)
   }
 }
+function syncComfort(patch?: Partial<ComfortCameraSettings>) {
+  if (patch) journey.comfortSettings = { ...journey.comfortSettings, ...patch }
+  rig.setComfortSettings(journey.comfortSettings)
+  const { antiVimsEnabled, baseFov, centerAnchorDot } = journey.comfortSettings
+  worldTutorial.setCenterAnchorVisible(centerAnchorDot)
+  for (const button of element('antiVimsButtons').querySelectorAll('button'))
+    button.setAttribute('aria-pressed', String(antiVimsEnabled === (button.value === 'on')))
+  for (const button of element('fovButtons').querySelectorAll('button'))
+    button.setAttribute('aria-pressed', String(baseFov === Number(button.value)))
+  const dot = element('centerAnchorToggle')
+  dot.textContent = '屏幕中心稳像点：' + (centerAnchorDot ? '开' : '关')
+  dot.setAttribute('aria-pressed', String(centerAnchorDot))
+  dirty = true
+  if (patch) journey.save()
+}
+for (const button of element('antiVimsButtons').querySelectorAll('button'))
+  button.onclick = () => syncComfort({ antiVimsEnabled: button.value === 'on' })
+for (const button of element('fovButtons').querySelectorAll('button'))
+  button.onclick = () => syncComfort({ baseFov: Number(button.value) as ComfortCameraSettings['baseFov'] })
+element('centerAnchorToggle').onclick = () => syncComfort({ centerAnchorDot: !journey.comfortSettings.centerAnchorDot })
+syncComfort()
 function mixer() {
   volume.value = String(Math.round(journey.volume * 100))
   if (musicSlider) musicSlider.value = String(Math.round(journey.musicVolume * 100))
@@ -270,18 +323,8 @@ document.getElementById('photoButton')?.addEventListener('click', openPhoto)
 document.getElementById('hudPhotoButton')?.addEventListener('click', () => { if (canPhotoAction() && !menu.open) openPhoto() })
 function listen() {
   sound.unlock(journey)
-  if (opening < 6) sound.opening(opening)
 }
 window.addEventListener('pointerdown', listen, true)
-function finishOpening() {
-  opening = 6
-  resetTravelHud()
-  sound.end()
-  journey.introSeen = true
-  journey.save()
-  rig.preview(null)
-  rig.update(player, STEP)
-}
 function sit(bench: typeof benches[number]) {
   clearKeys()
   seat = bench
@@ -291,11 +334,13 @@ function sit(bench: typeof benches[number]) {
   rig.yaw = bench.yaw + ([-.67, .38, -.4, -.73, .42, -.38, .5, .22, -.25][benches.indexOf(bench)] ?? 0)
   rig.pitch = .17
   Object.assign(player, { x: bench.x, z: bench.z, yaw: bench.yaw, y: bench.y + .52, vx: 0, vy: 0, vz: 0 })
+  player.snapPrevPose()
 }
 function stand() {
   if (!seat) return
   const x = seat.x + Math.sin(seat.yaw) * .8, z = seat.z - Math.cos(seat.yaw) * .8
-  Object.assign(player, { x, y: ground(x, z), z })
+  Object.assign(player, { x, y: ground(x, z, seat.y), z })
+  player.snapPrevPose()
   seat = undefined
   rig.resting = false
   element('hud').inert = false
@@ -304,6 +349,8 @@ function stand() {
 
 // Replacing the player must never restore the previous bench's coordinates.
 function leaveForPort() {
+  guidingUntil = approachUntil = -1
+  portSteps = 0
   if (show) {
     show = undefined
     sound.end()
@@ -315,6 +362,8 @@ function leaveForPort() {
   summer.resetHomeward()
   nextHomewardIndex = 0
   teaStep = undefined
+  flutePlayed = false
+  accumulator = 0
   seat = undefined
   rig.resting = false
   rig.nearbySpeaker = null
@@ -330,20 +379,27 @@ function play(activity: Activity) {
     : activity === 'skyglide' ? new Skyglide(player)
     : activity === 'regatta' ? new Regatta(player)
     : new Rally(player)
+  player.snapPrevPose()
   journey.syncBoat()
   rig.preview(null)
   rig.yaw = player.yaw
   rig.pitch = activity === 'flightTrial' || activity === 'skyglide' ? .36 : activity === 'regatta' ? .18 : .15
-  rig.update(player, STEP)
   if (game.kind === 'battledore') rig.court()
 }
-function finishGame() {
+function finishGame(returnToPier = false) {
   if (!game) return
   if (game.kind === 'battledore') {
     player.vx = player.vz = 0
     clearKeys()
   } else if (game.kind === 'regatta') {
     clearKeys()
+    if (returnToPier) {
+      game.returnToPier(player)
+      rig.yaw = player.yaw
+      rig.pitch = .12
+      journey.save()
+      toast('已返抵春洲初航港 · 赛牌就在栈桥入口')
+    }
     journey.syncBoat()
   } else {
     pressed.clear()
@@ -351,7 +407,6 @@ function finishGame() {
   }
   game = undefined
   rig.preview(null)
-  rig.update(player, STEP)
 }
 function closeConversation() { conversationState.close() }
 function converse(name: Resident, choice?: Choice) {
@@ -364,7 +419,9 @@ function converse(name: Resident, choice?: Choice) {
   const before = journey.rewards.size
   const firstDispatch = name === '松伯' && !journey.hasMainChime && !journey.metTravelers.has('黑太')
   const { x, z } = player
+  const pending = name === '松伯' && journey.summitChimeHung && !journey.quests.homecoming
   const result = talk(journey, name, action ?? 'chat')
+  if (pending && journey.quests.homecoming) openLettersAfterTalk = true
   if (action === 'giveBasket' && (x !== player.x || z !== player.z)) {
     // The save and physics move immediately. Ease the visible last part of
     // the sidestep, keeping both models clear even on the first frame.
@@ -419,6 +476,16 @@ function announceNewLaw(previousCount: number) {
   toast(`领悟海岛自然法则 · 「${spec.title}」`)
   return true
 }
+let guidingUntil = -1, guideLabel = ''
+function guideWind() {
+  const target = journey.resolveGuidingTarget()
+  guideLabel = target.label
+  // The ribbon itself lasts 3.2 s. Keep listening through the walk to a
+  // spring and the next crossing, emitting again only when the action changes.
+  guidingUntil = seconds + (target.y >= 205 && player.y >= 195 ? 24 : 3.2)
+  world.triggerGuidingWind?.(player, target, seconds)
+  return target
+}
 function whistle() {
   const prevLaws = journey.discoveredLaws.size
   const prevRewards = journey.rewards.size
@@ -428,18 +495,13 @@ function whistle() {
     sound.playSoundPostcard(recorded)
     world.triggerSoundRipple?.(player, 0xffe69b)
   }
-  let awakened = 0
-  if (journey.tools.reedFlute) {
-    awakened = player.playFlute()
-    sound.cue('flute')
-    world.triggerSoundRipple?.(player, 0xb8fff0)
-    if (awakened) journey.save()
-  } else if (!recorded) {
-    sound.playGuidingWind()
-    world.triggerSoundRipple?.(player, 0xfff0c2)
-  }
-  const target = journey.resolveGuidingTarget()
-  world.triggerGuidingWind?.(player, target, seconds)
+  const awakened = player.playFlute(true)
+  if (journey.updateMirrorEcho(0, true)) return
+  flutePlayed = true
+  sound.cue('flute')
+  world.triggerSoundRipple?.(player, 0xb8fff0)
+  if (awakened) journey.save()
+  const target = guideWind()
   const newScarf = journey.rewards.size > prevRewards && journey.rewards.has('scarf')
   if (newScarf) sound.cue('fruit')
   const newLawSpec = journey.discoveredLaws.size > prevLaws
@@ -452,7 +514,7 @@ function whistle() {
   if (recorded && awakened) extras.push('唤醒附近风道')
   const suffix = extras.length ? ' · ' + extras.join(' · ') : ''
   if (recorded) {
-    toast(`已收录夏声 · 《${recorded.title}》 (${journey.recordedVoices.size} / ${SOUND_POSTCARDS.length})${suffix}`)
+    toast(`已收录旬音 · 《${recorded.title}》 (${journey.recordedVoices.size} / ${SOUND_POSTCARDS.length})${suffix}`)
   } else if (awakened) {
     toast(`风道与山荷叶已唤醒  ·  ${player.awake.size} / ${windSites.length + LOTUS_BOUNCE_SITES.length}${suffix}`)
   } else if (extras.length) {
@@ -464,6 +526,12 @@ function whistle() {
 journey.hooks = {
   talk: converse, play, score: (area, mode) => sound.score(area, mode), journal: () => openBook(),
   summit: startShow, flute: whistle,
+  landingHint: () => toast('松开空格收翼，或按 Shift 俯冲落庭'),
+  mirrorEcho: (spot, complete) => {
+    world.triggerSoundRipple?.({ x: spot.x, z: spot.z, y: player.y }, 0xffe5a0)
+    sound.mirrorEcho(spot.midiNote)
+    toast(spot.whisper + (complete ? '　《镜海余波 · 潮汐回音笺》已收入手账书信。' : ''))
+  },
   island: (id, text, notes) => {
     if (text) toast(text)
     if (id === 'bottle') sound.cue('paper')
@@ -482,7 +550,7 @@ journey.hooks = {
   },
   bell: () => {
     sound.callBell(player, buildings.shrine)
-    toast('岚山晚钟回荡 · 璃音在工坊与汐见港挂起了海蓝风铃，赠你风绒灯果')
+    toast('岚山晚钟回荡 · 璃音在工坊与汐见夏港挂起了海蓝风铃，赠你四时风绒露')
   },
 }
 element('journalButton').onclick = () => { if (canOpenModal()) openBook() }
@@ -493,6 +561,7 @@ function startShow() {
   summer.resetHomeward()
   nextHomewardIndex = 0
   player.yaw = Math.atan2(buildings.tower.x - player.x, player.z - buildings.tower.z)
+  player.snapPrevPose()
   player.song = player.vx = player.vy = player.vz = 0
   show = {
     full: true, voices: journey.ensembleVoices,
@@ -512,30 +581,47 @@ function endShow(mode: 'complete' | 'escape' | 'abort' = 'complete') {
   if (!cancelled) {
     const first = homewardRings[0]
     rig.yaw = player.yaw = Math.atan2(first.x - player.x, player.z - first.z)
+    player.snapPrevPose()
     rig.pitch = .28
     summer.resetHomeward()
     nextHomewardIndex = 0
     if (journey.perform()) {
       returning = true
-      toast('主风铃已在云海唱响 · 顺着海湾金色的风铃光标盘旋滑翔（或按住 Shift 俯冲降高），一路飞回汐见港吧！')
+      toast('主风铃已在云海唱响 · 顺着海湾金色的风铃光标盘旋滑翔（或按住 Shift 俯冲降高），飞回春洲初航港，在栈桥落脚吧！')
     }
   }
   rig.preview(null)
-  rig.update(player, STEP)
 }
-// A safe return (including restoring a port checkpoint) must first leave
-// the harbour again. A high overhead pass is not a landing.
-let returning = distance(player, spawn) >= 36
-function checkHomecoming() {
+// An arrival from outside can settle on landing. A restored or teleported
+// player already in port must walk a few steps or speak with Songbo.
+const springPier = docks.find(dock => dock.id === 'spring')!
+let returning = !journey.nearSpringPort, portSteps = 0
+function checkHomecoming(walking: boolean) {
   if (!journey.summitChimeHung || journey.quests.homecoming) return
-  if (distance(player, spawn) >= 36) { returning = true; return }
-  if (!returning || (!player.riding && player.mode !== 'walk')) return
-  if (player.riding && (!player.pierLanding || Math.abs(player.boat.speed) < .12)) return
-  if (!player.riding && (onPier(docks[0], player.x, player.z) || terrainNormalY(player.x, player.z) > .73))
+  if (!journey.nearSpringPort) { returning = true; return }
+  if (!returning) {
+    if (!player.settled || !walking ||
+        !(distance(player, neighbors.松伯) < 12 || onPier(springPier, player.x, player.z))) return
+    portSteps += Math.hypot(player.x - player.prevX, player.z - player.prevZ)
+    if (portSteps < 1.2) return
+  }
+  const landing = player.riding && player.pierLanding
+  if (landing && onPier(springPier, landing.x, landing.z)) {
+    player.lastSafePosition = { ...landing, y: springPier.bell.y }
+  } else {
+    const onDeck = onPier(springPier, player.x, player.z) && Math.abs(player.y - springPier.bell.y) < .35
+    const home = distance(player, spawn) < 36 && terrainNormalY(player.x, player.z) > .73
+    if (!player.settled || !(onDeck || home)) return
     player.lastSafePosition = { x: player.x, y: player.y, z: player.z }
+  }
   journey.quests.homecoming = true
   journey.save()
-  toast('欢迎回到汐见港，禾风！松伯点亮了门灯，大家的信都在手账里。')
+  celebrateReturn()
+}
+function celebrateReturn() {
+  returning = false
+  portSteps = 0
+  toast('欢迎回到春洲初航港，禾风！松伯点亮了门灯，大家的信都在手账里。')
   openBook(true)
 }
 function toggleMenu() {
@@ -543,6 +629,7 @@ function toggleMenu() {
   clearKeys()
   if (menu.open) menuState.close()
   else {
+    element<HTMLButtonElement>('newJourney').disabled = journey.readOnly
     element('staminaWheel').hidden = true
     menu.showModal()
     menuState.opened()
@@ -573,10 +660,11 @@ element('resetSave').onclick = () => {
   rig.pitch = .064
   rig.zoom = 1
   rig.preview(null)
-  opening = 0
+  journey.introSeen = true
+  worldTutorial.reset()
+  resetTravelHud()
   menuState.close()
   sound.update(player, false, seconds, { menu: false })
-  sound.opening(0)
 }
 element('return').onclick = () => {
   leaveForPort()
@@ -589,6 +677,9 @@ element('return').onclick = () => {
   toggleMenu()
 }
 const groundActions: Candidate[] = [
+  { site: { ...buildings.inn, z: buildings.inn.z + 4 }, radius: 3, label: '读夏港旅舍老板的留言',
+    enabled: () => player.mode === 'walk' && journey.quests.momoBrave && journey.postcards.size > 0,
+    start: () => { sound.cue('paper'); toast(innkeeperNote(journey)) } },
   ...docks.map(dock => ({ site: dock.bell, radius: 2.45, tool: 'sailboat' as const, label: '敲铃呼船', start: () => {
     if (player.boat.call(dock)) { journey.syncBoat(); sound.callBell(player, dock.bell); toast('邮便小帆船已靠泊') }
   } })),
@@ -628,17 +719,19 @@ window.addEventListener('keydown', event => {
   if (photo.active) return
   const code = event.code
   listen()
-  const exploring = opening >= 6 && !menu.open && !book.open && !speaking && !game && !show && !rig.view
+  const exploring = !menu.open && !book.open && !speaking && !game && !show && !rig.view
   if (code === 'Tab') {
     if (menu.open || conversation.open) return
     if (book.open || (exploring && !seat && !fishing.controller.active)) event.preventDefault()
     else return
   }
-  if (exploring && !seat && journey.tools.fishingRod && fishing.handleKey(code, player, daylight.mood, event.repeat)) {
+  const mirrorFlute = code === 'KeyF' && !fishing.controller.active && player.mode === 'walk' &&
+    mirrorStone(player.x, player.z) !== undefined
+  if (exploring && !seat && !mirrorFlute && journey.tools.fishingRod && fishing.handleKey(code, player, daylight.mood, event.repeat)) {
     event.preventDefault()
     return
   }
-  if (fishing.controller.active && !code.startsWith('Arrow') && code !== 'F1') {
+  if (fishing.controller.active && !code.startsWith('Arrow') && code !== 'F1' && code !== 'KeyR') {
     event.preventDefault()
     if (code === 'Escape' && !event.repeat) fishing.controller.cancel()
     return
@@ -659,12 +752,6 @@ window.addEventListener('keydown', event => {
     return
   }
   const moving = ['KeyW', 'KeyA', 'KeyS', 'KeyD'].includes(code)
-  if (opening < 6) {
-    if (moving || code === 'Space' || code === 'Escape' || code === 'KeyE' || code === 'KeyR' || code.startsWith('Arrow'))
-      finishOpening()
-    if (code === 'KeyR') { whistle(); return }
-    if (!moving && code !== 'KeyE') return
-  }
   if (code === 'F1') { setStyle((renderer.style + 1) % styles.length); return }
   if (book.open) {
     if (code === 'Tab' || code === 'Escape') bookState.close()
@@ -684,14 +771,14 @@ window.addEventListener('keydown', event => {
     stand()
     if (!moving) return
   }
-  if (seat && !code.startsWith('Arrow') && code !== 'KeyR') return
+  if (seat && !code.startsWith('Arrow') && code !== 'KeyR' && code !== 'KeyF') return
   if (show) { if (code === 'Escape') endShow('escape'); return }
   if (rig.view) { previewKey(code); return }
   if (code === 'Escape') { toggleMenu(); return }
   if (menu.open) return
   if (game && game.kind !== 'battledore') {
     if (code === 'KeyR') { play(game.kind); return }
-    if ((game.finished || game.failed || game.kind === 'regatta') && code === 'KeyE') { finishGame(); return }
+    if ((game.finished || game.failed || game.kind === 'regatta') && code === 'KeyE') { finishGame(true); return }
   }
   if (code === 'Tab') {
     if (canOpenModal()) journey.hooks.journal?.(journey)
@@ -717,7 +804,7 @@ document.addEventListener('visibilitychange', () => {
 window.addEventListener('resize', () => { renderer.resize(); rig.resize(); dirty = true })
 canvas.onpointerdown = event => {
   if (photo.active) return
-  if (rig.mode === 'freelook' && canvas.requestPointerLock && opening >= 6 && !menu.open && !book.open && !speaking) {
+  if (rig.mode === 'freelook' && canvas.requestPointerLock && !menu.open && !book.open && !speaking) {
     canvas.requestPointerLock()
     return
   }
@@ -886,14 +973,6 @@ function handleGamepadFrame(dt: number): boolean {
     pendingPad = mergePadEdge(pendingPad, pad)
     return false
   }
-  if (opening < 6) {
-    if (pad.flutePressed) { finishOpening(); whistle(); return true }
-    if (pad.jumpPressed || pad.interactPressed || pad.menuPressed || Math.abs(pad.forward) > .3 || Math.abs(pad.right) > .3) {
-      finishOpening()
-      return true
-    }
-    return false
-  }
   if (pad.stylePressed) setStyle((renderer.style + 1) % styles.length)
   if (pad.menuPressed) { toggleMenu(); return true }
   if (pad.journalPressed && canOpenModal()) { openBook(); return true }
@@ -912,12 +991,6 @@ function simulate() {
   const changing = daylight.changing
   if (!fishing.controller.active || !daylight.auto) daylight.step(STEP)
   if ((changing && !daylight.changing) || (daylight.auto && daylight.mood !== journey.mood)) { syncMood(); journey.save() }
-  if (opening < 6) {
-    opening += STEP
-    if (opening >= 6 - 1e-9) finishOpening()
-    else rig.opening(opening)
-    return
-  }
   if (show) {
     show.time += STEP
     rig.panorama(show.time, show.duration)
@@ -925,7 +998,7 @@ function simulate() {
     return
   }
   if (speaking) { rig.portrait(STEP); return }
-  if (rig.view) { rig.update(player, STEP); return }
+  if (rig.view) return
   const input = idle()
   const pan = axis('ArrowRight', 'ArrowLeft'), tilt = axis('ArrowDown', 'ArrowUp')
   if (pan || tilt || pad.lookDx || pad.lookDy)
@@ -938,11 +1011,12 @@ function simulate() {
   rig.fishingActive = fishing.controller.active
   rig.nearbySpeaker = nearestSpeakerForRig()
   if (fishing.controller.active) {
+    player.song = Math.max(0, player.song - STEP)
+    if (pressed.has('KeyR') || pad.flutePressed) whistle()
     if (wasFishing && (pad.jumpPressed || pad.interactPressed || pad.fishPressed))
       fishing.handleKey('Space', player, daylight.mood, false)
     fishing.controller.step(STEP, player)
     pressed.clear()
-    rig.update(player, STEP)
     return
   }
   if (seat) {
@@ -952,9 +1026,8 @@ function simulate() {
     }
     journey.restStep(STEP, inWarmth(player) || daylight.mood === 'sunset')
     player.song = Math.max(0, player.song - STEP)
-    if (pressed.has('KeyR') || pad.flutePressed) whistle()
+    if (pressed.has('KeyR') || pressed.has('KeyF') || pad.flutePressed) whistle()
     pressed.clear()
-    rig.update(player, STEP)
     return
   }
   const keyForward = axis('KeyW', 'KeyS'), keyRight = axis('KeyD', 'KeyA')
@@ -969,9 +1042,10 @@ function simulate() {
   input.jump = held.has('Space') || pad.jump
   input.pressed = pressed.has('Space') || pad.jumpPressed
   input.interact = pressed.has('KeyE') || pad.interactPressed
-  const whistlePressed = pressed.has('KeyR') || pad.flutePressed
+  const whistlePressed = pressed.has('KeyR') || pressed.has('KeyF') || pad.flutePressed
   pressed.clear()
   if (game?.kind === 'battledore') {
+    player.snapPrevPose()
     const prize = game.step(STEP, input, journey, () => sound.cue('rally'))
     if (prize) { toast(prize); sound.cue('fruit') }
     rig.court()
@@ -989,9 +1063,9 @@ function simulate() {
        terrainNormalY(player.x + .55 * Math.sin(player.yaw), player.z - .55 * Math.cos(player.yaw)) < .73))
     staminaWheel.flashEmpty(seconds)
   if (game?.kind === 'flightTrial' || game?.kind === 'skyglide' || game?.kind === 'regatta') {
-    if (whistlePressed || pad.retryPressed) { play(game.kind); return }
+    if (pad.flutePressed || pad.retryPressed) { play(game.kind); return }
     if ((game.finished || game.failed || game.kind === 'regatta') && (input.interact || pad.exitPressed)) {
-      finishGame()
+      finishGame(input.interact)
       return
     }
     const settled = game.finished || game.failed
@@ -1005,12 +1079,11 @@ function simulate() {
         : game.kind === 'skyglide' ? `云海掠浪长翔完赛 · ${game.elapsed.toFixed(2)} 秒！`
         : `青岚扬帆乘风赛完赛 · ${game.elapsed.toFixed(2)} 秒！`)
     }
-    if (!settled && game.failed) toast('偏离航线 · 按 R 重新试飞')
-    rig.update(player, STEP)
+    if (!settled && game.failed) toast(game.kind === 'skyglide' && game.missedSkim
+      ? '掠浪不足 · 到浪尖前松开 Shift 和 S，按 R 重飞' : '偏离航线 · 按 R 重新试飞')
     return
   }
   if (whistlePressed) {
-    if (journey.canPerform()) { startShow(); return }
     whistle()
   }
   if (input.interact) {
@@ -1030,21 +1103,29 @@ function simulate() {
   }
   const spin = player.spin
   const prevLaws = journey.discoveredLaws.size
+  // Give the pilot a moment to release steering after the final ring. The
+  // physics controller yields immediately to the next steering or dive input.
+  if (seconds < approachUntil && player.mode === 'glide' && !journey.quests.homecoming &&
+      distance(player, springPier.bell) < 55 && !input.right && !input.forward && !input.pull &&
+      !input.pressed && !input.dive && !input.instantSpin) {
+    player.handOffGlide(true)
+    approachUntil = -1
+  }
   player.step(STEP, input)
   flushMotionCues()
   journey.syncBoat()
   if (player.fluff <= 0 && (climbing || (player.mode === 'climb' && reserve > 0))) staminaWheel.flashEmpty(seconds)
   // collect() also updates onboarding, natural laws and safe checkpoints after each movement.
   if (journey.collect()) {
-    toast(`风绒灯果  ·  体力上限 ${player.capacity}`)
+    toast(`四时风绒露  ·  体力上限 ${player.capacity}`)
     sound.cue('fruit')
     gamepad.rumble(.25, .35, 85)
   } else {
     announceNewLaw(prevLaws)
   }
   if (player.spin > spin) sound.cue('spin')
-  rig.update(player, STEP)
-  checkHomecoming()
+  if (seconds < guidingUntil && player.y > 195 && journey.resolveGuidingTarget().label !== guideLabel) guideWind()
+  checkHomecoming(!!(input.forward || input.right))
 }
 
 const keys = (list: string[][]) => list.map(([key, hint]) => `<span><kbd>${key}</kbd>${hint}</span>`).join('')
@@ -1070,9 +1151,12 @@ function updateRingCue() {
   if (!cueEl) return
   if (!homewardBeacons[0]?.visible) nextHomewardIndex = 0
   const ring = homewardBeacons[0]?.visible && !game && player.mode === 'glide' ? homewardRings[nextHomewardIndex] : undefined
-  if (!ring) { cueEl.hidden = true; return }
-  const projected = rig.projectCue(ring)
+  const approach = homewardBeacons[0]?.visible && !game && nextHomewardIndex >= homewardRings.length &&
+    !journey.quests.homecoming && player.mode === 'glide'
+  if (!ring && !approach) { cueEl.hidden = true; return }
+  const projected = rig.projectCue(ring ?? springPier.bell)
   if (projected.onScreen) { cueEl.hidden = true; return }
+  cueEl.style.opacity = String(homewardLight(player))
   cueEl.hidden = false
   const w = window.innerWidth || 1280, h = window.innerHeight || 720
   const padX = Math.min(96, w * .1), padY = Math.min(82, h * .11)
@@ -1082,7 +1166,7 @@ function updateRingCue() {
   cueEl.style.top = `${Math.round(y)}px`
   cueEl.style.setProperty('--angle', `${projected.angle.toFixed(3)}rad`)
   const label = cueEl.querySelector('span')
-  if (label) label.textContent = `归港金环 ${nextHomewardIndex + 1}/5`
+  if (label) label.textContent = approach ? '春洲初航港 · 落上栈桥' : `归港金环 ${nextHomewardIndex + 1}/${homewardRings.length}`
 }
 
 function draw() {
@@ -1098,15 +1182,30 @@ function draw() {
   }
   dirty = false
   frameCount++
-  const intro = opening < 6
   journey.updateScore(place.area)
   avatar.setOutfits(journey.outfits)
   avatar.setGazeTarget(pickGazeTarget())
   avatar.root.visible = !speaking || distance(player, journey.siteFor(speaking)) > 1.05
+  const renderAlpha = clamp(accumulator / STEP, 0, 1)
+  const renderPose = computeRenderPose(player, renderAlpha)
   if (photo.active) photo.apply(rig.camera)
-  world.update(player, seconds, rig.camera, rig.focus, journey)
+  else if (!show && !speaking && game?.kind !== 'battledore' && !paused)
+    rig.updateRenderFrame(player, lastRenderDt, renderPose)
+  // The snow street is a north-south ravine. Look along the lit water
+  // instead of using the default island-centred sketch orbit.
+  if (rig.view === 'sketch' && easels[rig.index]?.name === '银山雪灯') {
+    const at = bridges[1], radius = 42 * clamp(1.19 / rig.camera.aspect, 1, 3)
+    const angle = rig.orbit + .13
+    rig.focus.set(at.x, at.y + 3, at.z)
+    const x = at.x + radius * Math.sin(angle), z = at.z + radius * Math.cos(angle)
+    rig.camera.position.set(x, Math.max(at.y + radius * .62, terrainHeight(x, z) + 12), z)
+    rig.camera.lookAt(rig.focus)
+    rig.camera.updateMatrixWorld()
+  }
+  world.update(player, seconds, rig.camera, rig.focus, journey, renderPose.boat)
   const flare = player.mode === 'glide' && held.has('KeyS')
   avatar.update(player, seconds, {
+    renderPose,
     paddlePhase: world.skiffState.paddlePhase, grips: world.skiffState.grips,
     rally: game?.kind === 'battledore',
     seated: !!seat, wallNormal: player.wallNormal, wallContactOffset: player.wallContactOffset,
@@ -1125,9 +1224,13 @@ function draw() {
   }
   // Read the bent tip only after the wrist and rod have their current world transforms.
   fishing.rig.update(fishing.controller, player)
-  residents(player, seconds, rig.camera, rig.focus, intro, game?.kind === 'battledore' ? game : undefined)
+  residents(player, seconds, rig.camera, rig.focus, false, game?.kind === 'battledore' ? game : undefined)
   summer(game, seconds, player, index => {
     nextHomewardIndex = index + 1
+    if (nextHomewardIndex === homewardRings.length) {
+      approachUntil = seconds + 2.8
+      toast('松开方向键，顺着金风落上春洲栈桥 · 也可乘船靠泊')
+    }
     sound.cue('ring')
     gamepad.rumble(.18, .1, 48)
     player.speed = Math.min(24.5, Math.max(player.speed, 13.6) + 2.4)
@@ -1135,29 +1238,42 @@ function draw() {
   // The world's permanent chime replaces the animated one after the first show.
   petals = celebration(seconds, !!show && !journey.summitChimeHung, show)
   windCalls = 0
-  setCameraOccluderEnabled(!photo.active && !seat && !show && !rig.view && opening >= 6)
+  setCameraOccluderEnabled(!photo.active && !seat && !show && !rig.view)
   renderer.draw(world.scene, rig.camera, rig.focus, player.riding ? boatDeck : player.y, standingRoof(player))
   updateTravelHud(journey, seconds, activityHint(journey, game, fishing.controller.phase), activeInteractionLabel())
   updateRingCue()
-  if (paused || intro || show || rig.view || speaking || seat) element('staminaWheel').hidden = true
+  if (paused || show || rig.view || speaking || seat) element('staminaWheel').hidden = true
   else staminaWheel.update(player, rig.camera, seconds)
   element('needle').style.transform = `rotate(${-rig.yaw}rad)`
-  element('north').style.transform = `translate(-50%, -50%) rotate(${-rig.yaw}rad) translateY(-33px) rotate(${rig.yaw}rad)`
+  element('north').style.transform = `translate(-50%, -50%) rotate(${-rig.yaw}rad) translateY(var(--north-radius)) rotate(${rig.yaw}rad)`
   const note = element('toast')
-  note.hidden = intro || !!show || !!rig.view || !!speaking || photo.active
+  note.hidden = !!show || !!rig.view || !!speaking || photo.active
   if (!note.hidden && !paused && lastWarning !== journey.saveWarning) {
     lastWarning = journey.saveWarning
     if (lastWarning) toast(lastWarning)
   }
-  element('prologue').hidden = !intro
   element('hud').classList.toggle('resting', !!seat)
-  element('bubbles').hidden = intro || !!seat || !!rig.view || !!show || !!speaking || photo.active || (!!game && game.kind !== 'battledore')
   element('frame').hidden = !rig.view && !show
-  element('hud').hidden = intro || !!rig.view || !!show || !!speaking || photo.active
-  if (intro || seat || photo.active) return
+  element('hud').hidden = !!rig.view || !!show || !!speaking || photo.active
+  // Measure the current frame's HUD, including a newly shown toast or interaction.
+  const score = element('score')
+  score.hidden = !game
+  worldTutorial.setGuideVisible(!game && !seat)
+  if (!paused && !game && !seat && !show && !speaking && !rig.view) {
+    worldTutorial.update({
+      ...renderPose, mode: player.mode, speed: Math.hypot(player.vx, player.vz),
+      surfing: player.surfing, climbed: player.mode === 'climb' || player.mantleRemaining > 0,
+      windmillAwake: player.awake.has('flower-1'), flutePlayed, flutePulse: true, riding: player.riding, glideDistance: player.glideDistance,
+      collectedCount: journey.collectedDewCount,
+      collectedIds: journey.rewards,
+    }, rig.camera)
+    flutePlayed = false
+  }
+  element('bubbles').hidden = worldTutorial.nearAnchor || !!seat || !!rig.view || !!show || !!speaking || photo.active || (!!game && game.kind !== 'battledore')
+  if (seat || photo.active) return
   if (show) {
-    element('caption').textContent = '群岛共鸣 · 夏云寄声'
-    element('direction').textContent = show.time < 1.45 ? '把朱红长绳系在天风台上。' : '风越过五座岛屿，捎来大家的回音。'
+    element('caption').textContent = '群岛共鸣 · 四时寄声'
+    element('direction').textContent = show.time < 1.45 ? '把朱红长绳系在天风台上。' : '风越过六洲七庭，捎来大家的回音。'
     element('frameHelp').innerHTML = keys([['Esc', show.time < 2 ? '取消挂铃' : '结束演奏']])
     return
   }
@@ -1168,8 +1284,6 @@ function draw() {
     element('frameHelp').innerHTML = keys(sketch ? [['A / D', '环望'], ['空格', '记录写生点'], ['Esc', '返回']] : [['A / D', '切换地标'], ['Esc', '返回']])
     return
   }
-  const score = element('score')
-  score.hidden = !game
   const hideTopButtons = !!game || fishing.controller.active
   element('journalButton').hidden = element('menuButton').hidden = hideTopButtons
   const hudPhoto = document.getElementById('hudPhotoButton')
@@ -1182,8 +1296,14 @@ function draw() {
     const best = game.kind === 'skyglide' ? journey.bestSkyglide : journey.bestFlight
     const ring = game.target
     const turn = ring && Math.atan2(ring.x - player.x, player.z - ring.z) - player.yaw
+    const vertical = ring ? ring.y - (player.y + .8) : 0
+    const pullingOut = game.kind === 'skyglide' && ring?.y <= 8 && player.y < 26
+    const altitude = pullingOut ? ' · 松开 Shift 和 S，展翼掠浪' : Math.abs(vertical) >= 2
+      ? ' · ' + (vertical > 0 ? '↑ 抬升 ' : '↓ 俯冲 ') + Math.round(Math.abs(vertical)) + ' m' : ''
     const cue = !ring || Math.cos(turn) > .994 ? '顺风直行' : Math.sin(turn) < 0 ? '← 向左压翼' : '向右压翼 →'
-    const status = game.finished ? `${game.record ? '新纪录！' : '完赛！'} 最快 ${best.toFixed(2)} 秒 · E 继续` : game.failed ? '偏离航线 · R 重飞 / E 继续旅行' : cue
+    const failure = game.missedSkim ? game.skimProgress : '偏离航线'
+    const status = game.finished ? `${game.record ? '新纪录！' : '完赛！'} 最快 ${best.toFixed(2)} 秒 · E 继续`
+      : game.failed ? failure + ' · R 重飞 / E 继续旅行' : cue + altitude
     score.innerHTML = `${title}　<strong>${game.passed}</strong> / ${total}　${game.elapsed.toFixed(2)} 秒<small>${status}</small>`
   } else if (game?.kind === 'regatta') {
     const buoy = game.target
@@ -1191,7 +1311,7 @@ function draw() {
     const sharp = turn !== undefined && Math.cos(turn) < .55
     const cue = !buoy || Math.cos(turn!) > .985 ? '迎风直航'
       : Math.sin(turn!) < 0 ? (sharp ? '← 减帆左转' : '← 左满舵') : (sharp ? '减帆右转 →' : '右满舵 →')
-    const status = game.finished ? `${game.record ? '新纪录！' : '完赛！'} 最快 ${journey.bestRegatta.toFixed(2)} 秒 · E 返航` : `${cue} · R 重赛 / E 离赛`
+    const status = game.finished ? `${game.record ? '新纪录！' : '完赛！'} 最快 ${journey.bestRegatta.toFixed(2)} 秒 · E 返报名港 / Esc 留在海上` : `${cue} · R 重赛 / E 返港`
     score.innerHTML = `青岚扬帆乘风赛　<strong>${game.passed}</strong> / ${regattaBuoys.length}　${game.elapsed.toFixed(2)} 秒<small>${status}</small>`
   }
 }
@@ -1199,6 +1319,7 @@ function draw() {
 function advance(ms: number) {
   if (!Number.isFinite(ms) || ms < 0) return
   const dt = Math.min(.1, ms / 1000)
+  lastRenderDt = dt
   handleGamepadFrame(dt)
   if (menu.open || book.open) { draw(); return }
   if (photo.active) { photo.update(dt); photo.apply(rig.camera); dirty = true; draw(); return }
@@ -1207,7 +1328,13 @@ function advance(ms: number) {
   draw()
 }
 window.render_game_to_text = () => JSON.stringify({
-  version: '2.7.0', coordinates: '米；+x 东，+z 南，+y 向上；海平面 0，边界 ±550', ...region(player),
+  version: WORLD_VERSION_V3, coordinates: `米；+x 东，+z 南，+y 向上；海平面 0，边界 ±${WORLD_LIMIT}`, ...region(player),
+  surfing: player.surfing, koiDrafting: player.koiDrafting, comfort: rig.comfort,
+  tutorialDeparted: worldTutorial.departed, tutorialSkipped: worldTutorial.skipped,
+  mirrorEchoCount: journey.mirrorEchoCount, mirrorEchoComplete: journey.mirrorEchoComplete,
+  tutorialStep: worldTutorial.stepIndex, tutorialCompleted: worldTutorial.completed, tutorialLearned: worldTutorial.achievements,
+  cameraPitchDeg: Math.asin(clamp(2 * (rig.camera.quaternion.w * rig.camera.quaternion.x -
+    rig.camera.quaternion.y * rig.camera.quaternion.z), -1, 1)) * 180 / Math.PI,
   staminaUi: {
     meterText: element('meter').textContent?.trim() ?? '',
     meterOpacity: Number(window.getComputedStyle?.(element('meter')).opacity ?? '1'),
@@ -1216,7 +1343,7 @@ window.render_game_to_text = () => JSON.stringify({
     wheelEmpty: element('staminaWheel').classList.contains('empty'),
   },
   residentCount: residentNames.length, warmShield: player.warmShield,
-  opening, rest: seat?.name ?? null, frames: frameCount, replies: replies(journey).map(note => note.name),
+  opening: 6, rest: seat?.name ?? null, frames: frameCount, replies: replies(journey).map(note => note.name),
   onboarding: journey.onboarding, wish: journey.wish, hint: element('hint').textContent, action: activeInteractionLabel(),
   tools: journey.tools, hasMainChime: journey.hasMainChime, worldStory: journey.worldStory,
   ensembleVoices: journey.ensembleVoices, visited: [...journey.visited],
@@ -1235,32 +1362,43 @@ window.render_game_to_text = () => JSON.stringify({
     wildlife: [...journey.photographedWildlife], commissions: [...journey.completedCommissions], acknowledgedCommissions: [...journey.acknowledgedCommissions], photos: journey.photoAlbum.length },
   records: { rally: journey.bestRally, flight: journey.bestFlight, regatta: journey.bestRegatta, skyglide: journey.bestSkyglide, longestGlide: journey.longestGlide },
   met: [...journey.met], metTravelers: [...journey.metTravelers], wearingHat: journey.wearingHat, saved: journey.saved, journalOpen: book.open,
-  nearbyNPCs: residentNames.filter(name => near(player, journey.siteFor(name), name === '松伯' && !journey.hasMainChime ? 5 : 2.6)),
+  nearbyNPCs: residentNames.filter(name => near(player, journey.siteFor(name), name === '松伯' && !journey.hasMainChime ? 6 : 2.6)),
   nearbySigns: signs.filter(site => near(player, site, 2.8)),
   dialogue: speaking ? { name: speaking, line: element('line').textContent, choices: [...element('choices').children].map(button => button.textContent) } : null,
   minigame: !game ? null : game.kind === 'battledore'
     ? { kind: game.kind, rally: game.count, best: journey.bestRally, incoming: game.incoming, phase: game.phase,
         target: game.target, ball: game.ball, dog: game.dog, canSwing: game.canHit(player) }
     : { kind: game.kind, elapsed: game.elapsed,
+        skimDistance: game.kind === 'skyglide' ? game.skimDistance : undefined,
+        skimTime: game.kind === 'skyglide' ? game.skimTime : undefined,
         best: game.kind === 'regatta' ? journey.bestRegatta : game.kind === 'skyglide' ? journey.bestSkyglide : journey.bestFlight,
         passed: game.passed,
         total: game.kind === 'regatta' ? regattaBuoys.length : game.kind === 'skyglide' ? skyglideRings.length : rings.length,
         target: game.target, failed: game.failed, finished: game.finished },
-  performance: show ?? null, render: { ...renderer.metrics, petals, windInstances: world.windRings?.count, windCalls },
-  audio: { state: sound.state, theme: sound.musicTheme, arranged: sound.arrangedTheme, notes: sound.musicNotes, scheduled: sound.scheduled,
+  performance: show ?? null, render: { ...renderer.metrics, gpuCompletedQueue: undefined, petals, windInstances: world.windRings?.count, windCalls, lastWorkMs, maxWorkMs },
+  audio: { state: sound.state, theme: sound.musicTheme, arranged: sound.arrangedTheme, seasonScore: sound.seasonScore,
+    notes: sound.musicNotes, scheduled: sound.scheduled,
     ensembleVoices: sound.ensembleVoices, volume: journey.volume, muted: journey.muted },
-  camera: { eye: rig.camera.position, focus: rig.focus, view: photo.active ? 'photo' : opening < 6 ? 'opening' : seat ? 'rest' : show ? 'panorama' : speaking ? 'portrait' : game?.kind === 'battledore' ? 'court' : rig.view ?? 'follow', index: rig.index, yaw: rig.yaw },
+  camera: { eye: rig.camera.position, focus: rig.focus, view: photo.active ? 'photo' : seat ? 'rest' : show ? 'panorama' : speaking ? 'portrait' : game?.kind === 'battledore' ? 'court' : rig.view ?? 'follow', index: rig.index, yaw: rig.yaw },
   paused: menu.open || book.open || photo.active, seconds,
 }, (_, value) => typeof value === 'number' ? Math.round(value * 1000) / 1000 : value)
+let lastWorkMs = 0, maxWorkMs = 0
+;(window as unknown as { __lastFramePerf?: Record<string, unknown> }).__lastFramePerf = {}
 window.advanceTime = ms => { advance(ms); lastFrame = performance.now() }
 function loop(now: number) {
+  const workStart = performance.now()
   advance(clamp(now - lastFrame, 0, 100))
+  lastWorkMs = performance.now() - workStart
+  if (lastWorkMs > maxWorkMs) maxWorkMs = lastWorkMs
+  const m = renderer.metrics as unknown as Record<string, unknown> | undefined
+  ;(window as unknown as { __lastFramePerf?: Record<string, unknown> }).__lastFramePerf = buildFramePerfSnapshot(lastWorkMs, m, rig.yaw)
   lastFrame = now
   requestAnimationFrame(loop)
 }
-if (opening < 6) rig.opening(0)
-else rig.update(player, STEP)
+window.addEventListener('pagehide', () => renderer.dispose?.(), { once: true })
+renderer.warmPipelines?.(world.scene)
 draw()
+maxWorkMs = 0
 element('loading').hidden = true
 lastFrame = performance.now()
 requestAnimationFrame(loop)

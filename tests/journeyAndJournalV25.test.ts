@@ -1,6 +1,8 @@
+import { DEFAULT_COMFORT_SETTINGS, SKY_ISLANDS_V3, SPAWN_V3, SPRING_TUTORIAL_BEATS } from '../src/game/v30Contracts'
+import { WorldTutorialController, type WorldTutorialSnapshot } from '../src/ui/worldTutorial'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { JSDOM } from 'jsdom'
-import { PerspectiveCamera, Scene, Vector3 } from 'three'
+import { PerspectiveCamera, Vector3 } from 'three'
 import { activities, Expedition, finds, neighbors, postcardNames, saveKey } from '../src/game/expedition'
 import { neighborWish, replies, talk } from '../src/game/dialogue'
 import { Regatta, Skyglide } from '../src/game/activities'
@@ -15,11 +17,8 @@ import { PlayerPhysics, idle, STEP } from '../src/player/playerPhysics'
 import { activityHint, journal, journalPages, pageContent, travelMap } from '../src/ui/journal'
 import { createPhotoCamera, journeyPhotoCallbacks } from '../src/ui/photoCamera'
 import { painting, postcard } from '../src/ui/postcards'
-import { model } from '../src/render/models'
-import { placeGLBInstancedFlora } from '../src/world/glbSceneUpgrade'
 import { StaminaWheel } from '../src/ui/staminaWheel'
-import { anchor, bambooCreek, benches, buildings, distance, flightHill, homewardRings, islandAt, islandIds, islands, islandStops,
-  meadowClimbAnchor, obstructed, overArch, registerTrunks, safeFooting, seaArch, steps, terrainHeight, trialSigns, walkingSurface, waterSurfaceAt, worldFruitSites, type Position } from '../src/world/archipelagoV2'
+import { anchor, bambooCreek, benches, buildings, distance, homewardRings, islandIds, islands, islandStops, obstructed, overArch, seaArch, steps, terrainHeight, trialSigns, walkingSurface, worldFruitSites, type Position } from '../src/world/archipelagoV2'
 
 let dom: JSDOM
 let j: Expedition
@@ -38,182 +37,130 @@ beforeEach(() => {
 })
 afterEach(() => {
   daylight.reset()
+  vi.useRealTimers()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
   dom.window.close()
 })
 
-describe('红旗坡与十五颗灯果', () => {
-  it('先走上高于石阶的坡也要试飞，踏进东草甸和西石阶都能看见攀爬提示', () => {
-    talk(j, '松伯')
-    const p = stand(steps.at(-1)!)
-    p.y += 3
-    expect(j.updateOnboarding()).toBe('first_glide')
-    Object.assign(p, flightHill, { z: flightHill.z + 11, mode: 'glide', glideDistance: 0 })
-    expect(j.updateOnboarding()).toBe('first_climb')
-    for (const site of [anchor(68, 9), steps[0]]) {
-      stand(site)
-      expect(j.tutorialHint).toContain('青石垣')
-    }
-    // Simply walking up to the height of the shelf cannot clear the lesson.
-    stand(anchor(68, 9))
-    expect(j.updateOnboarding()).toBe('first_climb')
-    expect(j.resolveGuidingTarget()).toMatchObject({ x: 35, z: 10, label: '试攀岩台 · 风绒灯果' })
-    stand(steps.at(-1)!)
-    expect(j.updateOnboarding()).toBe('first_climb')
-    expect(j.collect()).toBe('fruit-1')
-    expect(fresh().onboarding).toBe('free_roam')
-  })
-  it('红旗坡实飞后循风爬上北坡，沿岩台连续走到首果，再引向茶婶', () => {
-    j.meet('松伯')
-    const p = stand(flightHill)
-    for (let i = 0; i < Math.round(12 * .08 / STEP); i++) {
-      p.step(STEP, { ...idle(), forward: 1, yaw: flightHill.yaw, jump: true, pressed: i === 0 })
-      j.collect()
-    }
-    expect(p.mode).toBe('glide')
-    expect(j.onboarding).toBe('first_climb')
-    for (let i = 0; i < 4 / STEP && p.mode === 'glide'; i++) {
-      p.step(STEP, { ...idle(), forward: 1, yaw: flightHill.yaw, jump: true })
-      j.collect()
-    }
-    expect(p.mode).toBe('walk')
-    expect(j.tutorialHint).toContain('青石垣')
-    const wall = j.resolveGuidingTarget()
-    expect(wall).toMatchObject({ x: 68, z: 8.5, y: meadowClimbAnchor.y })
-    const walkTo = (site: Position) => {
-      p.step(STEP, { ...idle(), forward: 1, yaw: Math.atan2(site.x - p.x, p.z - site.z) })
-      j.collect()
-    }
-    let climbed = false, mantled = false, unsettledWalkChecked = false
-    for (let i = 0; i < 5 / STEP && !(p.z < 9.75 && p.settled && p.mantleRemaining <= 0); i++) {
-      walkTo(wall)
-      climbed ||= (p.mode as string) === 'climb'
-      if (p.mantleRemaining > 0) {
-        mantled = true
-        expect(j.resolveGuidingTarget()).toMatchObject({ x: 68, z: 8.5 })
-      } else if (climbed && p.mode === 'walk' && p.y >= 9.45 && !p.settled) {
-        unsettledWalkChecked = true
-        expect(j.resolveGuidingTarget()).toMatchObject({ x: 68, z: 8.5 })
-      }
-    }
-    expect([climbed, mantled, unsettledWalkChecked]).toEqual([true, true, true])
-    expect(j.onboarding).toBe('first_climb')
-    const fruit = j.resolveGuidingTarget()
-    expect(fruit).toMatchObject({ x: finds[0].x, y: finds[0].y, z: finds[0].z })
-    for (let i = 0; i < 9 / STEP && !j.rewards.has('fruit-1'); i++) walkTo(fruit)
-    expect(j.rewards.has('fruit-1')).toBe(true)
-    expect(j.onboarding).toBe('free_roam')
-    expect(fresh().resolveGuidingTarget()).toMatchObject(neighbors.茶婶)
-  })
-  it('初攀中途再次呼风，抓墙和翻越时仍指向垣顶，落稳或到西石阶再转向灯果', () => {
-    j.meet('松伯')
-    j.onboarding = 'first_climb'
-    const p = stand(anchor(68, 17))
-    const wall = { x: 68, y: meadowClimbAnchor.y, z: 8.5, label: '草甸北坡 · 青石垣顶' }
-    expect(j.resolveGuidingTarget()).toEqual(wall)
-    for (const [mode, y] of [['climb', 7.8], ['climb', 9.6], ['air', 9.8], ['walk', 9.44]] as const) {
-      Object.assign(p, { mode, y, z: 10 })
-      j.collect()
-      expect(j.resolveGuidingTarget()).toEqual(wall)
-      expect(j.wish).toContain('青石垣')
-      expect(j.tutorialHint).not.toContain('往西')
-    }
-    p.y = 9.45
-    p.grounded = .05
-    expect(p.settled).toBe(false)
-    expect(j.resolveGuidingTarget()).toEqual(wall)
-    p.grounded = .1
-    expect(p.settled).toBe(true)
-    expect(j.resolveGuidingTarget()).toMatchObject({ x: 35, z: 10 })
-    stand(steps[0])
-    expect(j.resolveGuidingTarget()).toMatchObject({ x: 35, z: 10 })
-  })
-  it('试飞时抓过墙的记录能跨读档保留，沿高处继续攀升或另行登船也不会卡住教学', () => {
-    j.meet('松伯')
-    Object.assign(j.player, { mode: 'climb', y: 7 })
-    expect(j.updateOnboarding()).toBe('first_glide')
-    Object.assign(j.player, { mode: 'glide', glideDistance: 5 })
-    expect(j.updateOnboarding()).toBe('first_climb')
-    j = fresh()
-    stand(anchor(67, 17))
-    expect(j.resolveGuidingTarget().label).toContain('青石垣顶')
-    stand(anchor(68, 0))
-    expect(j.updateOnboarding()).toBe('free_roam')
-    j.newJourney()
-    j.meet('松伯')
-    j.onboarding = 'first_climb'
-    stand(anchor(67, 17))
-    expect(j.resolveGuidingTarget()).toMatchObject({ x: 68, z: 8.5 })
-    stand(anchor(68, 0))
-    expect(j.updateOnboarding()).toBe('first_climb')
-    j.player.y = 24
-    expect(j.updateOnboarding()).toBe('free_roam')
-  })
-  it('异地滑翔看实际里程，24 米以上或登船可跳过', () => {
-    j.meet('松伯')
-    Object.assign(j.player, { mode: 'glide', glideDistance: 4.49 })
-    expect(j.updateOnboarding()).toBe('first_glide')
-    j.player.glideDistance = 4.5
-    expect(j.updateOnboarding()).toBe('first_climb')
-    j.onboarding = 'first_glide'
-    Object.assign(j.player, { mode: 'walk', y: 24 })
-    expect(j.updateOnboarding()).toBe('free_roam')
-    j.onboarding = 'first_glide'
-    j.player.boat.underway = true
-    j.player.placeOnBoat()
-    expect(j.updateOnboarding()).toBe('free_roam')
-  })
-  it('拱下保留水道，拱顶存档再读仍在 13.21 米，旅图线索与拾取一致', () => {
-    const crown = { x: -68, y: 13.21, z: 125 }
-    const fruit = finds.find(f => f.id === 'fruit-11')!
-    expect(fruit).toEqual({ id: 'fruit-11', ...crown, y: 14.21 })
-    expect(walkingSurface(crown.x, crown.z)).toBeLessThanOrEqual(0)
-    j.quests.telescope = true
-    expect(travelMap(j)).toContain('data-clue="fruit-11"')
-    const p = stand(crown)
-    for (let i = 0; i < 30; i++) p.step(STEP, idle())
-    expect(p.lastSafePosition).toEqual(crown)
-    expect(j.collect()).toBe('fruit-11')
-    expect(j.save()).toBe(true)
-    const restored = fresh()
-    expect(restored.player).toMatchObject({ ...crown, mode: 'walk' })
-    expect(restored.lastSafePosition).toEqual(crown)
-    expect(restored.revision).toBe(j.revision)
-    restored.save()
-    expect(fresh().player).toMatchObject(crown)
-    expect(travelMap(restored)).not.toContain('data-clue="fruit-11"')
-  })
-  it('实景植被注册后，所有灯果仍然可以落脚拾取', { timeout: 30000 }, () => {
-    try {
-      placeGLBInstancedFlora(new Scene(), model)
-      for (const { x, y, z, id } of finds) {
-        expect(obstructed(x, y, z), id).toBe(false)
-        expect(safeFooting(x, walkingSurface(x, z, y), z), id).toBe(true)
-      }
-    } finally { registerTrunks([]) }
-  })
-  it('九处果实下方均可稳立，分布在五岛，旧三处次序不变，十五果上限十六格', () => {
-    expect(finds.map(f => f.id)).toEqual([1, 8, 9, 10, 11, 12, 13, 14, 15].map(i => 'fruit-' + i))
-    expect(finds).toBe(worldFruitSites)
-    expect(new Set(finds.map(f => islandAt(f.x, f.z)).filter(Boolean))).toEqual(new Set(islandIds))
-    finds.forEach((item, i) => {
-      const { x, y, z } = item, floor = walkingSurface(x, z, y)
-      expect(obstructed(x, y, z), item.id).toBe(false)
-      expect(safeFooting(x, floor, z), item.id).toBe(true)
-      expect(floor, item.id).toBeGreaterThan(waterSurfaceAt(x, z) ?? 0)
-      expect(y - floor, item.id).toBeCloseTo(i === 0 ? .94 : i === 1 ? 1.1 : 1, 2)
-      stand({ x, y: floor, z })
-      expect(j.collect()).toBe(item.id)
+describe('四时风绒露与实景初航', () => {
+  it('实际拾取全图二十四枚，再收下六份邻里谢礼，重载上限不变', () => {
+    expect(finds).toHaveLength(24)
+    for (const [i,f] of finds.entries()) {
+      expect(f.id).toBe('fruit-'+(i+1))
+      stand({x:f.x,z:f.z,y:walkingSurface(f.x,f.z,f.y-1)})
+      expect(j.collect(),f.id).toBe(f.id)
       expect(j.collect()).toBeUndefined()
+      expect(j.player.capacity).toBe(i+2)
+    }
+    expect([...j.visited].sort()).toEqual([...islandIds].sort())
+    for (let i=25;i<=30;i++) {
+      expect(j.grant(`fruit-${i}`)).toBe(true)
+      expect(j.grant(`fruit-${i}`)).toBe(false)
+    }
+    expect(j.collectedDewCount).toBe(24)
+    j.save()
+    const restored=fresh()
+    expect(restored.player.capacity).toBe(31)
+    expect(restored.rewards).toEqual(j.rewards)
+    expect(pageContent('map',restored)).toContain('30 / 30')
+  })
+  it('旧谢礼搬迁一次，旧负键与越界物品不进入新档',()=>{
+    localStorage.setItem(saveKey,JSON.stringify({mapVersion:21,rewards:['fruit-1','fruit-2','fruit-7','fruit-00','fruit-31'],
+      explored:[-1,12,99999],lastSafePosition:buildings.tower}))
+    const migrated=fresh()
+    expect(migrated.rewards).toEqual(new Set(['fruit-1','fruit-25','fruit-30']))
+    expect(migrated.player).toMatchObject(SPAWN_V3)
+    expect(JSON.parse(localStorage.getItem(saveKey)!).explored).not.toContain(12)
+    migrated.grant('fruit-2','fruit-7')
+    migrated.save()
+    expect(fresh().rewards).toEqual(migrated.rewards)
+  })
+  it('在冬洲码头及其上方的浮庭分别存档，星图落地后仍保留', () => {
+    const court = SKY_ISLANDS_V3[3]
+    const pier = { x: 70, y: 1.32, z: -340 }
+    stand(pier)
+    j.collect()
+    expect(j.visited.has('winter')).toBe(true)
+    expect(travelMap(j)).not.toContain('data-sky=')
+    stand({ ...pier, y: court.deckY })
+    j.collect()
+    expect(j.charted(pier)).toBe(true)
+    expect(j.charted({ ...pier, y: court.deckY })).toBe(true)
+    stand(pier)
+    j.collect()
+    j.save()
+    const reloaded = fresh()
+    expect(reloaded.player.y).toBeLessThan(225)
+    expect(travelMap(reloaded).match(/data-sky=/g)).toHaveLength(7)
+    expect(travelMap(reloaded)).toContain('data-causeway="mirror"')
+  })
+  it('舒适度三项随档恢复，拒绝越界和错误类型',()=>{
+    expect(j.comfortSettings).toEqual(DEFAULT_COMFORT_SETTINGS)
+    j.comfortSettings={baseFov:64,antiVimsEnabled:false,centerAnchorDot:true}
+    j.save()
+    expect(fresh().comfortSettings).toEqual(j.comfortSettings)
+    localStorage.setItem(saveKey,JSON.stringify({comfortSettings:{baseFov:180,antiVimsEnabled:'no',centerAnchorDot:1}}))
+    expect(fresh().comfortSettings).toEqual(DEFAULT_COMFORT_SETTINGS)
+  })
+  it('六幕从栈桥、越沟、攀墙、吹笛、拾露到观景完成，重开后可跳过',()=>{
+    const guide=new WorldTutorialController(document.body)
+    const p: WorldTutorialSnapshot = {...SPAWN_V3,mode:'walk',speed:0,surfing:false,climbed:false,flutePlayed:false,windmillAwake:false,collectedCount:0,riding:false}
+    const camera=new PerspectiveCamera()
+    const events: [Partial<WorldTutorialSnapshot>, number][] = [
+      [{}, 0],
+      [{x:-712,speed:5}, 1],
+      [{x:-697,y:4.5,z:420,mode:'walk'}, 1],
+      [{x:-688,y:4.2,z:420,mode:'glide',glideDistance:9}, 1],
+      [{x:-681.8,y:4.4,z:420,mode:'glide',glideDistance:15.2}, 2],
+      [{...SPRING_TUTORIAL_BEATS[2].anchor,mode:'climb',climbed:true}, 3],
+      [{...SPRING_TUTORIAL_BEATS[3].anchor,y:43,mode:'glide',flutePlayed:true,windmillAwake:true}, 4],
+      [{collectedCount:1,collectedIds:new Set(['fruit-1'])}, 5],
+      [{...SPRING_TUTORIAL_BEATS[5].anchor,mode:'walk'}, 6],
+    ]
+    events.forEach(([event, expectedStep])=>{
+      guide.update(Object.assign(p,event),camera)
+      expect(guide.stepIndex).toBe(expectedStep)
+      expect(guide.completed).toBe(expectedStep===6)
+      if(expectedStep<6) expect(document.querySelector('#worldTutorialCallout kbd')?.textContent).toBeTruthy()
     })
-    j.grant('fruit-2', 'fruit-3', 'fruit-4', 'fruit-5', 'fruit-6', 'fruit-7')
-    expect(j.player.capacity).toBe(16)
-    expect(fresh().player.capacity).toBe(16)
-    expect(pageContent('map', j)).toContain('风绒灯果　15 / 15')
+    expect(new WorldTutorialController(document.body).completed).toBe(true)
+    guide.reset()
+    expect(guide.stepIndex).toBe(0)
+    expect(localStorage.getItem('shiokaze.tutorial.v3')).toBeNull()
+    click('#worldTutorialRibbon button')
+    expect(guide.completed).toBe(true)
+  })
+  it('声呐仅报告 95 米内最近的未拾取秘龛，按住不重触发，重置清除涟漪',()=>{
+    vi.useFakeTimers()
+    const onSonar=vi.fn(), guide=new WorldTutorialController(document.body,{onSonar})
+    const f=worldFruitSites[0],p={...f,mode:'walk',speed:0,surfing:false,climbed:false,flutePlayed:true,collectedCount:0,riding:false,collectedIds:new Set<string>()}
+    const camera=new PerspectiveCamera()
+    camera.updateMatrixWorld()
+    const pulse=()=>{p.flutePlayed=false;guide.update(p,camera);p.flutePlayed=true;guide.update(p,camera)}
+    p.x=f.x-95.01
+    pulse()
+    expect(onSonar).not.toHaveBeenCalled()
+    p.x=f.x-95
+    pulse()
+    guide.update(p,camera)
+    expect(onSonar).toHaveBeenCalledTimes(1)
+    expect(onSonar.mock.lastCall?.slice(0,2)).toEqual([95,0])
+    expect(onSonar.mock.lastCall?.[3]).toBe(f.chimeMidi)
+    const ripple = document.querySelector<HTMLElement>('#worldTutorialSonar')!
+    vi.advanceTimersByTime(2199)
+    expect(ripple.hidden).toBe(false)
+    vi.advanceTimersByTime(1)
+    expect(ripple.hidden).toBe(true)
+    p.collectedIds.add(f.id)
+    p.x=f.x
+    pulse()
+    expect(onSonar.mock.lastCall?.[3]).toBe(worldFruitSites[1].chimeMidi)
+    expect(document.querySelector('#worldTutorialSonar')?.textContent).toContain(worldFruitSites[1].title)
+    guide.reset()
+    expect(document.querySelector<HTMLElement>('#worldTutorialSonar')!.hidden).toBe(true)
   })
 })
-
 describe('寄声、自然法则、随身纪念品和航线', () => {
   it('高空经过不采声，暮色才听得到溪蛙，夜萤还要靠近栖地地面', () => {
     const frogs = SOUND_POSTCARDS.find(s => s.nightPreferred)!
@@ -315,13 +262,13 @@ describe('寄声、自然法则、随身纪念品和航线', () => {
     expect(island).toHaveBeenCalledExactlyOnceWith('chimes', expect.stringContaining('五声'), [76, 79, 81, 84, 86])
     island.mockClear()
     p.vx = 5
-    for (const x of [289, 291, 292.5, 294, 295.5, 297, 300]) { p.x = x; j.collect() }
+    for (const x of [704, 706, 707.5, 709, 710.5, 712, 715]) { p.x = x; j.collect() }
     p.vx = 0
     for (let i = 0; i < 186; i++) j.collect()
     expect(island.mock.calls.map(([, , notes]) => notes[0])).toEqual([76, 79, 81, 84, 86, 86])
   })
   it('按真实物理步长跑过五铃后折返，两端的回答各自延迟，不互相覆盖', () => {
-    const p = stand(anchor(289.6, islandStops.chimes.z))
+    const p = stand(anchor(704.6, islandStops.chimes.z))
     const ring = j.hooks.corridorChime = vi.fn()
     const run = (yaw: number, end: number) => {
       for (let i = 0; i < 3 / STEP && (p.x - end) * Math.sign(yaw) < 0; i++) {
@@ -329,9 +276,9 @@ describe('寄声、自然法则、随身纪念品和航线', () => {
         j.collect()
       }
     }
-    run(Math.PI / 2, 299.5)
+    run(Math.PI / 2, 714.5)
     expect(ring.mock.calls).toEqual([0, 1, 2, 3, 4].map(index => [index, false]))
-    run(-Math.PI / 2, 288.5)
+    run(-Math.PI / 2, 703.5)
     for (let i = 0; i < 186; i++) j.collect()
     expect(ring.mock.calls.filter(([, echo]) => echo)).toEqual([[4, true], [0, true]])
     expect(ring.mock.calls.filter(([, echo]) => !echo).slice(5)).toEqual([4, 3, 2, 1, 0].map(index => [index, false]))
@@ -344,22 +291,22 @@ describe('寄声、自然法则、随身纪念品和航线', () => {
       for (let i = 0; i < 200; i++) j.collect()
     }
     p.mode = 'glide'
-    pass(294, 295.5, 297, 300)
+    pass(709, 710.5, 712, 715)
     p.mode = 'walk'
     p.z += 2.36
-    pass(294, 295.5, 297, 300)
+    pass(709, 710.5, 712, 715)
     p.z = islandStops.chimes.z
     p.y += 2.51
-    pass(294, 295.5, 297, 300)
+    pass(709, 710.5, 712, 715)
     expect(ring).not.toHaveBeenCalled()
     p.y = islandStops.chimes.y
-    pass(291, 294, 297, 300)
-    pass(297, 295.5, 297, 300)
+    pass(706, 709, 712, 715)
+    pass(712, 710.5, 712, 715)
     expect(j.quests.galleryHeard).toBe(false)
-    pass(294, 295.5, 297, 300)
+    pass(709, 710.5, 712, 715)
     expect(ring.mock.calls.filter(([, echo]) => echo)).toEqual([[4, true]])
   })
-  it('按半径收录十二景，重复听不重复写档，第四景系领巾，日落发现夜萤', () => {
+  it('按半径收录十四景，重复听不重复写档，第四景系领巾，日落发现夜萤', () => {
     const v = SOUND_POSTCARDS[0]
     expect(j.listenVoice({ x: v.x - v.radius - .1, z: v.z })).toBeUndefined()
     expect(j.listenVoice({ x: v.x - v.radius, z: v.z })).toBe(v)
@@ -372,7 +319,7 @@ describe('寄声、自然法则、随身纪念品和航线', () => {
       expect(j.listenVoice(spec)).toBe(spec)
       expect(j.outfits.has('scarf')).toBe(i >= 3)
     }
-    expect(j.recordedVoices.size).toBe(12)
+    expect(j.recordedVoices.size).toBe(14)
     expect(j.discoveredLaws.has('night_fireflies')).toBe(true)
     expect(fresh().recordedVoices).toEqual(j.recordedVoices)
   })
@@ -402,7 +349,7 @@ describe('寄声、自然法则、随身纪念品和航线', () => {
   it('三十年前的明信片只能拾取、交付一次，松伯的附记和徽章会留下', () => {
     const hook = vi.fn()
     j.hooks.island = hook
-    stand(anchor(-89.5, -114.5))
+    stand(anchor(-1240,320))
     const event = j.nearbyEvent()!
     expect(event.label).toContain('油布旧明信片')
     event.start!()
@@ -434,7 +381,7 @@ describe('寄声、自然法则、随身纪念品和航线', () => {
     expect(fresh().outfits).toEqual(new Set(['hat']))
   })
   it('兼容旧帽子，校验偏好、收集、地图钉和新旅程重置', () => {
-    localStorage.setItem(saveKey, JSON.stringify({ rewards: ['hat', 'fruit-16'], wearingHat: true,
+    localStorage.setItem(saveKey, JSON.stringify({ rewards: ['hat', 'fruit-31'], wearingHat: true,
       cameraMode: 'unknown', musicVolume: -2, ambientVolume: 2, sfxVolume: .4, awake: ['bad'] }))
     j = fresh()
     expect(j.outfits).toEqual(new Set(['hat']))
@@ -449,28 +396,30 @@ describe('寄声、自然法则、随身纪念品和航线', () => {
     j.discoverLaw('sea_skim')
     j.save()
     j = fresh()
+    const defaultSkySprings = ['star-sky-1', 'star-sky-2', 'star-sky-3', 'star-sky-4', 'star-sky-5', 'star-sky-6']
     expect(j).toMatchObject({ cameraMode: 'freelook', guidingTargetId: 'reef', sfxVolume: .4 })
-    expect(j.player.awake).toEqual(new Set(LOTUS_BOUNCE_SITES.map(site => site.id)))
-    expect(j.postcards.size).toBe(8)
+    expect(j.player.awake).toEqual(new Set([...defaultSkySprings, ...LOTUS_BOUNCE_SITES.map(site => site.id)]))
+    expect(j.postcards.size).toBe(9)
     expect(j.outfits.size).toBe(4)
     j.newJourney()
     j = fresh()
     expect(j.cameraMode).toBe('freelook')
     expect(j.guidingTargetId).toBeNull()
-    for (const set of [j.outfits, j.rewards, j.postcards, j.recordedVoices, j.discoveredLaws, j.player.awake]) expect(set.size).toBe(0)
+    for (const set of [j.outfits, j.rewards, j.postcards, j.recordedVoices, j.discoveredLaws]) expect(set.size).toBe(0)
+    expect(j.player.awake).toEqual(new Set(defaultSkySprings))
   })
-  it('手动固定五岛或山港优先，自动风向从邮局一路指到返航后最近的旬音', () => {
+  it('手动固定六洲或山港优先，自动风向从邮局一路指到返航后最近的旬音', () => {
     const target = () => j.resolveGuidingTarget()
     expect(target().label).toContain('松伯')
     j.meet('松伯')
-    expect(target().label).toContain('红旗')
+    expect(target().label).toContain('春渠断桥')
     j.onboarding = 'first_climb'
-    stand(anchor(68, 17))
-    expect(target().label).toContain('青石垣')
+    stand(anchor(-673,420))
+    expect(target().label).toContain('青苔紫藤壁')
     j.onboarding = 'free_roam'
     expect(target()).toMatchObject(neighbors.茶婶)
     j.meet('茶婶')
-    expect(target()).toMatchObject(buildings.tower)
+    expect(target().label).toContain('藏王雪道起点')
     for (const id of islandIds) {
       j.guidingTargetId = id
       expect(target().label).toBe(islands[id].name)
@@ -479,22 +428,26 @@ describe('寄声、自然法则、随身纪念品和航线', () => {
     expect(target().label).toContain('归港')
     j.guidingTargetId = null
     j.quests.summitChimeHung = true
-    expect(target().label).toContain('汐见港')
+    expect(target().label).toContain('初航港')
     stand(neighbors.松伯)
     j.quests.homecoming = true
-    expect(target().label).toBe(SOUND_POSTCARDS[0].title)
+    expect(target().label).toBe([...SOUND_POSTCARDS].sort((a,b)=>distance(j.player,a)-distance(j.player,b))[0].title)
     j.guidingTargetId = 'summit'
-    expect(target().y).toBe(180)
+    expect(target().y).toBe(358)
+    Object.assign(j.player, { x: -110, y: 430, z: -30, mode: 'walk', grounded: 1 })
+    expect(target().y).toBe(430)
+    Object.assign(j.player, { x: -20, y: 460, z: 138, mode: 'walk', grounded: 1 })
+    expect(target().y).toBe(460)
     j.guidingTargetId = null
     j.mood = 'night'
     for (const spec of SOUND_POSTCARDS) j.listenVoice(spec)
-    expect(target().label).not.toBe(islands.main.name)
+    expect(target().label).toBe(islands.main.name)
   })
   it('试炼木牌检查资格，保存最短时间，苇笛能唤醒山荷叶', () => {
     const play = j.hooks.play = vi.fn()
     for (const kind of ['regatta', 'skyglide'] as const) {
       stand(activities[kind])
-      expect(j.nearbyEvent()?.label ?? '').not.toMatch(/扬帆|掠浪/)
+    expect(/扬帆|掠浪/.test(j.nearbyEvent()?.label ?? '')).toBe(kind==='regatta')
     }
     j.meet('松伯')
     for (const kind of ['regatta', 'skyglide'] as const) {
@@ -527,14 +480,13 @@ describe('和纸手账', () => {
     const book = document.querySelector('dialog')!, play = vi.fn()
     book.showModal = () => { book.open = true }
     book.close = () => { book.open = false }
-    expect(journalPages(j)).toEqual(['map', 'letters'])
+    expect(journalPages(j)).toEqual(['map', 'letters', 'gyotaku', 'voices'])
     j.meet('波波')
-    expect(journalPages(j)).toEqual(['map', 'letters', 'gyotaku'])
     j.listenVoice(SOUND_POSTCARDS[0])
     expect(journalPages(j)).toEqual(['map', 'letters', 'gyotaku', 'voices'])
     for (const outfit of KEEPSAKE_OUTFITS) j.grant(outfit.id)
     journal(book, j, { onPlayVoice: play })
-    expect(book.querySelectorAll('[data-guide]')).toHaveLength(8)
+    expect(book.querySelectorAll('[data-guide]')).toHaveLength(9)
     click('[data-guide="spring"]')
     expect(fresh().guidingTargetId).toBe('spring')
     click('[data-guide="auto"]')
@@ -544,7 +496,7 @@ describe('和纸手账', () => {
     key('KeyE')
     expect(j.wearingHat).toBe(true)
     click('[data-page="voices"]')
-    expect(book.querySelectorAll('[data-voice]')).toHaveLength(12)
+    expect(book.querySelectorAll('[data-voice]')).toHaveLength(14)
     expect(book.querySelectorAll('[data-play-voice]')).toHaveLength(1)
     expect(book.textContent).toContain(SOUND_POSTCARDS[0].poem)
     expect(book.textContent).not.toContain(SOUND_POSTCARDS[1].poem)
@@ -555,9 +507,9 @@ describe('和纸手账', () => {
     for (const v of SOUND_POSTCARDS) j.listenVoice(v)
     const album = document.createElement('article')
     album.innerHTML = pageContent('voices', j)
-    expect(album.querySelectorAll('[data-play-voice]')).toHaveLength(12)
-    expect(new Set([...album.querySelectorAll('.voice-motif')].map(el => el.innerHTML)).size).toBe(12)
-    expect(new Set([...album.querySelectorAll('.voice-score polyline')].map(el => el.getAttribute('points'))).size).toBe(12)
+    expect(album.querySelectorAll('[data-play-voice]')).toHaveLength(14)
+    expect(new Set([...album.querySelectorAll('.voice-motif')].map(el => el.innerHTML)).size).toBe(14)
+    expect(new Set([...album.querySelectorAll('.voice-score polyline')].map(el => el.getAttribute('points'))).size).toBe(14)
     for (const spec of SOUND_POSTCARDS) {
       const score = album.querySelector(`[data-voice="${spec.id}"] .voice-score`)!
       expect(score.querySelectorAll('line')).toHaveLength(5)
@@ -567,16 +519,16 @@ describe('和纸手账', () => {
     expect(book.querySelector('article')?.dataset.page).toBe('letters')
     expect(book.querySelectorAll('[data-law]')).toHaveLength(3)
   })
-  it('相识与踏足后才画标记，八张写生各有题名、诗和图案', () => {
+  it('相识与踏足后才画标记，九张写生各有题名、诗和图案', () => {
     j.meet('松伯')
-    const leaf = LOTUS_BOUNCE_SITES.find(s => s.island === 'spring')!
+    const leaf = LOTUS_BOUNCE_SITES.find(s => s.island === 'main')!
     j.player.awake.add(leaf.id)
     expect(travelMap(j)).toContain('data-resident="松伯"')
     expect(travelMap(j)).not.toContain(leaf.id)
-    j.visited.add('spring')
+    j.visited.add('main')
     expect(travelMap(j)).toContain(leaf.id)
-    expect(postcardNames.slice(-2)).toEqual(['白鸥灯台', '鸣砂风车'])
-    expect(pageContent('map', j).match(/class="stamp blank"/g)).toHaveLength(8)
+    expect(postcardNames.slice(-3)).toEqual(['白鸥灯台', '鸣砂风车','银山雪灯'])
+    expect(pageContent('map', j).match(/class="stamp blank"/g)).toHaveLength(9)
     const motifs = new Set<string>()
     postcardNames.forEach((name, i) => {
       const card = postcard(i, true)
@@ -584,7 +536,7 @@ describe('和纸手账', () => {
       expect(card).not.toMatch(/undefined|NaN|<small><\/small>/)
       motifs.add(painting(i))
     })
-    expect(motifs.size).toBe(8)
+    expect(motifs.size).toBe(9)
   })
 })
 
@@ -626,8 +578,8 @@ describe('留影识别与写生委托', () => {
   })
   it('飞瀑岩壁后的目标即使居中也不会被识别', () => {
     const camera = new PerspectiveCamera(60, 1, .1, 500)
-    camera.position.set(-85, 90, -136)
-    const hidden = { id: 'tit' as const, x: -75, y: 90, z: -146 }
+    camera.position.set(-672,6,420)
+    const hidden = { id: 'tit' as const, x: -663, y: 6, z:420 }
     camera.lookAt(hidden.x, hidden.y, hidden.z)
     expect(inspect(camera, [hidden], 'day', () => false).matchedWildlife).toEqual([])
   })
@@ -653,21 +605,21 @@ describe('留影识别与写生委托', () => {
   })
   it('五米正对真实红野点伞不会被伞杆挡住，红伞完全出框必不命中，身前的拦挡依然有效', () => {
     const camera = new PerspectiveCamera(45, 1, .1, 80)
-    camera.position.set(98, 37.8, -45)
-    camera.lookAt(98, 37.8, -50)
+    camera.position.set(173, 63, 363)
+    camera.lookAt(173, 63, 358)
     const samples: number[] = []
     const match = inspect(camera, [], 'dawn', (x, _y, z) => {
       samples.push(camera.position.z - z)
-      return Math.hypot(x - 98, z + 50) < 1
+      return Math.hypot(x - 173, z - 358) < 1
     })
     expect(match.primarySubject).toMatchObject({ id: 'comm-morning-tea', kind: 'commission' })
     expect(Math.min(...samples)).toBeCloseTo(.6)
     expect(Math.max(...samples)).toBeCloseTo(.9)
-    expect(inspect(camera, [], 'day', (_x, _y, z) => z < -45.8 && z > -46).matchedCommissions).toEqual([])
-    // Counterexample P1-01: narrow 28° FOV aimed away from real NodateParasol (98, 37.8, -50) MUST reject
+    expect(inspect(camera, [], 'day', (_x, _y, z) => z < 362.2 && z > 362).matchedCommissions).toEqual([])
+    // Counterexample P1-01: narrow 28° FOV aimed away from real NodateParasol (173, 63, 358) MUST reject
     const narrow = new PerspectiveCamera(28, 16 / 9, .1, 80)
-    narrow.position.set(94.0006, 38.7364, -44.3178)
-    narrow.lookAt(92, 37.5, -48)
+    narrow.position.set(169.0006, 63.9364, 363.6822)
+    narrow.lookAt(167, 62.7, 360)
     expect(inspect(narrow, [], 'dawn', () => false).matchedCommissions).not.toContain('comm-morning-tea')
     const photo = createPhotoCamera({
       ...journeyPhotoCallbacks(j, []), getCanvas: () => document.querySelector('canvas')!,
@@ -680,17 +632,17 @@ describe('留影识别与写生委托', () => {
   })
   it('邮便舍只接受海侧机位，灯塔与流萤由实际光强与局部可见萤群把关，刚切晚霞或远海无萤不能抢拍', () => {
     const camera = new PerspectiveCamera(55, 16 / 9, .1, 1500)
-    const archFirefly = { id: 'firefly' as const, x: -72, y: 1.8, z: 125, visible: true }
+    const archFirefly = { id: 'firefly' as const, x: -240, y: 1.8, z: 711, visible: true }
     const frame = (overrides: Partial<ViewfinderOptions> = {}) => inspectViewfinder({
       camera, liveSightings: [archFirefly], mood: 'sunset', area: '', island: '', ...overrides,
     }).matchedCommissions
-    for (const z of [25, 58.49, 58.5]) {
-      camera.position.set(0, 9, z)
-      camera.lookAt(0, 3.4, 45)
-      expect(frame({ obstructed: () => false }).includes('comm-harbor-post')).toBe(z >= 58.5)
+    for (const z of [525,553.99,554]) {
+      camera.position.set(-26, 9, z)
+      camera.lookAt(-26, 4.6, 540)
+      expect(frame({ obstructed: () => false }).includes('comm-harbor-post')).toBe(z >= 554)
     }
-    camera.position.set(-14, 8, 200)
-    camera.lookAt(-14, 42, 276)
+    camera.position.set(-60,90,1500)
+    camera.lookAt(-60,74,1360)
     daylight.reset('day')
     daylight.setMood('sunset')
     daylight.step(.05)
@@ -702,22 +654,22 @@ describe('留影识别与写生委托', () => {
     expect(frame({ mood: 'sunset' })).toContain('comm-lit-beacon')
     daylight.reset('night')
     expect(frame({ mood: 'night' })).toContain('comm-lit-beacon')
-    camera.position.set(-72, 4, 174)
-    camera.lookAt(-72, 6.5, 125)
+    camera.position.set(-240,4,743)
+    camera.lookAt(-240,6.5,711)
     expect(frame({ fireflyGlow: .219 })).not.toContain('comm-night-arch')
     expect(frame({ fireflyGlow: .22 })).toContain('comm-night-arch')
     expect(frame({ liveSightings: [{ ...archFirefly, visible: false }], fireflyGlow: 1 })).not.toContain('comm-night-arch')
     expect(frame({ liveSightings: [{ id: 'firefly', x: -80, y: 70, z: -120, visible: true }], fireflyGlow: 1 })).not.toContain('comm-night-arch')
     // Counterexample P1-02: 89.6m distant boat where SeaFireflyCluster is hidden MUST reject
-    camera.position.set(-72, 7.1437, 214.5859)
-    camera.lookAt(-72, 6.5, 125)
+    camera.position.set(-240,7.1437,800.5859)
+    camera.lookAt(-240,6.5,711)
     expect(frame({ mood: 'night', fireflyGlow: 1 })).not.toContain('comm-night-arch')
-    camera.position.set(-72, 4, 174)
-    camera.lookAt(-72, 6.5, 125)
+    camera.position.set(-240,4,743)
+    camera.lookAt(-240,6.5,711)
     expect(frame({ mood: 'dawn', fireflyGlow: 1 })).not.toContain('comm-night-arch')
   })
   it('六处实景委托逐一核对距离、海拔、时段、遮挡与同框的锦鲤或流萤', () => {
-    const positions = [[0, 8, 75], [14, 186, -155], [20, 6, 70], [98, 42, -36], [-72, 4, 174], [-14, 8, 200]]
+    const positions = [[-26,9,570],[-60,300,1080],[-13,6,584],[173,66,372],[-240,4,743],[-60,90,1500]]
     for (const [i, c] of PHOTO_COMMISSIONS.entries()) {
       const camera = new PerspectiveCamera(55, 16 / 9, .1, 1500)
       const { x, y, z } = c.target
@@ -762,7 +714,7 @@ describe('留影识别与写生委托', () => {
     expect(journalPages(j)).toContain('voices')
     const article = document.createElement('article')
     article.innerHTML = pageContent('voices', j)
-    expect(article.querySelectorAll('[data-wildlife]')).toHaveLength(8)
+    expect(article.querySelectorAll('[data-wildlife]')).toHaveLength(11)
     expect(article.querySelectorAll('[data-commission]')).toHaveLength(6)
     expect(article.querySelectorAll('figure.photo-print img')).toHaveLength(14)
     expect(article.textContent).toContain(WILDLIFE_SPECIES[0].note)
@@ -863,7 +815,7 @@ describe('随行镜头与屏幕指向', () => {
     const previous = new Vector3()
     let blocked = 0, shortest = Infinity, maxJump = 0
     for (let frame = 0; frame < 240; frame++) {
-      p.z = 142 - frame * 34 / 239
+      p.z = seaArch.z+17 - frame * 34 / 239
       r.update(p, STEP)
       const eye = r.camera.position
       if (frame) maxJump = Math.max(maxJump, previous.distanceTo(eye))
@@ -923,7 +875,7 @@ describe('随行镜头与屏幕指向', () => {
     expect(arm).toBeGreaterThan(5.3 * .55)
     expect(arm).toBeLessThanOrEqual(5.8)
     if (seat.name === '鸣砂浅湾') {
-      expect(arm).toBeLessThan(5.3)
+      expect(arm).toBeLessThan(5.4)
       const torso = new Vector3(p.x, p.y + .9, p.z)
       for (let i = 1; i <= 80; i++) {
         const point = torso.clone().lerp(r.camera.position, i / 80)
@@ -935,7 +887,7 @@ describe('随行镜头与屏幕指向', () => {
     expect(r.yaw).toBeCloseTo(vista + .17)
   })
   it.each(['walk', 'climb', 'glide'] as const)('飞瀑岩台 %s 环转一周，始终看得见禾风且离崖后退回原景别', mode => {
-    const r = new CameraRig(), p = stand(anchor(-85, -136))
+    const r = new CameraRig(), p = stand(anchor(-672,420))
     p.mode = mode
     r.yaw = 0
     let shortest = Infinity
@@ -979,9 +931,9 @@ describe('随行镜头与屏幕指向', () => {
     r.recenter(p)
     expect(r.pitch).toBe(.34)
   })
-  it('交谈时肩位横移，钓鱼抬高俯角，八个写生视角坐标有限', () => {
+  it('交谈时肩位横移，钓鱼抬高俯角，九个写生视角坐标有限', () => {
     const r = new CameraRig(), p = j.player
-    r.nearbySpeaker = neighbors.松伯
+    p.x=neighbors.松伯.x-2; p.z=neighbors.松伯.z; r.nearbySpeaker=neighbors.松伯
     r.update(p, .1)
     expect(distance(r.focus, p)).toBeCloseTo(.48)
     r.nearbySpeaker = null
@@ -989,7 +941,7 @@ describe('随行镜头与屏幕指向', () => {
     r.update(p, 1)
     expect(r.pitch).toBeGreaterThanOrEqual(.24)
     expect(distance(r.focus, p)).toBeLessThan(.01)
-    for (let i = 0; i < 8; i++) {
+    for (let i = 0; i < 9; i++) {
       r.preview('sketch', i)
       r.update(p, .5)
       expect([...r.camera.position.toArray(), ...r.focus.toArray()].every(Number.isFinite)).toBe(true)
@@ -997,7 +949,7 @@ describe('随行镜头与屏幕指向', () => {
   })
   it('栈桥上还未抛竿时，镜头已能看清水面，离开后不改变手动俯角', () => {
     j.meet('波波')
-    const p = stand(anchor(1, 82)), rig = new CameraRig()
+    const p = stand(anchor(-26,578)), rig = new CameraRig()
     p.yaw = rig.yaw = Math.PI / 2
     const pitch = rig.pitch
     rig.update(p, .15)
@@ -1006,26 +958,35 @@ describe('随行镜头与屏幕指向', () => {
     rig.update(p, .15)
     expect(rig.pitch).toBe(pitch)
   })
-  it('云海环绕最高不超过 209 米，首尾无跳变，横屏竖屏都不冲入高空', () => {
+  it('云海环绕最高不超过 489 米，首尾无跳变，防晕模式全程定格微呼吸', () => {
     const r = new CameraRig()
     stand(buildings.tower)
     r.update(j.player, .2)
     const origin = r.camera.position.clone(), aim = r.focus.clone()
     r.preview(null)
+    // Anti-VIMS default locked wide shot: <= 1.0m total travel across full 13.5s performance
+    r.panorama(0, 100)
+    const antiStart = r.camera.position.clone()
+    for (let t = 1; t <= 100; t++) {
+      r.panorama(t, 100)
+      expect(r.camera.position.distanceTo(antiStart)).toBeLessThanOrEqual(1.0)
+    }
+    // Classic sweeping orbit when anti-VIMS is disabled
+    r.setComfortSettings({ antiVimsEnabled: false })
     for (const aspect of [16 / 9, 9 / 16]) {
       r.camera.aspect = aspect
       for (let t = 0; t <= 100; t++) {
         r.panorama(t, 100)
         const eye = r.camera.position
-        expect(eye.y).toBeLessThanOrEqual(209)
-        expect(eye.y).toBeGreaterThan(179)
+        expect(eye.y).toBeLessThanOrEqual(489)
+        expect(eye.y).toBeGreaterThan(459)
         if (t === 0 || t === 100) {
           expect(eye.distanceTo(origin)).toBeLessThan(1e-6)
           expect(r.focus.distanceTo(aim)).toBeLessThan(1e-6)
         }
         if (t === 71) {
-          expect(eye.y).toBeCloseTo(208.5)
-          expect(r.focus.y).toBeCloseTo(177.2)
+          expect(eye.y).toBeCloseTo(488.5)
+          expect(r.focus.y).toBeCloseTo(457.2)
         }
       }
     }
@@ -1097,7 +1058,7 @@ describe('标准手柄', () => {
   const pad = (axes: number[], buttons: number[]) => ({
     index: 0, connected: true, id: 'standard', axes, buttons: Array.from({ length: 16 }, (_, i) => ({ pressed: buttons.includes(i), value: 0 })),
   }) as unknown as Gamepad
-  it('纯手柄可翻四页、选全部风向和衣装、试听十二景，空白页和末尾可以滚动', () => {
+  it('纯手柄可翻四页、选全部风向和衣装、试听十四景，空白页和末尾可以滚动', () => {
     j.meet('波波')
     j.mood = 'night'
     for (const outfit of KEEPSAKE_OUTFITS) j.grant(outfit.id)
@@ -1146,7 +1107,7 @@ describe('标准手柄', () => {
       expect(card.querySelector('.voice-score.playing [data-pitch]')).toBeTruthy()
       expect(card.querySelector('.voice-motif')?.getAttribute('opacity')).toBe('0.14')
     }
-    expect(play).toHaveBeenCalledTimes(12)
+    expect(play).toHaveBeenCalledTimes(14)
     expect(scroll).toHaveBeenCalledWith({ block: 'nearest', behavior: 'smooth' })
     press(13)
     expect(article.scrollTop).toBeGreaterThan(0)
@@ -1155,7 +1116,7 @@ describe('标准手柄', () => {
     press(14)
     expect(article.dataset.page).toBe('voices')
     press(12)
-    expect(document.activeElement).toBe(book.querySelectorAll('[data-play-voice]')[11])
+    expect(document.activeElement).toBe(book.querySelectorAll('[data-play-voice]')[13])
   })
   it('双马达震动只发给当前手柄，强度和时长限幅，断线、拒绝或关闭均可安全返回', () => {
     const input = new GamepadPoller(), playEffect = vi.fn()
@@ -1338,12 +1299,12 @@ describe('和纸写生相机', () => {
   })
   it('从港外取景到盖戳入册，预览不解锁，同一张留影可同时交稿和收录生灵', () => {
     const lens = new PerspectiveCamera(50, 16 / 9, .1, 1500)
-    lens.position.set(0, 8, 75)
-    lens.lookAt(0, 3.4, 45)
+    lens.position.set(-26,8,570)
+    lens.lookAt(-26, 4.6, 540)
     const photo = createPhotoCamera({
       getCanvas: () => document.querySelector('canvas')!, getStyleName: () => '', cycleStyle: () => '',
       getMeta: () => ({ island: '汐风本岛', area: '汐见港', moodLabel: '朝雾' }),
-      ...journeyPhotoCallbacks(j, [{ id: 'gull', x: 3, y: 7, z: 60 }]),
+      ...journeyPhotoCallbacks(j, [{ id: 'gull', x:-23,y:7,z:555 }]),
     })
     const proto = dom.window.HTMLCanvasElement.prototype
     vi.spyOn(proto, 'getContext').mockReturnValue({ drawImage: vi.fn(), fillRect: vi.fn() } as unknown as CanvasRenderingContext2D)

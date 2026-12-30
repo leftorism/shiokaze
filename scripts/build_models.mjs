@@ -4,6 +4,7 @@ import { resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { checkFittings } from './model_fittings.mjs'
+import { SANCTUARY_MODEL_NODES } from '../src/game/v30Contracts.ts'
 
 const cwd = fileURLToPath(new URL('..', import.meta.url))
 const staging = resolve(cwd, '.blender-tmp/v21_assets')
@@ -12,7 +13,7 @@ export const modelBuilds = [
   { kit: 'sugar_glider', script: 'scripts/kit_sugar_glider.py', files: ['hefeng'] },
   { kit: 'skiff', script: 'scripts/kit_skiff_v2.py', files: ['post_skiff'] },
   { kit: 'core', script: 'scripts/build_models.py', files: ['landmarks', 'neighbors'] },
-  ...['architecture', 'flora', 'props', 'wildlife', 'expansion'].map(kit => ({
+  ...['architecture', 'flora', 'props', 'wildlife', 'expansion', 'sanctuary'].map(kit => ({
     kit, script: `scripts/kit_${kit}.py`, files: [kit],
   })),
 ]
@@ -48,8 +49,10 @@ function prepareAtlas(check) {
 
 const glassNodes = new Set(['EdoChime_Glass', 'GlassWorkshop_Glass', 'Lighthouse_Glass', 'OnsenRyokan_Glass',
   'ShishiOdoshi_Glass', 'HinokiBath_Glass', 'SeaGlass_Glass', 'DriftBottle_Glass'])
+const amberSources = ['CC0_GinzanGasLamp', 'GinzanBathhouse', 'WisteriaPergola', 'WindDewNook']
 const glowNodes = new Map([['SeaFireflyCluster_PigmentGlow', [.1376, .2592, .32]],
-  ['PuffFruit_PigmentGlow', [.57, .23256, .01197]]])
+  ['PuffFruit_PigmentGlow', [.57, .23256, .01197]],
+  ...amberSources.map(root => [root + '_PigmentGlow', [.52, .2444, .0416]])])
 
 const groundCoverBudgets = new Map([
   ['GrassTuftSoft', [72, 105]], ['CloverPatch', [115, 165]], ['DuneGrass', [90, 135]],
@@ -145,6 +148,46 @@ function checkJoinery(name, positions, index, fail) {
   }
 }
 
+function checkPergola(name, positions, uv, index, fail) {
+  // Local Z follows the bridge. Test triangle extents so even a broad
+  // face with all three vertices outside the corridor cannot span it.
+  const curtains = new Set()
+  for (let i = 0; i < index.length; i += 3) {
+    const a = 3*index[i], b = 3*index[i+1], c = 3*index[i+2]
+    const left = Math.min(positions[a], positions[b], positions[c])
+    const right = Math.max(positions[a], positions[b], positions[c])
+    const low = Math.min(positions[a+1], positions[b+1], positions[c+1])
+    const tile = Math.floor(uv[2*index[i]]/32)
+    if (left <= 1.9 && right >= -1.9 && (low < 3.7 || tile !== 0))
+      fail('pergola camera corridor obstructed')
+    // Paper in the non-emissive mesh is blossom, the lanterns are separate.
+    if (name === 'WisteriaPergola_Pigment' && tile === 3) {
+      if (left < 3.35 && right > -3.35) fail('wisteria inside the outer post line')
+      if (low < 2.5) curtains.add(Math.sign(left))
+    }
+  }
+  if (name === 'WisteriaPergola_Pigment' && curtains.size !== 2) fail('missing wisteria curtain')
+}
+
+function checkSnowDrift(positions, rgba, channels, fail) {
+  const slope = Math.tan(35*Math.PI/180)
+  const sectors = new Set()
+  for (let i = 0; i < positions.length; i += 3) {
+    const x = positions[i], y = positions[i+1], z = positions[i+2]
+    if (y >= .55) continue
+    const j = i/3*channels
+    // Linear vertex colors after the atlas bake, including ambient occlusion.
+    if (rgba[j+1] < .3 || rgba[j+2] < .45) fail('unfrosted pine base')
+    if (y < -1.551) fail('snow drift below the buried toe')
+    if (y <= -1.549) {
+      const radius = Math.hypot(x,z)
+      if (radius < 1.5 || radius*slope >= -y) fail('snow drift foot exposed on a 35 degree slope')
+      sectors.add(Math.floor((Math.atan2(z,x) + Math.PI)*8/Math.PI) % 16)
+    }
+  }
+  if (sectors.size !== 16) fail('incomplete snow drift skirt at -1.55 m')
+}
+
 function checkModel(name) {
   const file = `${name}.glb`
   const bytes = readFileSync(resolve(cwd, 'public/models', file))
@@ -231,6 +274,26 @@ function checkModel(name) {
     const node = byName.get(childName)
     if (!node || !byName.get(parent)?.children?.some(i => nodes[i] === node)) fail(`missing ${parent}/${childName}`)
     return node
+  }
+  if (name === 'sanctuary') {
+    if (bytes.length > 4_600_000) fail('over 4.6 MB')
+    if (scenes.length !== 1 || byName.size !== nodes.length || roots.length !== 22 ||
+        roots.map(i => nodes[i].name).join() !== SANCTUARY_MODEL_NODES.join()) fail('invalid sanctuary roots')
+    for (const [parent, joints] of Object.entries({
+      PetalWindmill: ['PetalWheel'], SkyRuinIsland: ['AstrolabeRing'], SanctuaryTemple: ['SanctuaryBell'],
+      SkyKoiSpirit: ['SkyKoiHead', 'SkyKoiMid'], SkyKoiMid: ['SkyKoiTail', 'SkyKoiFinL', 'SkyKoiFinR'],
+      OrigamiGuideBird: ['OrigamiBody'], OrigamiBody: ['OrigamiWingL', 'OrigamiWingR'],
+    })) {
+      for (const joint of joints) {
+        child(parent, joint)
+        if (child(joint, joint + '_Pigment').mesh === undefined) fail('empty joint ' + joint)
+      }
+    }
+    for (const root of SANCTUARY_MODEL_NODES) {
+      if (!['SkyKoiSpirit', 'OrigamiGuideBird'].includes(root) &&
+          child(root, root + '_Pigment').mesh === undefined) fail('empty asset ' + root)
+    }
+    for (const root of amberSources) child(root, root + '_PigmentGlow')
   }
   if (name === 'landmarks') {
     for (const key of ['TimberPierModule', 'CaveArch', 'CliffLookout', 'KaresansuiGarden', 'StoneLantern', 'Jizo'])
@@ -351,6 +414,9 @@ function checkModel(name) {
         fittings.set(part, { positions, index, origin })
       }
       const uv = read(attributes.TEXCOORD_0, 'VEC2', floats, count)
+      if (name === 'sanctuary' && node.name.startsWith('WisteriaPergola_'))
+        checkPergola(node.name, positions, uv, index, fail)
+      if (node.name === 'CC0_JuhyoSnowPine_Pigment') checkSnowDrift(positions, rgba, dimensions[color.type], fail)
       if (node.name === 'WeepingSakura') {
         let pink = 0
         for (let i=0; i<count; i++) {
@@ -370,6 +436,12 @@ function checkModel(name) {
         if (u < 2 || u > 254 || u % 32 < 2 || u % 32 > 30 || v < 2 || v > 30) fail('UV out of bounds on ' + node.name)
       }
       for (let i = 0; i < index.length; i += 3) {
+        if (name === 'sanctuary') {
+          const a = index[i]*3, b = index[i+1]*3, c = index[i+2]*3
+          const x = positions[b]-positions[a], y = positions[b+1]-positions[a+1], z = positions[b+2]-positions[a+2]
+          const u = positions[c]-positions[a], v = positions[c+1]-positions[a+1], w = positions[c+2]-positions[a+2]
+          if (Math.hypot(y*w-z*v, z*u-x*w, x*v-y*u) <= 2e-10) fail('degenerate triangle on ' + node.name)
+        }
         const tile = Math.floor(uv[2*index[i]]/32)
         if (tile !== Math.floor(uv[2*index[i+1]]/32) || tile !== Math.floor(uv[2*index[i+2]]/32))
           fail('triangle crosses atlas tiles on ' + node.name)
@@ -408,6 +480,8 @@ function checkModel(name) {
         console.log(`  ${node.name}: ${index.length/3} triangles, bounds ${actual.map(v => v.toFixed(3)).join(' ')}`)
       }
       const mat = materials[material]
+      if (name === 'sanctuary' && mat.emissiveFactor?.some(v => v !== 0) && !glowNodes.has(node.name))
+        fail('unregistered emission on ' + node.name)
       if (mat.alphaMode === 'BLEND') {
         const alpha = mat.pbrMetallicRoughness?.baseColorFactor?.[3]
         if (!glassNodes.delete(node.name) || !Number.isFinite(alpha) ||

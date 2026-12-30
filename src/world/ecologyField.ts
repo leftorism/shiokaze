@@ -1,5 +1,5 @@
 import {
-  FOG_LINE, aqueductPath, bambooCreek, clamp, gridStride, inlandPools, islandAt, islandIds,
+  FOG_LINE, aqueductPath, bambooCreek, clamp, hotCreek, inlandPools, islandAt, islandIds,
   islands, mapleCreek, millFeeder, mix, shore, smooth, terrainHeight, westEstuary,
   type Island, type Point, type Position,
 } from './archipelagoV2'
@@ -43,7 +43,7 @@ export interface RiverSection {
   rightHit: boolean
 }
 
-// Bisect a wet-to-dry transect on the same triangles used by walking physics.
+// Bisect a wet-to-dry transect on the analytic walking surface.
 function crossing(p: Position, dx: number, dz: number, lo: number, hi: number, tolerance: number) {
   while (hi - lo > tolerance) {
     const mid = (lo + hi) * .5
@@ -88,94 +88,21 @@ export function computeRiverSections(course: Position[], nominalHalfWidth: numbe
   })
 }
 
-// Calibrate once, then share the contour across every vertex, blade and tree.
-// Radial shore() is only the seed: its magnitude overstates distance on oblique
-// headlands. Each local normal is intersected with the actual Float32 terrain.
-function shoreline(id: Island) {
-  const site = islands[id], radius = site.radius
-  const n = Math.ceil(2 * Math.PI * radius / Math.min(.22, gridStride(id) / 2))
-  const seeds = Array.from({ length: n }, (_, i) => {
-    const a = i * 2 * Math.PI / n, dx = Math.sin(a), dz = Math.cos(a)
-    const seed = radius * .75
-    const r = seed + shore(id, site.x + dx * seed, site.z + dz * seed)
-    return { x: site.x + dx * r, z: site.z + dz * r, y: 0 }
-  })
-  const points = seeds.map((p, i) => {
-    const a = seeds[(i + n - 1) % n], b = seeds[(i + 1) % n]
-    const len = Math.hypot(b.x - a.x, b.z - a.z)
-    const nx = (b.z - a.z) / len, nz = (a.x - b.x) / len
-    const offset = crossing(p, nx, nz, -.5, .5, .0005)
-    return { x: p.x + offset * nx, z: p.z + offset * nz }
-  })
-  points.push(points[0])
-  return arc(points, 0, n)
+function distanceToSea(x:number,z:number,y:number) {
+  let best=-Infinity
+  for(const id of islandIds) best=Math.max(best,shore(id,x,z))
+  return Math.sign(y)*Math.abs(best)
 }
-
-// Contiguous arcs form a bounding volume hierarchy without sorting or copying
-// the polyline. Project onto segments, including the closing edge of each island.
-interface Arc {
-  minX: number; minZ: number; maxX: number; maxZ: number
-  points: Point[]; start: number; end: number
-  left?: Arc; right?: Arc
-}
-function arc(points: Point[], start: number, end: number): Arc {
-  if (end - start > 8) {
-    const mid = (start + end) >> 1
-    const left = arc(points, start, mid), right = arc(points, mid, end)
-    return {
-      points, start, end, left, right,
-      minX: Math.min(left.minX, right.minX), minZ: Math.min(left.minZ, right.minZ),
-      maxX: Math.max(left.maxX, right.maxX), maxZ: Math.max(left.maxZ, right.maxZ),
-    }
-  }
-  let minX = Infinity, minZ = Infinity, maxX = -Infinity, maxZ = -Infinity
-  for (let i = start; i <= end; i++) {
-    const p = points[i]
-    minX = Math.min(minX, p.x); minZ = Math.min(minZ, p.z)
-    maxX = Math.max(maxX, p.x); maxZ = Math.max(maxZ, p.z)
-  }
-  return { minX, minZ, maxX, maxZ, points, start, end }
-}
-function boundSq(a: Arc, x: number, z: number) {
-  const dx = Math.max(a.minX - x, x - a.maxX, 0), dz = Math.max(a.minZ - z, z - a.maxZ, 0)
-  return dx * dx + dz * dz
-}
-function nearestSq(a: Arc, x: number, z: number, best: number): number {
-  const { left, right, points } = a
-  if (left && right) {
-    const l = boundSq(left, x, z), r = boundSq(right, x, z)
-    if (Math.min(l, r) < best) best = nearestSq(l < r ? left : right, x, z, best)
-    if (Math.max(l, r) < best) best = nearestSq(l < r ? right : left, x, z, best)
-    return best
-  }
-  for (let i = a.start; i < a.end; i++) {
-    const p = points[i], q = points[i + 1], dx = q.x - p.x, dz = q.z - p.z
-    const t = clamp(((x - p.x) * dx + (z - p.z) * dz) / (dx * dx + dz * dz), 0, 1)
-    const d2 = (x - p.x - t * dx) ** 2 + (z - p.z - t * dz) ** 2
-    if (d2 < best) best = d2
-  }
-  return best
-}
-let coasts: Arc[] | undefined
-function distanceToSea(x: number, z: number, y: number) {
-  if (y === 0) return 0
-  coasts ??= islandIds.map(shoreline)
-  let best = Infinity
-  for (const coast of coasts) {
-    if (boundSq(coast, x, z) < best) best = nearestSq(coast, x, z, best)
-  }
-  return Math.sign(y) * Math.sqrt(best)
-}
-
-export const inMillFlume = (p: Point) => p.x <= -95 && p.z < -111
+export const inMillFlume = (p:Point) => Math.abs(p.x-678)<6 && Math.abs(p.z-394)<2
 
 // Split the common course at the mill. The raised feeder is a separate,
 // much narrower reach above the channel that carries the wheel's outflow.
 const reaches = [
-  { island: 'main', course: bambooCreek.slice(0, bambooCreek.indexOf(aqueductPath[0]) + 1), width: 2.16 },
-  { island: 'main', course: millFeeder, width: .44 },
-  { island: 'main', course: aqueductPath, width: 2.12 },
-  { island: 'main', course: westEstuary, width: 2.16 },
+  { island: 'spring', course: bambooCreek, width: 2.16 },
+  { island: 'winter', course: hotCreek, width: 3.3 },
+  { island: 'autumn', course: millFeeder, width: .44 },
+  { island: 'autumn', course: aqueductPath, width: 2.12 },
+  { island: 'spring', course: westEstuary, width: 6.5 },
   { island: 'autumn', course: mapleCreek, width: 2.14 },
 ].map(({ island, course, width }) => {
   const xs = course.map(p => p.x), zs = course.map(p => p.z)
@@ -197,7 +124,7 @@ function freshwater(island: Island | undefined, x: number, z: number) {
     if (bank <= .45) covered = Math.max(covered, level)
     if (bank < bankDistance) { bankDistance = bank; edgeLevel = level }
   }
-  if (island === 'main' || island === 'autumn') {
+  if (island) {
     for (const p of pools) {
       if (p.island !== island) continue
       const dx = x - p.x, dz = z - p.z
@@ -250,7 +177,7 @@ function pigment(hex: number): RGB {
 }
 const paint = {
   grass: pigment(0xa6b969), shade: pigment(0x4a775a), wet: pigment(0xd6b282), sand: pigment(0xefd6a4),
-  stone: pigment(0x537a74), moss: pigment(0x64916a), sprout: pigment(0xabc687), petal: pigment(0xe3b9ac),
+  stone: pigment(0x537a74), moss: pigment(0x64916a), slate: pigment(0x657e74), sprout: pigment(0xabc687), petal: pigment(0xe3b9ac),
   goldSand: pigment(0xf6c76b), beachLoam: pigment(0xe2c58b), beachGrass: pigment(0xb4bf72),
   loam: pigment(0xa46b48), leaf: pigment(0xdaa24d), turf: pigment(0xb39b64), rock: pigment(0x838783),
 }
@@ -259,7 +186,8 @@ function wash(base: RGB, color: RGB, coverage: number) {
 }
 function colors(x: number, z: number, elevation: number, slope: number, light: number, humidity: number,
   coast: number, creek: number, w: Weights, island: Island | undefined) {
-  const patch = washNoise(x / 18, z / 18), bloom = smooth(.34, .66, patch)
+  const steep = smooth(.22, .35, slope)
+  const patch = .5 + (washNoise(x / 18, z / 18) - .5) * (1 - .4 * steep), bloom = smooth(.34, .66, patch)
   const speckle = hash(Math.floor(x * 8), Math.floor(z * 8)) - .5
   const warmth = clamp(light + (patch - .5) * .34 - humidity * .3, 0, 1)
   const groundPigment: RGB = [...paint.shade]
@@ -289,6 +217,7 @@ function colors(x: number, z: number, elevation: number, slope: number, light: n
   }
   wash(groundPigment, paint.moss, w.riparian_moss)
   wash(groundPigment, paint.stone, w.riparian_moss * smooth(4.2, .9, creek))
+  wash(groundPigment, paint.slate, .38 * steep * (1 - w.coastal_dune))
   const foliageTint: RGB = [.76 + .39 * warmth, 1.02 + .04 * warmth, 1.1 - .33 * warmth]
   wash(foliageTint, [.69, .98, 1.12], w.riparian_moss)
   wash(foliageTint, [1.13, .75 + .34 * bloom, .86 + .25 * bloom], w.spring_sakura)
@@ -299,6 +228,10 @@ function colors(x: number, z: number, elevation: number, slope: number, light: n
   for (let i = 0; i < 3; i++) {
     groundPigment[i] *= .95 + .1 * patch
     foliageTint[i] *= 1 + speckle * .08
+  }
+  if(island==='winter') {
+    wash(groundPigment,[.82,.89,.99],.92)
+    wash(foliageTint,[.85,.98,1.18],.85)
   }
   return { groundPigment, foliageTint }
 }
@@ -321,10 +254,10 @@ export function sampleEcology(x: number, z: number): EcologySample {
   // The raised feeder can cross directly over a wet plunge pool.
   const aboveWater = Math.min(Math.abs(elevation - waterLevel), Math.abs(elevation - bankLevel))
   const wetBank = smooth(8, 2.5, creekDistance) * smooth(6, 1.6, aboveWater)
-  const mist = smooth(FOG_LINE - 24, FOG_LINE + 8, elevation) * smooth(170, 142, elevation)
+  const mist = smooth(FOG_LINE - 24, FOG_LINE + 8, elevation) * smooth(215, 182, elevation)
   const spray = smooth(18, 0, Math.abs(coastDistance))
-  const east = island === 'main' ? smooth(52, 70, x) * smooth(165, 159, x) *
-    smooth(-165, -158, z) * smooth(-45, -62, z) * smooth(36, 43, elevation) * smooth(68, 60, elevation) : 0
+  const east = island === 'main' ? smooth(158, 187, x) * smooth(268, 247, x) *
+    smooth(238, 265, z) * smooth(355, 328, z) * smooth(41, 62, elevation) * smooth(112, 92, elevation) : 0
   const moisture = clamp(.17 + .27 * (1 - sunlight) + .32 * mist + .22 * spray + .34 * east +
     .65 * smooth(14, 1, creekDistance) * smooth(9, 1.5, aboveWater), 0, 1)
   const hydrangeaSlope = east * (.66 + .24 * moisture + .1 * smooth(0, .18, slope))
@@ -338,7 +271,7 @@ export function sampleEcology(x: number, z: number): EcologySample {
   const dune = Math.max(smooth(10, 3, coastDistance), smooth(3.55, 1.65, elevation) * smooth(27, 13, coastDistance))
   const bank = wetBank * (1 - dune)
   const land = 1 - dune - bank
-  const alpine = land * (island === 'east' ? smooth(32, 46, elevation) : smooth(FOG_LINE - 6, 132, elevation))
+  const alpine = land * (island === 'east' ? smooth(32, 46, elevation) : island==='winter' ? 1 : smooth(FOG_LINE - 6, 190, elevation))
   const low = land - alpine
   const weights: Weights = {
     coastal_dune: dune, riparian_moss: bank, alpine_ridge: alpine,

@@ -1,4 +1,4 @@
-# 汐风巡礼：四时风神之庭 v3.0.0
+# 汐风巡礼：四时风神之庭 v3.1.0
 
 [![在线游玩](https://img.shields.io/badge/%E5%9C%A8%E7%BA%BF%E7%9B%B4%E7%8E%A9-GitHub_Pages-2ea44f)](https://leftorism.github.io/shiokaze/)
 [![MIT License](https://img.shields.io/badge/License-MIT-f59f00)](./LICENSE)
@@ -26,8 +26,8 @@
 
 ## 下载与启动
 
-- [shiokaze-3.0.0-web.zip](./release/shiokaze-3.0.0-web.zip) 可解压后直接使用，无需安装项目依赖。准备 Node.js 24 和支持 WebGL 2 的浏览器。Windows 双击「启动游戏.cmd」，其他平台在解压目录运行 `node serve_release.mjs`，然后打开终端打印的地址。默认使用 http://127.0.0.1:5280/ 。请勿直接双击 HTML 文件。
-- [shiokaze-3.0.0-source.zip](./release/shiokaze-3.0.0-source.zip) 包含源码、模型、测试和构建脚本。校验文件见 [SHA256SUMS.txt](./release/SHA256SUMS.txt)。
+- [shiokaze-3.1.0-web.zip](./release/shiokaze-3.1.0-web.zip) 可解压后直接使用，无需安装项目依赖。准备 Node.js 24 和支持 WebGL 2 的浏览器。Windows 双击「启动游戏.cmd」，其他平台在解压目录运行 `node serve_release.mjs`，然后打开终端打印的地址。默认使用 http://127.0.0.1:5280/ 。请勿直接双击 HTML 文件。
+- [shiokaze-3.1.0-source.zip](./release/shiokaze-3.1.0-source.zip) 包含源码、模型、测试和构建脚本。校验文件见 [SHA256SUMS.txt](./release/SHA256SUMS.txt)。
 
 ## 本地开发
 

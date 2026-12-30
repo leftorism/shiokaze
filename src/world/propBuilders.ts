@@ -77,7 +77,7 @@ function piers(scene: Parent) {
     }
     batch(fittings,true)
     fittings.userData.noReflect=true
-    for(const node of fittings.children) node.userData.cutoff=128
+    for(const node of fittings.children) node.userData.cutoff=420
     deck.computeBoundingSphere()
     scene.add(deck)
   }
@@ -255,7 +255,7 @@ export function plantInstances(parent: Parent, name: BankPlant, matrices: THREE.
   for (const [key, attribute] of Object.entries(asset.geometry.attributes)) geometry.setAttribute(key, attribute)
   const mesh = new THREE.InstancedMesh(geometry, asset.material, accepted.length)
   mesh.name = name
-  if(rock) { mesh.userData.noReflect=true; mesh.userData.cutoff=116 }
+  if(rock) { mesh.userData.noReflect=true; mesh.userData.cutoff=360 }
   if (shadow) mesh.layers.enable(1)
   accepted.forEach((matrix, i) => mesh.setMatrixAt(i, matrix))
   if (rock) {
@@ -517,9 +517,9 @@ function shorelineDetails(scene:Parent){
     }
   }
   batch(curb)
-  for(const stone of curb.children) stone.userData.cutoff=365
+  for(const stone of curb.children) stone.userData.cutoff=620
   curb.userData.noReflect=true
-  instances(scene,model('landmarks','StoneLantern'),lamps,224,true)
+  instances(scene,model('landmarks','StoneLantern'),lamps,420,true)
 }
 
 function hillsideDetails(scene:Parent){
@@ -532,12 +532,12 @@ function hillsideDetails(scene:Parent){
     const y=Math.min(terrainHeight(x,z),meshHeight(scene,x,z))-(approach?.43:.23)
     alpine.push({x,y,z,yaw:angle,size:[size,(.3+random()*.55)*(approach?.36:1),size*.81]})
   }
-  instances(scene,trySanctuaryModel('CC0_AlpineBoulder'),alpine,228,false,true)
+  instances(scene,trySanctuaryModel('CC0_AlpineBoulder'),alpine,420,false,true)
   // Back the steam with wet, unfrosted stone on the far bank. Leave the
   // southern entry and the western approach to the source entirely open.
   const bath=archipelago.inlandPools[0],rimRocks=at(scene,bath)
   rimRocks.name='OnsenWetRim'
-  rimRocks.userData.cutoff=125
+  rimRocks.userData.cutoff=340
   rimRocks.userData.noReflect=true
   for(let i=0;i<11;i++){
     const a=-2.46+i*.277, x=Math.cos(a)*(bath.rx-.35),z=Math.sin(a)*(bath.rz-.28)
@@ -550,7 +550,7 @@ function hillsideDetails(scene:Parent){
   const thaw=group(scene,onsenSource.x,onsenSource.y,onsenSource.z)
   thaw.name='OnsenMeltwater'
   thaw.userData.noReflect=true
-  thaw.userData.cutoff=106
+  thaw.userData.cutoff=280
   const rim=seeded(886)
   for(let i=0;i<46;i++){
     const a=i*2.4,r=i<26?.55+rim()*1.36:2+rim()*.78
@@ -785,7 +785,7 @@ function starCourt(scene:Parent, site:typeof SKY_ISLANDS_V3[number]){
   const court=group(scene,site.x,site.deckY,site.z), rand=seeded(735+site.deckY)
   court.rotation.y=yaw
   court.name='StarSpringCourt'
-  court.userData.cutoff=238
+  court.userData.cutoff=640
   court.userData.noReflect=true
   const stone=[0x82998d,0xa0ac97,0x6f8a82,0x9eaa95]
   // The court's local +Z points to the next resonance ring on every island.
@@ -840,7 +840,7 @@ function starCourt(scene:Parent, site:typeof SKY_ISLANDS_V3[number]){
   sprigs.layers.disable(1)
   sprigs.layers.disable(2)
   sprigs.userData.noReflect=true
-  sprigs.userData.cutoff=115
+  sprigs.userData.cutoff=280
   const pose=new THREE.Object3D(), tint=new THREE.Color()
   sprigs.count=0
   for(let i=0;i<360;i++){
@@ -891,7 +891,7 @@ function templeGarden(scene:Parent,site:typeof SKY_ISLANDS_V3[number]){
   const scatter=seeded(460)
   garden.name='FourSeasonsCourt'
   garden.userData.noReflect=true
-  garden.userData.cutoff=410
+  garden.userData.cutoff=920
   for(let row=-9;row<=9;row++) for(let col=-8;col<=8;col++){
     const x=col*2.86+(row%2)*1.43,z=row*2.54
     if(x*x+z*z>535) continue
@@ -1139,7 +1139,7 @@ function household(parent:Parent,house:THREE.Object3D,index:number,snow:boolean)
 function autumnWays(scene:Parent){
   const lane=group(scene,690,32,406),rand=seeded(806)
   lane.name='GasshoSteppingStones'
-  lane.userData.cutoff=178
+  lane.userData.cutoff=225
   lane.userData.noReflect=true
   const leaf=new THREE.OctahedronGeometry(1)
   for(const [ax,az,bx,bz] of [[652,405,684,406],[674,412,679,396],[681,408,702,415],[701,415,714,406],[711,413,711,420]]){
@@ -1172,7 +1172,7 @@ function autumnWays(scene:Parent){
   batch(lane)
   const p=archipelago.ridgePagoda,tower=group(scene,p.x,p.y,p.z)
   tower.name='MomijiPagoda'
-  tower.userData.cutoff=740
+  tower.userData.cutoff=1380
   pole(tower,0x635f53,0,-1.39,0,5.8,4.6,.88,8)
   for(let i=0;i<5;i++){
     const r=4.1-.41*i,y=1+i*4.21
@@ -1216,23 +1216,29 @@ function sanctuaries(scene:Parent,parent:Parent) {
   }
   for(const s of SKY_ISLANDS_V3){
     const root=sanctuaryAt(scene,'SkyRuinIsland',s.x,s.deckY,s.z)
-    const base=root.getObjectByName('SkyRuinIsland_Pigment')
-    if(base instanceof THREE.Mesh && base.material instanceof THREE.ShaderMaterial){
-      const source=base.material,paint=source.clone()
+    root.traverse(node=>{
+      if(!(node instanceof THREE.Mesh) || !(node.material instanceof THREE.ShaderMaterial)) return
+      const source=node.material,paint=source.clone()
       paint.uniforms=source.uniforms
       paint.fragmentShader=`#define main paintRock
         ${source.fragmentShader}
         #undef main
         void main(){
           paintRock();
-          float veil=smoothstep(155.,940.,distance(world,cameraPosition));
-          float lip=smoothstep(-.4,.75,normalize(norm).y);
-          vec3 air=mix(skyHorizon*vec3(.71,.89,1.),cloudHighlight*vec3(1.,.9,.73),.16+.38*lip);
-          gl_FragColor.rgb=mix(gl_FragColor.rgb,air,.68*veil);
-          gl_FragColor.a*=1.-.72*veil;
+          vec3 ray=normalize(world-cameraPosition);
+          float camD=distance(world,cameraPosition);
+          float veil=smoothstep(80.,285.,camD);
+          vec3 n=normalize(norm);
+          float rimSoft=1.-smoothstep(.08,.65,abs(dot(n,-ray)));
+          float under=1.-smoothstep(-.55,.28,n.y);
+          vec3 skyBg=daylightSky(ray,time);
+          vec3 cloudWisp=mix(skyBg,cloudHighlight*vec3(.98,.98,1.),.22*(1.-rimSoft));
+          float dissolve=clamp(.38*veil+.62*veil*max(rimSoft,under*.88)+.64*rimSoft*smoothstep(65.,175.,camD),0.,.988);
+          gl_FragColor.rgb=mix(gl_FragColor.rgb,mix(cloudWisp,skyBg,max(rimSoft,veil*.76)),dissolve);
+          gl_FragColor.a*=1.-smoothstep(75.,145.,camD);
         }`
-      base.material=paint
-    }
+      node.material=paint
+    })
     root.scale.set(s.radius/10,s.thickness/14.4,s.radius/10)
     root.userData.siteId=s.id
     const a=s.waterfallYaw
@@ -1260,7 +1266,7 @@ function sanctuaries(scene:Parent,parent:Parent) {
   for(const ring of RESONANCE_CHIME_RINGS){
     const root=sanctuaryAt(scene,'ResonanceBellRing',ring.x,ring.y,ring.z,-ring.yaw)
     root.userData.noReflect=ring.y>60
-    root.userData.cutoff=483
+    root.userData.cutoff=880
     root.scale.setScalar(ring.radius/6.68)
     root.userData.siteId=ring.id
   }
@@ -1271,7 +1277,7 @@ function sanctuaries(scene:Parent,parent:Parent) {
   torii(gates,0,0,0,1)
   gates.children[0].rotation.y=0
   for(let i=0;i<archipelago.ridgeTorii.length;i+=6)
-    instances(scene,gates.children[0],archipelago.ridgeTorii.slice(i,i+6).map(gate=>({...gate,size:[gate.scale,gate.scale,gate.scale]})),399)
+    instances(scene,gates.children[0],archipelago.ridgeTorii.slice(i,i+6).map(gate=>({...gate,size:[gate.scale,gate.scale,gate.scale]})),840)
   scene.remove(gates)
   for(const gate of archipelago.ridgeTorii) for(const side of [-1,1]){
     const {x,y,z}=archipelago.gateFoot(gate,side)
@@ -1294,7 +1300,7 @@ function sanctuaries(scene:Parent,parent:Parent) {
     household(homes,farm,index,false)
   }
   batch(homes,true)
-  homes.userData.cutoff=147
+  homes.userData.cutoff=215
   const wheel=archipelago.secondWheel
   for(const side of [-1,1]){
     const z=wheel.z+side*1.23, bed=terrainHeight(wheel.x,z)-.36
@@ -1319,7 +1325,7 @@ function sanctuaries(scene:Parent,parent:Parent) {
     household(inns,inn,index,true)
   }
   batch(inns,true)
-  inns.userData.cutoff=188
+  inns.userData.cutoff=245
   const iceTrees:archipelago.Point[]=[]
   for(let i=0;i<30;i++) for(const side of [-1,1]){
     search: for(const offset of [0,5,-5,10,-10,14,-14,22,-22,32,-32,42,-42]) for(let trial=0;trial<12;trial++){
@@ -1334,7 +1340,7 @@ function sanctuaries(scene:Parent,parent:Parent) {
         minPerimY=Math.min(minPerimY,terrainHeight(px,pz),meshHeight(scene,px,pz))
       }
       const pine=sanctuaryAt(scene,'CC0_JuhyoSnowPine',x,Math.min(y-.84,minPerimY+.96),z,i)
-      pine.userData.cutoff=285
+      pine.userData.cutoff=760
       pine.userData.noReflect=true
       const slopeX=terrainHeight(x-1,z)-terrainHeight(x+1,z)
       const slopeZ=terrainHeight(x,z-1)-terrainHeight(x,z+1)
@@ -1347,7 +1353,7 @@ function sanctuaries(scene:Parent,parent:Parent) {
   }
   for(const {x,z} of archipelago.petalMills) {
     const mill=sanctuaryAt(scene,'PetalWindmill',x,terrainHeight(x,z),z)
-    mill.userData.cutoff=760
+    mill.userData.cutoff=1380
   }
   sanctuaryAt(scene,'WisteriaPergola',-666.6,9,420,Math.PI/2).userData.noReflect=true
   // Exposed cross-grain planks lead onto the two broken cantilevers.
@@ -1414,7 +1420,7 @@ function sanctuaries(scene:Parent,parent:Parent) {
     }
   }
   batch(bank,true)
-  for(const piece of bank.children) piece.userData.cutoff=210
+  for(const piece of bank.children) piece.userData.cutoff=580
   for(const shelf of archipelago.nookShelves) {
     if(shelf.id==='fruit-17'){
       const {x,y,z}=shelf
@@ -1484,7 +1490,7 @@ function sanctuaries(scene:Parent,parent:Parent) {
     mesh.position.set(x,y,z)
     mesh.scale.set(w,d,1)
     mesh.userData.noReflect=true
-    mesh.userData.cutoff=196+Math.max(w,d)
+    mesh.userData.cutoff=540+Math.max(w,d)
     scene.add(mesh)
     return mesh
   }

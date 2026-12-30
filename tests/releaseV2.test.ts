@@ -9,9 +9,9 @@ import { describe, expect, it } from 'vitest'
 import { libraries } from '../src/render/models'
 
 const read = (file: string) => readFileSync(file, 'utf8')
-const archives = ['shiokaze-3.0.0-web.zip', 'shiokaze-3.0.0-source.zip']
+const archives = ['shiokaze-3.1.0-web.zip', 'shiokaze-3.1.0-source.zip']
 const checkGuide = (guide: string) => {
-  for (const term of ['v3.0.0', '蜜袋鼯·禾风', '4800m × 4800m', '460m', '四时天风圣殿', '松伯', '主风铃',
+  for (const term of ['v3.1.0', '蜜袋鼯·禾风', '4800m × 4800m', '460m', '四时天风圣殿', '松伯', '主风铃',
     'W+空格', 'Shift', '巡航滑翔', '主动俯冲', '船铃匙', '竹钓竿', '羽子板', '青芦苇笛', '6 条邻里委托',
     '4 页和纸手账', '四时寄声录', '引路风', '吉卜力水粉原画', '木版浮世绘套色', '淡彩和纸水彩', '和纸写生相机', '山荷叶',
     'shiokaze.journey.2', 'shiokaze.journey.1', '只读继承', '鱼拓',
@@ -21,13 +21,13 @@ const checkGuide = (guide: string) => {
   expect(guide).not.toMatch(/御朱印|博物|藏宝图|松果|海硝子|松鼠邮差|112\s*(?:米|m)|1\.0\.0|\bW[`\s键]*俯冲/i)
 }
 
-describe('v3.0.0 正式发行', () => {
+describe('v3.1.0 正式发行', () => {
   it('两份归档与独立计算的 SHA256SUMS 完全一致，清单没有历史版本', () => {
     const lock = JSON.parse(read('package-lock.json'))
-    expect(JSON.parse(read('package.json')).version).toBe('3.0.0')
-    expect(lock.version).toBe('3.0.0')
-    expect(lock.packages[''].version).toBe('3.0.0')
-    expect(readdirSync('release').filter(f => /^shiokaze-3\.0\.0-.*\.zip$/.test(f)).sort()).toEqual([...archives].sort())
+    expect(JSON.parse(read('package.json')).version).toBe('3.1.0')
+    expect(lock.version).toBe('3.1.0')
+    expect(lock.packages[''].version).toBe('3.1.0')
+    expect(readdirSync('release').filter(f => /^shiokaze-3\.1\.0-.*\.zip$/.test(f)).sort()).toEqual([...archives].sort())
     const sums = archives.map(name => {
       const hash = createHash('sha256').update(readFileSync('release/' + name)).digest('hex')
       return hash + '  ' + name
@@ -115,6 +115,6 @@ with zipfile.ZipFile(web) as w, zipfile.ZipFile(source) as s:
       for (const name of archives) expect(guide).toContain(name)
     }
     const instructions = read('scripts/package_release.py').split('INSTRUCTIONS = "' + '""')[1].split('"' + '""')[0]
-    checkGuide(instructions.replace('%s', '3.0.0'))
+    checkGuide(instructions.replace('%s', '3.1.0'))
   })
 })

@@ -1208,8 +1208,8 @@ function draw() {
     renderPose,
     paddlePhase: world.skiffState.paddlePhase, grips: world.skiffState.grips,
     rally: game?.kind === 'battledore',
-    seated: !!seat, wallNormal: player.wallNormal, wallContactOffset: player.wallContactOffset,
-    wallRun: player.wallRun, mantle: player.mantleRemaining > 0,
+    seated: !!seat, wallNormal: renderPose.wallNormal, wallContactOffset: renderPose.wallContactOffset,
+    wallRun: renderPose.wallRun, mantle: player.mantleRemaining > 0,
     dive: flare ? 0 : player.mode === 'glide' && shiftHeld() ? 1 : undefined,
     flare: flare ? 1 : undefined,
     listening: seconds < listenPoseUntil ? 1 : undefined,
@@ -1238,7 +1238,7 @@ function draw() {
   // The world's permanent chime replaces the animated one after the first show.
   petals = celebration(seconds, !!show && !journey.summitChimeHung, show)
   windCalls = 0
-  setCameraOccluderEnabled(!photo.active && !seat && !show && !rig.view)
+  setCameraOccluderEnabled(!seat && !show && !rig.view)
   renderer.draw(world.scene, rig.camera, rig.focus, player.riding ? boatDeck : player.y, standingRoof(player))
   updateTravelHud(journey, seconds, activityHint(journey, game, fishing.controller.phase), activeInteractionLabel())
   updateRingCue()

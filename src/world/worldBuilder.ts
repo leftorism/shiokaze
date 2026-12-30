@@ -1400,13 +1400,13 @@ export function livingWorldEffects(scene: THREE.Scene) {
 // Only static meshes are eligible, never wheels, joints or morph targets.
 function architecturalDetail(scene:THREE.Scene){
   const rules:Record<string,[number,number]>={
-    Torii:[40,.19],Torii_Pigment:[40,.19],Cypress_Pigment:[40,.19],
-    TimberPierModule:[55,.105],WisteriaPergola_Pigment:[64,.26],
-    CC0_ForestFern:[15,.16],StoneLantern_Pigment:[28,.12],
-    EdoChime_Pigment:[18,.044],Tanzaku_Pigment:[18,.046],
-    HarborDryRack_Pigment:[22,.084],SkyRuinIsland_Pigment:[180,.57],
-    GinzanBathhouse_Pigment:[76,.34],PostSkiff_Pigment:[70,.19],
-    Signboard_Pigment:[23,.072],GasshoWatermill_Pigment:[52,.25],
+    Torii:[115,.095],Torii_Pigment:[115,.095],Cypress_Pigment:[115,.095],
+    TimberPierModule:[145,.065],WisteriaPergola_Pigment:[185,.13],
+    CC0_ForestFern:[46,.09],StoneLantern_Pigment:[88,.065],
+    EdoChime_Pigment:[54,.03],Tanzaku_Pigment:[54,.03],
+    HarborDryRack_Pigment:[68,.05],SkyRuinIsland_Pigment:[480,.24],
+    GinzanBathhouse_Pigment:[225,.15],PostSkiff_Pigment:[185,.10],
+    Signboard_Pigment:[72,.045],GasshoWatermill_Pigment:[168,.12],
   }
   const cache=new Map<THREE.BufferGeometry,THREE.BufferGeometry>()
   const pieces:{mesh:THREE.Mesh;full:THREE.BufferGeometry;far:THREE.BufferGeometry;
@@ -1491,21 +1491,21 @@ export function buildWorld(options: WorldOptions = {}) {
   const drifting = particles(scene)
   const nearby: {node:THREE.Object3D; center:THREE.Vector3; enter2:number; exit2:number}[]=[]
   const localRange:Record<string,number>={
-    MossRock:108, LayeredCliffRock:230, GinzanBathhouse:600, CC0_GinzanGasLamp:190,
-    CC0_HollowSecretTrunk:280,CC0_AncientMotherBough:350,SnowMonkey:92,Secret:130,
-    GasshoWatermill:364,WindDewNook:48,WisteriaPergola:232,CliffStrata:92,
-    WaysideSpout:82,HikerCamp:125,MooringDriftwood:85,WindLetter:155,SandSketchMat:95,
-    LotusMargin:80,ReedMatShade:195,WoodenFlipScoreboard:108,GlassChimeGallery:250,
-    SummerEmaRack:125,SweetPotatoCamp:118,KeeperWatchHut:260,CoastalFootbath:230,
-    HarborDryRack:99,ScenicBench:96,DockBell:123,SketchEasel:88,ChimeStand:123,
-    PinwheelFlower:84,FishingSkiff:235,Signboard:96,ShimaEnaga:62,StoneLantern:138,
-    CalicoCat:106,Jizo:128,OnsenCapybara:126,BronzeTelescope:96,
-    KeeperStairway:480,TideOrgan:230,WindmillTower:672,CliffFootCairn:44,CliffTopCairn:44,
-    DeepSeaFishingPlatform:480,PostalDoorstep:86,FlightHill:265,ShellBeach:180,
-    EdoChime:84,KaresansuiGarden:138,MillAqueduct:229,Waterwheel:256,ShishiOdoshi:88,
-    PostOffice:480,TownInn:380,FisheryHouse:380,GlassWorkshop:390,OnsenRyokan:500,
-    WatermillHouse:420,CaveArch:414,TaikoBridge:327,NodateParasol:196,CliffLookout:335,
-    SeaArch:548,GreatSeaTorii:890,Lighthouse:1520,
+    MossRock:155, LayeredCliffRock:320, GinzanBathhouse:780, CC0_GinzanGasLamp:220,
+    CC0_HollowSecretTrunk:360,CC0_AncientMotherBough:460,SnowMonkey:125,Secret:165,
+    GasshoWatermill:520,WindDewNook:85,WisteriaPergola:520,CliffStrata:155,
+    WaysideSpout:115,HikerCamp:165,MooringDriftwood:115,WindLetter:175,SandSketchMat:125,
+    LotusMargin:115,ReedMatShade:225,WoodenFlipScoreboard:135,GlassChimeGallery:290,
+    SummerEmaRack:155,SweetPotatoCamp:155,KeeperWatchHut:380,CoastalFootbath:290,
+    HarborDryRack:135,ScenicBench:135,DockBell:155,SketchEasel:125,ChimeStand:165,
+    PinwheelFlower:125,FishingSkiff:340,Signboard:125,ShimaEnaga:75,StoneLantern:175,
+    CalicoCat:135,Jizo:160,OnsenCapybara:155,BronzeTelescope:135,
+    KeeperStairway:680,TideOrgan:380,WindmillTower:960,CliffFootCairn:75,CliffTopCairn:75,
+    DeepSeaFishingPlatform:620,PostalDoorstep:120,FlightHill:380,ShellBeach:240,
+    EdoChime:115,KaresansuiGarden:185,MillAqueduct:340,Waterwheel:360,ShishiOdoshi:115,
+    PostOffice:760,TownInn:680,FisheryHouse:680,GlassWorkshop:680,OnsenRyokan:820,
+    WatermillHouse:680,CaveArch:620,TaikoBridge:520,NodateParasol:240,CliffLookout:520,
+    SeaArch:780,GreatSeaTorii:1450,Lighthouse:1950,
   }
   scene.updateMatrixWorld()
   // Only the instance attributes change in these static, world-space batches.
@@ -1535,7 +1535,7 @@ export function buildWorld(options: WorldOptions = {}) {
     if(node.name==='WisteriaPergola' || node.name==='CC0_GinzanGasLamp' || node.name==='SnowMonkey' ||
        node.name==='SkyRuinIsland' || node.name==='SanctuaryTemple' || node.name==='WindDewNook') node.userData.noReflect=true
     const range=node.userData.cutoff ?? localRange[node.name.split('-')[0]] ??
-      (node instanceof THREE.InstancedMesh && !node.name && (node.parent===structures || node.parent===scenery) ? 154 : 0)
+      (node instanceof THREE.InstancedMesh && !node.name && (node.parent===structures || node.parent===scenery) ? 205 : 0)
     if(!range || node.name==='Cairn' || node.userData.moving) return
     const center=new THREE.Vector3().setFromMatrixPosition(node.matrixWorld)
     if(node instanceof THREE.InstancedMesh) {

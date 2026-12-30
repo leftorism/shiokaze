@@ -8,6 +8,10 @@ export interface InterpolatedRenderPose {
   readonly y: number
   readonly z: number
   readonly yaw: number
+  readonly climbPhase: number
+  readonly wallContactOffset: number
+  readonly wallRun: number
+  readonly wallNormal: { readonly nx: number; readonly nz: number }
   readonly boat: { readonly x: number; readonly z: number; readonly yaw: number }
 }
 
@@ -18,11 +22,22 @@ export function computeRenderPose(player: PlayerPhysics, alpha: number): Interpo
   // Preserve exact endpoints, including unwrapped angles on either side of ±π.
   const linear = (a: number, b: number) => t === 1 ? b : a + (b - a) * t
   const angle = (a: number, b: number) => t === 1 ? b : lerpAngleRad(a, b, t)
+  const sameNormal = player.prevWallNormal.nx === player.wallNormal.nx && player.prevWallNormal.nz === player.wallNormal.nz
+  const rawNx = linear(player.prevWallNormal.nx, player.wallNormal.nx)
+  const rawNz = linear(player.prevWallNormal.nz, player.wallNormal.nz)
+  const nLen = sameNormal ? 0 : Math.hypot(rawNx, rawNz)
+  const wallNormal = sameNormal || nLen < 1e-6
+    ? { nx: sameNormal ? player.wallNormal.nx : rawNx, nz: sameNormal ? player.wallNormal.nz : rawNz }
+    : { nx: rawNx / nLen, nz: rawNz / nLen }
   return {
     x: linear(player.prevX, player.x),
     y: linear(player.prevY, player.y),
     z: linear(player.prevZ, player.z),
     yaw: angle(player.prevYaw, player.yaw),
+    climbPhase: linear(player.prevClimbPhase, player.climbPhase),
+    wallContactOffset: linear(player.prevWallContactOffset, player.wallContactOffset),
+    wallRun: linear(player.prevWallRun, player.wallRun),
+    wallNormal,
     boat: {
       x: linear(boat.prevX, boat.x),
       z: linear(boat.prevZ, boat.z),

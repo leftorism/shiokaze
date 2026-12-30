@@ -542,13 +542,20 @@ export const terrainHeight = uncutTerrain
 // Terrace blending changes the final ridgeline near the shrine and stage.
 // Seat both the gate roots and their paired colliders on that final surface.
 export const toriiAvenue = toriiRoute.map(p => ({ ...p, y: terrainHeight(p.x, p.z) }))
-export const ridgeTorii=Array.from({length:27},(_,index)=>{
-  const z=510-index*6.6,x=ridgeAxis(z)
-  return {x,z,y:terrainHeight(x,z),yaw:Math.atan2(ridgeAxis(z+1)-ridgeAxis(z-1),2),scale:1.26+.7*smooth(415,429,z)*(1-smooth(450,475,z))}
-})
 export function gateFoot(gate: Position & {scale:number;yaw:number}, side:number) {
   return offset(gate,side*2.62*gate.scale,0,gate.yaw)
 }
+export const ridgeTorii=Array.from({length:27},(_,index)=>{
+  const z=510-index*6.6,x=ridgeAxis(z)
+  return {x,z,y:terrainHeight(x,z),yaw:Math.atan2(ridgeAxis(z+1)-ridgeAxis(z-1),2),scale:1.26+.7*smooth(415,429,z)*(1-smooth(450,475,z))}
+}).filter(g=>{
+  const slopeX=terrainHeight(g.x+.4,g.z)-terrainHeight(g.x-.4,g.z)
+  const slopeZ=terrainHeight(g.x,g.z+.4)-terrainHeight(g.x,g.z-.4)
+  if(1/Math.hypot(1,Math.hypot(slopeX,slopeZ)/.8)<.68) return false
+  const leftY=terrainHeight(gateFoot(g,-1).x,gateFoot(g,-1).z)
+  const rightY=terrainHeight(gateFoot(g,1).x,gateFoot(g,1).z)
+  return Math.abs(leftY-rightY)<=2.15 && Math.min(leftY,rightY)>=g.y-2.4
+})
 const pagodaX=ridgeAxis(450)-10
 export const ridgePagoda={x:pagodaX,y:terrainHeight(pagodaX,450),z:450}
 export function terrainSlope(x: number, z: number) {

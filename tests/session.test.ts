@@ -21,7 +21,7 @@ function meet(name: Neighbor) {
 describe('禾风的第一天', () => {
   it('开场交还控制时正对松伯，首句交付主风铃和船匙，菜单与对话分别混音', async () => {
     expect(state()).toMatchObject({
-      version: '3.0.0', residentCount: 16, visited: ['spring'], nearbyNPCs: ['松伯'], met: [], ensembleVoices: 1,
+      version: '3.1.0', residentCount: 16, visited: ['spring'], nearbyNPCs: ['松伯'], met: [], ensembleVoices: 1,
       tools: { fishingRod: false, sailboat: true, hagoita: false, reedFlute: true },
       journal: { pages: ['map', 'letters', 'gyotaku', 'voices'] }, player: { mode: 'walk', bank: 0, wing: 0 },
     })
@@ -1118,7 +1118,7 @@ describe('实模握持与离港', () => {
 
 describe('四季主循环与舒适度', () => {
   it('首帧即可前行，菜单保存镜头、视野及稳像点，重开只重置旅程', () => {
-    expect(state()).toMatchObject({version:'3.0.0',tutorialStep:0,tutorialCompleted:false,surfing:false,koiDrafting:false})
+    expect(state()).toMatchObject({version:'3.1.0',tutorialStep:0,tutorialCompleted:false,surfing:false,koiDrafting:false})
     expect(state().coordinates).toContain('±2400')
     expect(Number.isFinite(state().cameraPitchDeg)).toBe(true)
     const start=journey.player.x

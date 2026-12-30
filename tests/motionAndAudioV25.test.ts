@@ -414,10 +414,19 @@ describe('Hefeng rig', () => {
     const a = sugarGliderAvatar(new THREE.Scene())
     const p = new PlayerPhysics({ x: 400, y: 4, z: 380, yaw: 0 }, () => 4)
     const local = (bone: string) => a.root.worldToLocal(a.rig.bones[bone].getWorldPosition(new THREE.Vector3()))
+    p.mode = 'walk'
+    for (let i = 0; i < 35; i++) a.update(p, i / 60)
+    const ankleSpanWalk = Math.abs(local('AnkleL').x - local('AnkleR').x)
+    const wristSpanWalk = Math.abs(local('WristL').x - local('WristR').x)
     p.mode = 'climb'
-    for (let i = 0; i < 50; i++) a.update(p, i / 60)
-    expect(local('AnkleL').x - local('AnkleR').x).toBeGreaterThan(.6)
-    expect(local('WristL').x - local('WristR').x).toBeGreaterThan(.98)
+    for (let i = 35; i < 85; i++) a.update(p, i / 60)
+    const ankleSpanClimb = local('AnkleL').x - local('AnkleR').x
+    const wristSpanClimb = local('WristL').x - local('WristR').x
+    expect(ankleSpanClimb).toBeGreaterThan(Math.max(.38, ankleSpanWalk + .03))
+    expect(ankleSpanClimb).toBeLessThan(.58)
+    expect(wristSpanClimb).toBeGreaterThan(.42)
+    expect(wristSpanClimb).toBeLessThan(Math.min(.64, wristSpanWalk))
+    expect(Math.abs(local('WristL').y - local('WristR').y)).toBeGreaterThan(.35)
     p.mode = 'walk'
     for (let i = 50; i < 100; i++) a.update(p, i / 60, { listening: 1 })
     expect(local('WristL').distanceTo(local('WristR'))).toBeLessThan(.36)

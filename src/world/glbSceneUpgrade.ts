@@ -1,5 +1,5 @@
 import * as THREE from 'three'
-import { gouache } from '../render/pixelRenderer'
+import { gouache, leafClusterGLSL } from '../render/pixelRenderer'
 import { houseModels } from '../render/models'
 import { launchPad, rings } from '../game/activities'
 import { seaBreeze } from './breeze'
@@ -227,7 +227,7 @@ const stone = (name: Flora) => name === 'MossRock' || name === 'LayeredCliffRock
 // Distant foliage uses a smaller index list over the same GLB attributes.
 // Grid planes through the trunk axis keep opposite sides of a thin trunk
 // separate. Never merge a buried tip with a wind-displaced vertex.
-export function distantFlora(source: THREE.BufferGeometry, step: number, architecture=false) {
+export function distantFlora(source: THREE.BufferGeometry, step: number, architecture=false, foliageStep=step, swayFloor=.65) {
   const p = source.getAttribute('position'), uv = source.getAttribute('uv'), indices = source.index!
   const uv1 = source.getAttribute('uv1')
   const cells = new Map<string, number>(), remap = new Int32Array(p.count)
@@ -235,13 +235,15 @@ export function distantFlora(source: THREE.BufferGeometry, step: number, archite
     // Card silhouettes live in TEXCOORD_1. Never use one as the
     // representative for a core vertex, even on a shared atlas tile.
     if (uv1 && uv1.getY(i) > .25) { remap[i] = -1; continue }
-    const y = p.getY(i)
-    const xCell = Math.floor(p.getX(i) / step), zCell = Math.floor(p.getZ(i) / step)
-    // Keep the two wind bands separate. Only buried roots can collapse
-    // below the pivot: the negative half of a pier or bell stays visible.
-    const yCell = architecture || y >= 0 && y <= .65 ? Math.floor(y / step) :
-      y < 0 ? -1 : 1 + Math.floor(.65 / step) + Math.floor((y - .65) / step)
     const tileBucket = uv ? Math.floor(uv.getX(i) / 32) : 0
+    const s = !architecture && tileBucket !== 4 && tileBucket !== 2 ? foliageStep : step
+    if (s <= 0) { remap[i] = i; continue }
+    const y = p.getY(i)
+    const xCell = Math.floor(p.getX(i) / s), zCell = Math.floor(p.getZ(i) / s)
+    // Keep the two wind bands strictly disjoint across swayFloor so no source
+    // vertex ever remaps to a representative across its real sway boundary.
+    const yCell = architecture || (y >= 0 && y < swayFloor) ? Math.floor(y / s) :
+      y < 0 ? -1 : 1 + Math.floor(swayFloor / s) + Math.floor((y - swayFloor) / s)
     const key = `${xCell},${yCell},${zCell},${tileBucket}`
     if (!cells.has(key)) cells.set(key, i)
     remap[i] = cells.get(key)!
@@ -262,8 +264,193 @@ export function distantFlora(source: THREE.BufferGeometry, step: number, archite
   const lod = new THREE.BufferGeometry()
   for (const [key, attribute] of Object.entries(source.attributes)) lod.setAttribute(key, attribute)
   lod.setIndex(reduced)
-  lod.boundingSphere = source.boundingSphere
-  lod.boundingBox = source.boundingBox
+  if (reduced.length) fitIndexedBounds(lod)
+  else {
+    lod.boundingSphere = source.boundingSphere
+    lod.boundingBox = source.boundingBox
+  }
+  return lod
+}
+
+function fitIndexedBounds(lod: THREE.BufferGeometry) {
+  const pos = lod.getAttribute('position'), idx = lod.index
+  if (!idx) {
+    lod.computeBoundingBox()
+    lod.computeBoundingSphere()
+    return
+  }
+  const box = new THREE.Box3(), pt = new THREE.Vector3(), arr = idx.array
+  for (let i = 0; i < arr.length; i++) box.expandByPoint(pt.fromBufferAttribute(pos, arr[i]))
+  if (box.isEmpty()) {
+    lod.computeBoundingBox()
+    lod.computeBoundingSphere()
+    return
+  }
+  const center = box.getCenter(new THREE.Vector3())
+  let maxR2 = 0
+  for (let i = 0; i < arr.length; i++) {
+    pt.fromBufferAttribute(pos, arr[i])
+    const r2 = center.distanceToSquared(pt)
+    if (r2 > maxR2) maxR2 = r2
+  }
+  lod.boundingBox = box
+  lod.boundingSphere = new THREE.Sphere(center, Math.sqrt(maxR2) + 1e-3)
+}
+
+function clampSwayBand(origY: number, newY: number, swayFloor: number) {
+  if (origY >= swayFloor && newY < swayFloor + .004) return swayFloor + .004
+  if (origY < swayFloor && newY >= swayFloor - .004) return swayFloor - .004
+  return newY
+}
+
+function expandCoreFoliageToCrown(source: THREE.BufferGeometry, targetFill: number, swayFloor = .65) {
+  const p = source.getAttribute('position'), nAttr = source.getAttribute('normal')
+  const uv = source.getAttribute('uv'), uv1 = source.getAttribute('uv1')
+  if (!uv1) return { pos: p, norm: nAttr }
+  const parts = connectedParts(source)
+  const isWoodOrStone = (v: number) => {
+    const b = uv ? Math.floor(uv.getX(v) / 32) : 0
+    return b === 4 || b === 2
+  }
+  let fx = 0, fy = 0, fz = 0, fn = 0
+  for (let i = 0; i < p.count; i++) {
+    if (isWoodOrStone(i) || uv1.getY(i) > .25) continue
+    fx += p.getX(i); fy += p.getY(i); fz += p.getZ(i); fn++
+  }
+  if (fn < 8) return { pos: p, norm: nAttr }
+  fx /= fn; fy /= fn; fz /= fn
+  let hasOuterCards = false
+  const lobeCenter = new Map<number, { cx: number; cy: number; cz: number }>()
+  for (const part of parts) {
+    if (!part.vertices.length) continue
+    if (uv1.getY(part.vertices[0]) > .25) { hasOuterCards = true; continue }
+    if (isWoodOrStone(part.vertices[0])) continue
+    let cx = 0, cy = 0, cz = 0
+    for (const v of part.vertices) { cx += p.getX(v); cy += p.getY(v); cz += p.getZ(v) }
+    const inv = 1 / part.vertices.length
+    const center = { cx: cx * inv, cy: cy * inv, cz: cz * inv }
+    for (const v of part.vertices) lobeCenter.set(v, center)
+  }
+  if (!hasOuterCards) return { pos: p, norm: nAttr }
+  const expanded = p.clone()
+  const smoothNorm = nAttr ? nAttr.clone() : undefined
+  // Expand each foliage lobe around its OWN branch-tip centroid so plump crowns
+  // merge into cohesive Ghibli clouds without ever detaching from their branches.
+  const lobeGain = 1 + .46 * targetFill
+  for (let i = 0; i < p.count; i++) {
+    if (isWoodOrStone(i) || uv1.getY(i) > .25) continue
+    const ox = p.getX(i), oy = p.getY(i), oz = p.getZ(i)
+    const c = lobeCenter.get(i)
+    const lx = c ? c.cx : fx, ly = c ? c.cy : fy, lz = c ? c.cz : fz
+    const dx = ox - lx, dy = oy - ly, dz = oz - lz
+    const dist = Math.hypot(dx, dy, dz)
+    if (dist > .04) {
+      const ux = dx / dist, uy = dy / dist, uz = dz / dist
+      const puff = 1 + .045 * Math.sin(ux * 6.7 + uz * 5.3) * Math.cos(uy * 5.9)
+      const gain = 1 + (lobeGain * puff - 1) * archipelago.smooth(.05, .28, dist)
+      // Pull lobe centroid very slightly inward (+0% outward drift) to keep branch tips embedded.
+      const nx = lx + dx * gain
+      const ny = clampSwayBand(oy, ly + dy * gain, swayFloor)
+      const nz = lz + dz * gain
+      expanded.setXYZ(i, nx, ny, nz)
+      if (smoothNorm) {
+        // Spherical Ghibli dome normal blends lobe curvature with overall crown dome.
+        const sx = (nx - fx) * .68 + (nx - lx) * .32
+        const sy = ((ny - fy) * .68 + (ny - ly) * .32) * 1.15 + .36
+        const sz = (nz - fz) * .68 + (nz - lz) * .32
+        const sl = Math.hypot(sx, sy, sz) || 1
+        const mx = .16 * nAttr.getX(i) + .84 * (sx / sl)
+        const my = .16 * nAttr.getY(i) + .84 * (sy / sl)
+        const mz = .16 * nAttr.getZ(i) + .84 * (sz / sl)
+        const ml = Math.hypot(mx, my, mz) || 1
+        smoothNorm.setXYZ(i, mx / ml, my / ml, mz / ml)
+      }
+    }
+  }
+  return { pos: expanded, norm: smoothNorm }
+}
+
+// Full-volume Early-Z opaque canopy for far forests (66 m – 780 m): zero fragment
+// discard, smooth spherical Ghibli dome normals, and exact 0.88 crown match to midCache.
+export function farEnvelopeCanopy(source: THREE.BufferGeometry, coreStep: number, swayFloor = .65, foliageStep = coreStep) {
+  const core = distantFlora(source, coreStep, false, foliageStep, swayFloor)
+  const { pos: expandedPos, norm: smoothNorm } = expandCoreFoliageToCrown(source, .88, swayFloor)
+  if (expandedPos === source.getAttribute('position')) return core
+  const lod = new THREE.BufferGeometry()
+  for (const [key, attribute] of Object.entries(core.attributes)) {
+    lod.setAttribute(key, key === 'position' ? expandedPos : key === 'normal' && smoothNorm ? smoothNorm : attribute)
+  }
+  lod.setIndex(core.index)
+  fitIndexedBounds(lod)
+  return lod
+}
+
+// Mid canopy pairs the IDENTICAL 0.88 inner cushion with an outer shell of real
+// cutout leaf cards whose SDF threshold fades smoothly by instance crown distance
+// across 46→64.5 m up to 1.15 (> max conifer/broadleaf SDF + wash), guaranteeing
+// 0 px static silhouette pop at the 66 m far→mid transition across all scales.
+export function distantCanopy(source: THREE.BufferGeometry, coreStep: number, cardCell: number, cardScale: number, swayFloor = .65, foliageStep = coreStep) {
+  const core = distantFlora(source, coreStep, false, foliageStep, swayFloor)
+  const uv1 = source.getAttribute('uv1')
+  const p = source.getAttribute('position')
+  const index = source.index
+  if (!uv1 || !index) return core
+  const parts = connectedParts(source)
+  const crown = source.boundingSphere ?? (source.computeBoundingSphere(), source.boundingSphere!)
+  const buckets = new Map<string, { part: typeof parts[number]; cx: number; cy: number; cz: number; dist2: number }>()
+  for (const part of parts) {
+    if (!part.vertices.length || uv1.getY(part.vertices[0]) <= .25) continue
+    let cx = 0, cy = 0, cz = 0
+    for (const v of part.vertices) {
+      cx += p.getX(v); cy += p.getY(v); cz += p.getZ(v)
+    }
+    const inv = 1 / part.vertices.length
+    cx *= inv; cy *= inv; cz *= inv
+    const dx = cx - crown.center.x, dy = cy - crown.center.y, dz = cz - crown.center.z
+    const dist2 = dx * dx + dy * dy + dz * dz
+    const key = `${Math.floor(cx / cardCell)},${Math.floor(cy / cardCell)},${Math.floor(cz / cardCell)}`
+    const prev = buckets.get(key)
+    if (!prev || dist2 > prev.dist2) buckets.set(key, { part, cx, cy, cz, dist2 })
+  }
+  if (!buckets.size) return core
+  const keepVert = new Map<number, { cx: number; cy: number; cz: number }>()
+  for (const { part, cx, cy, cz } of buckets.values()) {
+    for (const v of part.vertices) {
+      if (uv1.getY(v) > .25) keepVert.set(v, { cx, cy, cz })
+    }
+  }
+  const { pos: baseExpanded, norm: smoothNorm } = expandCoreFoliageToCrown(source, .88, swayFloor)
+  const posClone = baseExpanded.clone()
+  const normClone = smoothNorm ? smoothNorm.clone() : undefined
+  for (const [v, { cx, cy, cz }] of keepVert) {
+    const vx = p.getX(v), vy = p.getY(v), vz = p.getZ(v)
+    const nx = cx + (vx - cx) * cardScale
+    const ny = clampSwayBand(vy, cy + (vy - cy) * cardScale, swayFloor)
+    const nz = cz + (vz - cz) * cardScale
+    posClone.setXYZ(v, nx, ny, nz)
+    if (normClone) {
+      const sx = nx - crown.center.x, sy = (ny - crown.center.y) * 1.12 + .38, sz = nz - crown.center.z
+      const sl = Math.hypot(sx, sy, sz) || 1
+      const mx = .28 * normClone.getX(v) + .72 * (sx / sl)
+      const my = .28 * normClone.getY(v) + .72 * (sy / sl)
+      const mz = .28 * normClone.getZ(v) + .72 * (sz / sl)
+      const ml = Math.hypot(mx, my, mz) || 1
+      normClone.setXYZ(v, mx / ml, my / ml, mz / ml)
+    }
+  }
+  const merged: number[] = Array.from(core.index!.array)
+  const srcIdx = index.array
+  const end = Math.min(index.count, source.drawRange.start + source.drawRange.count)
+  for (let i = source.drawRange.start; i < end; i += 3) {
+    const a = srcIdx[i], b = srcIdx[i + 1], c = srcIdx[i + 2]
+    if (keepVert.has(a) && keepVert.has(b) && keepVert.has(c)) merged.push(a, b, c)
+  }
+  const lod = new THREE.BufferGeometry()
+  for (const [key, attribute] of Object.entries(source.attributes)) {
+    lod.setAttribute(key, key === 'position' ? posClone : key === 'normal' && normClone ? normClone : attribute)
+  }
+  lod.setIndex(merged)
+  fitIndexedBounds(lod)
   return lod
 }
 
@@ -286,28 +473,84 @@ function foliageView(source: THREE.BufferGeometry, ground?: THREE.InstancedBuffe
   return geometry
 }
 
-// The two reduced canopies have no alpha cards. Reuse the painted wind
-// vertex stage and light the solid crowns without per-pixel atlas or PCF taps.
-function horizonLeaves(){
+function withCrownDistVertex(vertexShader: string) {
+  return `uniform vec3 uCrownCenter;\nvarying float vCrownDist;\n` + vertexShader.replace(
+    'world=(modelMatrix*local).xyz;',
+    `world=(modelMatrix*local).xyz;
+        vec4 instCenterLocal = vec4(uCrownCenter, 1.);
+        #ifdef USE_INSTANCING
+          instCenterLocal = instanceMatrix * instCenterLocal;
+        #endif
+        vCrownDist = length(cameraPosition - (modelMatrix * instCenterLocal).xyz);`,
+  )
+}
+
+// Mid canopies retain an outer shell of cutout leaf-cluster cards faded by exact
+// instance crown distance (matching canopyDetail's LOD metric across all scales);
+// far mountain canopies omit fragment discard so the GPU keeps full Early-Z / Hi-Z.
+function horizonLeaves(cutoutCards: boolean, crownCenter = new THREE.Vector3()){
   const paint=foliage.tree
   const material=new THREE.ShaderMaterial({
-    uniforms:paint.uniforms,vertexShader:paint.vertexShader,vertexColors:true,
-    side:THREE.DoubleSide,defines:{LEAF_LIGHTING:1,USE_GOUACHE_ATLAS:1},
+    uniforms:{...paint.uniforms,uCrownCenter:{value:crownCenter.clone()}},
+    vertexShader:cutoutCards ? withCrownDistVertex(paint.vertexShader) : paint.vertexShader,
+    vertexColors:true,side:THREE.DoubleSide,defines:{LEAF_LIGHTING:1,USE_GOUACHE_ATLAS:1},
     fragmentShader:`
       varying vec3 world,pigment,norm;
       varying vec2 vAtlasUv,vCrownShade;
-      uniform vec3 sun,warmTint,coolShadowTint,shadowLift,warmLift,hazeColor,cloudHighlight,skyHorizon;
-      uniform float moonGlow,mist;
+      ${cutoutCards ? 'varying float vCrownDist;' : ''}
+      uniform vec3 sun,warmTint,coolShadowTint,shadowLift,warmLift,hazeColor,cloudHighlight,skyHorizon,subject;
+      uniform vec4 standingRoof;
+      uniform float moonGlow,mist,occluderEnabled,playerFootY,reflectionClip;
+      float hash21(vec2 p){
+        vec3 p3=fract(vec3(p.xyx)*.1031);
+        p3+=dot(p3,p3.yzx+33.33);
+        return fract((p3.x+p3.y)*p3.z);
+      }
+      float wash(vec2 p){
+        vec2 i=floor(p),f=fract(p);
+        f=f*f*(3.-2.*f);
+        return mix(mix(hash21(i),hash21(i+vec2(1.,0.)),f.x),mix(hash21(i+vec2(0.,1.)),hash21(i+vec2(1.,1.)),f.x),f.y);
+      }
+      ${cutoutCards ? leafClusterGLSL : 'varying vec2 vLeafCard;'}
       void main(){
         vec3 n=normalize(norm),eye=cameraPosition-world;
         float d=length(eye);
+        ${cutoutCards ? `
+        if(vLeafCard.y>.25){
+          float cardFade=smoothstep(52.,65.,vCrownDist);
+          float dry=.045*(wash(world.xz*7.5+world.y*5.3)-.5);
+          if(leafClusterMask(vLeafCard)+dry<mix(0.,1.15,cardFade)) discard;
+        }
+        if(reflectionClip<.5 && d<1.55) discard;
+        if(reflectionClip<.5 && occluderEnabled>.5){
+          if(d<.85) discard;
+          vec3 ray=subject-cameraPosition;
+          float reach=length(ray);
+          vec3 axis=ray/max(reach,.001);
+          float along=dot(world-cameraPosition,axis);
+          bool support=all(lessThanEqual(abs(world.xz-standingRoof.xy),standingRoof.zw));
+          if(!support && world.y>playerFootY+.48 && along>.25 && along<reach-.65 &&
+             (world.y-(cameraPosition.y+axis.y*along))<.72){
+            float gap=length(world-cameraPosition-axis*along);
+            float radius=.42+min(.52,along*.075);
+            if(smoothstep(radius-.05,radius+.12,gap)<.18) discard;
+          }
+        }` : ''}
         float bark=1.-step(.5,abs(floor(vAtlasUv.x/32.)-4.));
+        vec2 leafSheet=vec2(.8*world.x-.6*world.z,world.y+dot(world.xz,vec2(.27,.36)));
+        float dapple=${cutoutCards
+          ? '(wash(leafSheet*1.15)-.5)*.72+(wash(leafSheet*2.9+4.3)-.5)*.42'
+          : '(wash(leafSheet*1.15)-.5)*.82'};
+        n=normalize(n+(1.-bark)*vec3(dapple*.28,abs(dapple)*.16,-dapple*.22)*(1.-smoothstep(220.,620.,d)));
         float l=dot(n,sun);
-        float w=clamp((l+.44)/1.44,0.,1.);
+        float w=clamp((l+.44+.16*(1.-bark)*dapple)/1.44,0.,1.);
         float light=.31*smoothstep(.18,.28,w)+.43*smoothstep(.46,.57,w)+.26*smoothstep(.78,.88,w);
-        vec3 color=mix(pigment*coolShadowTint+shadowLift*(.72+n.y*.23),pigment*warmTint+warmLift,light);
+        vec3 painted=pigment*(1.+(1.-bark)*dapple*.16*(1.-smoothstep(180.,540.,d)));
+        vec3 color=mix(painted*coolShadowTint+shadowLift*(.72+n.y*.23),painted*warmTint+warmLift,light);
+        float rim=pow(1.-abs(dot(n,eye/max(d,.001))),2.2)*(1.-bark);
+        color+=warmLift*rim*.22*(1.-smoothstep(120.,420.,d));
         float maple=1.-smoothstep(265.,325.,distance(world.xz,vec2(940.,430.)));
-        color+=maple*(1.-bark)*pigment*vec3(.54,.39,.09)*(.47+.53*max(0.,-l));
+        color+=maple*(1.-bark)*painted*vec3(.54,.39,.09)*(.47+.53*max(0.,-l));
         color*=1.-.23*vCrownShade.y-.19*bark*vCrownShade.x;
         color*=mix(vec3(1.),vec3(.47,.54,.71),moonGlow);
         float height=smoothstep(168.,460.,cameraPosition.y);
@@ -322,6 +565,22 @@ function horizonLeaves(){
   return material
 }
 
+function portMidLeaves(source: THREE.ShaderMaterial, crownCenter: THREE.Vector3) {
+  const mat = source.clone()
+  mat.uniforms = { ...source.uniforms, uCrownCenter: { value: crownCenter.clone() } }
+  mat.vertexShader = withCrownDistVertex(source.vertexShader)
+  mat.fragmentShader = `varying float vCrownDist;\n` + source.fragmentShader.replace(
+    'if (leafAlpha < 0.5) discard;',
+    `if (vLeafCard.y > 0.25) {
+            float cardFade = smoothstep(52.0, 65.0, vCrownDist);
+            float dry = .045 * (wash(world.xz * 7.5 + world.y * 5.3) - .5);
+            if (leafClusterMask(vLeafCard) + dry < mix(0.0, 1.15, cardFade)) discard;
+          } else if (leafAlpha < 0.5) discard;`,
+  )
+  Object.assign(mat.defaultAttributeValues, source.defaultAttributeValues)
+  return mat
+}
+
 // Small cells answer proximity queries. Neighbouring cells share draw buffers
 // only *after* choosing detail, so a near crown never promotes its neighbours.
 function canopyDetail(flora:THREE.InstancedMesh[]) {
@@ -333,32 +592,44 @@ function canopyDetail(flora:THREE.InstancedMesh[]) {
     if(!tiles.has(key)) tiles.set(key,[])
     tiles.get(key)!.push(mesh)
   }
-  const cache=new Map<THREE.BufferGeometry,THREE.BufferGeometry>()
-  const matrix=new THREE.Matrix4(),silhouette=horizonLeaves()
+  const midCache=new Map<THREE.BufferGeometry,THREE.BufferGeometry>()
+  const farCache=new Map<THREE.BufferGeometry,THREE.BufferGeometry>()
+  const midMatCache=new Map<string,THREE.ShaderMaterial>()
+  const portMidMatCache=new Map<string,THREE.ShaderMaterial>()
+  const matrix=new THREE.Matrix4(),farLeaves=horizonLeaves(false)
   const stands=Array.from(tiles.values(),cells=>{
-    const source=cells[0],full=source.geometry,horizon=source.userData.reflectGeometry
-    const autumn=source.name==='AutumnMaple' || source.name==='GoldenGinkgo'
-    if(!cache.has(full)) cache.set(full,distantFlora(full,autumn?.72:.8))
+    const source=cells[0],full=source.geometry,mirrorGeo=source.userData.reflectGeometry
+    const conifer=source.name==='SugiCedar' || source.name==='CoastalPine'
+    const coreStep=.68, foliageStep=conifer?.82:.42
+    if(!midCache.has(full)) midCache.set(full,distantCanopy(full,coreStep,1.24,1.08,.65,foliageStep))
+    if(!farCache.has(full)) farCache.set(full,farEnvelopeCanopy(full,coreStep,.65,foliageStep))
+    const crownCenter=(full.boundingSphere ?? (full.computeBoundingSphere(), full.boundingSphere!)).center
+    if(!midMatCache.has(source.name)) midMatCache.set(source.name,horizonLeaves(true,crownCenter))
+    if(!portMidMatCache.has(source.name)) portMidMatCache.set(source.name,portMidLeaves(source.material as THREE.ShaderMaterial,crownCenter))
+    const midLeaves=midMatCache.get(source.name)!, portMid=portMidMatCache.get(source.name)!
+    const farCrown=farCache.get(full)!
     const capacity=cells.reduce((n,m)=>n+m.count,0)
     // Keep culled trees in a fourth, unsubmitted buffer so scene queries and
     // photo tools can still enumerate every trunk exactly once.
-    const draws=[full,cache.get(full)!,horizon,horizon].map(geometry=>{
-      const mesh=new THREE.InstancedMesh(geometry,geometry===horizon?silhouette:source.material,capacity)
+    const draws=[full,midCache.get(full)!,farCrown,farCrown].map((geometry,idx)=>{
+      const mat=idx===0?source.material:idx===1?midLeaves:farLeaves
+      const mesh=new THREE.InstancedMesh(geometry,mat,capacity)
       mesh.name=source.name
       mesh.userData.island=source.userData.island
-      mesh.userData.reflectGeometry=horizon
+      mesh.userData.reflectGeometry=mirrorGeo
       mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
       mesh.instanceColor=new THREE.InstancedBufferAttribute(new Float32Array(capacity*3),3).setUsage(THREE.DynamicDrawUsage)
       mesh.count=0
       mesh.boundingSphere=new THREE.Sphere()
+      if(idx===1 || idx===2) mesh.frustumCulled=false
       mesh.matrixAutoUpdate=false
       source.parent!.add(mesh)
       return mesh
     })
     const bounds=new THREE.Sphere()
-    // Shade large, overlapping stands only after the foreground architecture.
+    // Draw Early-Z opaque far canopies before cutout mid canopies to reject occluded fragments.
+    draws[2].renderOrder=1
     draws[1].renderOrder=2
-    draws[2].renderOrder=3
     const groups=cells.map(cell=>{
       bounds.union(cell.boundingSphere!)
       cell.removeFromParent()
@@ -370,11 +641,12 @@ function canopyDetail(flora:THREE.InstancedMesh[]) {
       })
       return {cell,crowns,levels:new Uint8Array(cell.count).fill(4),outside:false}
     })
+    draws[1].boundingSphere!.copy(bounds)
+    draws[2].boundingSphere!.copy(bounds)
     draws[3].boundingSphere!.copy(bounds)
-    // The sightline through the gorge ends on the main island's east ridge.
-    // Retain its real camphor crowns even across the intervening open sea.
-    const range=source.name==='SummerCamphorA'?1060:575
-    return {bounds,groups,draws,range,outside:false}
+    // Retain full-envelope opaque canopy silhouettes across sea & gorge horizons.
+    const range=740
+    return {bounds,groups,draws,range,outside:false,midLeaves,portMid}
   })
   // Expose the actual render batches, never detached cells with stale layers.
   const undergrowth=flora.filter(mesh=>!tall.has(mesh.name))
@@ -401,15 +673,16 @@ function canopyDetail(flora:THREE.InstancedMesh[]) {
     }
     hasView=!!camera && eye?.y!==undefined
     for(const stand of stands){
-      const {bounds,groups,draws,range}=stand
+      const {bounds,groups,draws,range,midLeaves,portMid}=stand
       eyePos.set(eye?.x??0,eye?.y??bounds.center.y,eye?.z??0)
       const distance2=bounds.center.distanceToSquared(eyePos)
       const reflect=eyePos.y<108 && distance2<(112+bounds.radius)**2
       const visible=!eye || (distance2<=(range+bounds.radius)**2 && (!camera ||
-        distance2<=(28+bounds.radius)**2 || view.intersectsSphere(bounds) || (reflect && mirror.intersectsSphere(bounds))))
+        distance2<=(31+bounds.radius)**2 || view.intersectsSphere(bounds) || (reflect && mirror.intersectsSphere(bounds))))
       if(!visible && stand.outside) continue
       stand.outside=!visible
-      draws[1].material=draws[2].material=port ? draws[0].material : silhouette
+      draws[1].material=port ? portMid : midLeaves
+      draws[2].material=port ? draws[0].material : farLeaves
       // Rotation typically changes only the horizon and hidden lists.
       // Leave stable, high-detail GPU buffers and their bounds untouched.
       let dirty=0
@@ -418,7 +691,7 @@ function canopyDetail(flora:THREE.InstancedMesh[]) {
         const sphere=cell.boundingSphere!, d2=sphere.center.distanceToSquared(eyePos)
         // Do not frustum-cull shadow casters behind the eye. Test the reflected
         // frustum too, since a crown can appear only in the sea below the lens.
-        if(eye && (!visible || d2>(range+sphere.radius)**2 || (camera && d2>(28+sphere.radius)**2 && !view.intersectsSphere(sphere) &&
+        if(eye && (!visible || d2>(range+sphere.radius)**2 || (camera && d2>(31+sphere.radius)**2 && !view.intersectsSphere(sphere) &&
            !(reflect && mirror.intersectsSphere(sphere))))){
           if(!group.outside){
             for(const level of levels) dirty|=1<<level
@@ -431,9 +704,13 @@ function canopyDetail(flora:THREE.InstancedMesh[]) {
         group.outside=false
         for(let i=0;i<crowns.length;i++){
           const crown=crowns[i],d2=crown.center.distanceToSquared(eyePos)
-          const level=!eye || d2<=28**2 ? 0 :
-            d2>range*range || (camera && !view.intersectsSphere(crown) && !(reflect && d2<=112**2 && mirror.intersectsSphere(crown))) ? 3 :
-            d2<=92**2 ? 1 : 2
+          const nearCut=levels[i]===0?31:28
+          const midCut=levels[i]===1?72:66
+          const inView=!camera || d2<=28**2 || view.intersectsSphere(crown) || (reflect && d2<=112**2 && mirror.intersectsSphere(crown))
+          const level=!eye ? 0 :
+            d2>range*range || !inView ? 3 :
+            d2<=nearCut*nearCut ? 0 :
+            d2<=midCut*midCut ? 1 : 2
           if(levels[i]!==level){
             dirty|=(1<<level)|(1<<levels[i])
             levels[i]=level
@@ -452,8 +729,10 @@ function canopyDetail(flora:THREE.InstancedMesh[]) {
           const mesh=draws[i]
           if(!mesh.count || !(dirty & (1<<i))) continue
           mesh.instanceMatrix.needsUpdate=mesh.instanceColor!.needsUpdate=true
-          mesh.computeBoundingSphere()
-          mesh.boundingSphere!.radius+=.8
+          if(i===0){
+            mesh.computeBoundingSphere()
+            mesh.boundingSphere!.radius+=.8
+          }
         }
       }
       for(const mesh of draws){
@@ -479,10 +758,12 @@ function foliageDetail(flora: THREE.InstancedMesh[]) {
       // The revised short tuft carries detailed curved blades. Keep them
       // at arm's length and reduce to about 32 faces in the middle distance.
       const shrub = mesh.name === 'LushShrub' || mesh.name === 'HydrangeaBush' || mesh.name === 'TeaHedge'
-      const step = stone(mesh.name as Flora) ? .36 : shrub ? .32 :
-        mesh.name === 'GrassTuftSoft' ? .09 : mesh.name==='SusukiPlume' ? .135 : grass ? .075 : sunflower ? .115 : .2
-      const far = distantFlora(full, step)
-      const horizon = sunflower ? distantFlora(full, .24) : far
+      const step = stone(mesh.name as Flora) ? .22 : shrub ? .22 :
+        mesh.name === 'GrassTuftSoft' ? .09 : mesh.name==='SusukiPlume' ? .115 : grass ? .075 : sunflower ? .095 : .16
+      const far = shrub && full.hasAttribute('uv1')
+        ? distantCanopy(full, step, .42, 1.12, .18, step)
+        : distantFlora(full, step, false, step, shrub ? .18 : .65)
+      const horizon = sunflower ? distantFlora(full, .19) : far
       cache.set(mesh.name, { far, horizon })
     }
     const lod = cache.get(mesh.name)!
@@ -491,7 +772,7 @@ function foliageDetail(flora: THREE.InstancedMesh[]) {
     const horizon = ground || grass ? far : lod.horizon
     const rock = mesh.name === 'MossRock' || mesh.name === 'LayeredCliffRock'
     const canopy = full.hasAttribute('uv1') && !sunflower && !grass
-    const limit = rock ? 12 : mesh.name === 'TeaHedge' ? 25 : canopy ? 19 : sunflower ? 18 : mesh.name === 'GrassTuftSoft' ? 14 : grass ? 32 : 42
+    const limit = rock ? 24 : mesh.name === 'TeaHedge' ? 34 : canopy ? 32 : sunflower ? 38 : mesh.name === 'GrassTuftSoft' ? 18 : grass ? 32 : 42
     // A sparse grove can have a large bounding sphere. Test the actual
     // crowns inside it, so an empty corner cannot promote a whole forest.
     const matrix = new THREE.Matrix4()
@@ -499,7 +780,7 @@ function foliageDetail(flora: THREE.InstancedMesh[]) {
       mesh.getMatrixAt(i, matrix)
       return full.boundingSphere!.clone().applyMatrix4(matrix)
     }) : undefined
-    const range = rock ? 52 : grass ? 84 : sunflower ? 165 : 125
+    const range = rock ? 135 : grass ? 105 : sunflower ? 235 : 175
     // Fine blades fill only a few samples. Let opaque paths and walls
     // populate depth first, especially when looking across the whole valley.
     if (grass) mesh.renderOrder = 2
@@ -545,8 +826,8 @@ function foliageDetail(flora: THREE.InstancedMesh[]) {
         const d = Math.sqrt(d2), gap = d - bounds.radius
         // A two-metre release band avoids repeatedly promoting a whole tile
         // when a rotating boom grazes the same plant on successive frames.
-        const threshold = mesh.geometry === full ? limit + 2 : limit
-        if (sunflower && d > 42) mesh.geometry = horizon
+        const threshold = mesh.geometry === full ? limit + 4 : limit
+        if (sunflower && d > 118) mesh.geometry = horizon
         else if ((sunflower ? d : gap) > threshold) mesh.geometry = far
         else if (footprints && gap <= limit + 2) {
           mesh.geometry = far
@@ -658,31 +939,31 @@ function localUnderstory(scene:THREE.Object3D,kits:Kit<'flora'>){
       pose.scale.setScalar(size)
       pose.updateMatrix()
       const color=litter?spring?0xffbded:0xff8e37:autumn?0xffca68:0xe4ffad
-      clumps.push({matrix:pose.matrix.clone(),kind,color,radius:index<8?168:index<18?94:52})
+      clumps.push({matrix:pose.matrix.clone(),kind,color,radius:index<8?176:index<18?108:58})
     }
     return clumps
   }
   // This ground cover has neither shadows nor reflections. Keep a padded
   // frustum for the next few degrees of orbit instead of submitting a full
   // circle of grass. Reuse the scatter cells even as the view turns.
-  const view=new THREE.Frustum(),projection=new THREE.Matrix4()
+  const view=new THREE.Frustum(),projection=new THREE.Matrix4(),tapered=new THREE.Matrix4()
   const lastDirection=new THREE.Vector3(),direction=new THREE.Vector3(),tuft=new THREE.Sphere()
   let lastProjectionX=0,lastProjectionY=0
   return (eye:Point & {y?:number},camera?:THREE.Camera)=>{
     const altitude=eye.y??0
     const px=camera?.projectionMatrix.elements[0]??0,py=camera?.projectionMatrix.elements[5]??0
     if(camera) direction.set(0,0,-1).transformDirection(camera.matrixWorld)
-    if(Math.hypot(eye.x-lastX,eye.z-lastZ,altitude-lastY)<9 &&
-      px>=.97*lastProjectionX && py>=.97*lastProjectionY && (!camera || direction.dot(lastDirection)>.98)) return
+    if(Math.hypot(eye.x-lastX,eye.z-lastZ,altitude-lastY)<3.5 &&
+      px>=.97*lastProjectionX && py>=.97*lastProjectionY && (!camera || direction.dot(lastDirection)>.985)) return
     lastX=eye.x;lastZ=eye.z;lastY=altitude
     lastProjectionX=px;lastProjectionY=py
     lastDirection.copy(direction)
     if(camera) view.setFromProjectionMatrix(projection.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse))
     if(cells.size>2400) cells.clear()
     for(const patch of patches) patch.count=0
-    for(let east=Math.floor(eye.x/20)-9;east<=Math.floor(eye.x/20)+9;east++){
-      for(let south=Math.floor(eye.z/20)-9;south<=Math.floor(eye.z/20)+9;south++){
-        if((east*20+10-eye.x)**2+(south*20+10-eye.z)**2>184**2) continue
+    for(let east=Math.floor(eye.x/20)-11;east<=Math.floor(eye.x/20)+11;east++){
+      for(let south=Math.floor(eye.z/20)-11;south<=Math.floor(eye.z/20)+11;south++){
+        if((east*20+10-eye.x)**2+(south*20+10-eye.z)**2>224**2) continue
         const key=archipelago.roadCellKey(east,south)
         let clumps=cells.get(key)
         if(!clumps){ clumps=scatter(east,south,key); cells.set(key,clumps) }
@@ -690,16 +971,26 @@ function localUnderstory(scene:THREE.Object3D,kits:Kit<'flora'>){
           const elements=matrix.elements
           const d2=(elements[12]-eye.x)**2+(elements[14]-eye.z)**2+(elements[13]-altitude)**2
           if(d2>radius**2) continue
+          const d=Math.sqrt(d2)
           if(camera){
             tuft.center.setFromMatrixPosition(matrix)
-            // Allow 9 m translation, 0.2 rad rotation, modest FOV changes
-            // and the tuft itself. Reuse the sphere for every clump.
-            tuft.radius=12+.23*Math.sqrt(d2)
+            tuft.radius=9+.22*d
             if(!view.intersectsSphere(tuft)) continue
           }
           const patch=patches[kind]
+          if(patch.count>=4800) continue
           patch.setColorAt(patch.count,shade.setHex(color))
-          patch.setMatrixAt(patch.count++,matrix)
+          if(d>radius*.78){
+            const fade=archipelago.smooth(radius,radius*.78,d), s=.18+.82*fade
+            tapered.copy(matrix)
+            const te=tapered.elements
+            te[0]*=s;te[1]*=s;te[2]*=s
+            te[4]*=s;te[5]*=s;te[6]*=s
+            te[8]*=s;te[9]*=s;te[10]*=s
+            patch.setMatrixAt(patch.count++,tapered)
+          } else {
+            patch.setMatrixAt(patch.count++,matrix)
+          }
         }
       }
     }
@@ -708,7 +999,7 @@ function localUnderstory(scene:THREE.Object3D,kits:Kit<'flora'>){
       patch.visible=patch.count>0
       if(!patch.visible) continue
       patch.instanceMatrix.needsUpdate=patch.instanceColor!.needsUpdate=true
-      ;(patch.boundingSphere ??= new THREE.Sphere()).set(sphereCenter,196)
+      ;(patch.boundingSphere ??= new THREE.Sphere()).set(sphereCenter,232)
     }
   }
 }
@@ -783,7 +1074,7 @@ export function placeGLBInstancedFlora(scene: THREE.Object3D, floraRoot: Kit<'fl
       const x=s.x+r*Math.sin(a),z=s.z+r*Math.cos(a)
       if(Math.sin(x*.029)+Math.cos(z*.037)<-.94) continue
       const name=id==='spring'?'WeepingSakura':id==='winter'?'SugiCedar':
-        id==='autumn'?(ginkgoGrove(x,z)?'GoldenGinkgo':'AutumnMaple'):
+        id==='autumn'?(i%6===0?'SugiCedar':ginkgoGrove(x,z)?'GoldenGinkgo':'AutumnMaple'):
         id==='main'?'SummerCamphorA':'CoastalPine'
       plant(name,x,z,1.12+random()*1.38,id)
     }
@@ -795,21 +1086,24 @@ export function placeGLBInstancedFlora(scene: THREE.Object3D, floraRoot: Kit<'fl
     const x=940+(east+forest()*.84)*8.4, z=430+(south+forest()*.84)*8.4
     const r=Math.hypot(x-940,z-430)
     if(r<28 || r>260 || x<742 && Math.abs(z-403)<37) continue
-    const gold=ginkgoGrove(x,z) && forest()>.21
+    const cedar=((east*7+south*13)&7)===0
+    const gold=!cedar && ginkgoGrove(x,z) && forest()>.21
     // Mature, wide crowns bridge the gap between trees on each shoulder.
     // Taper the canopy near the crest so the tower retains its silhouette.
     const scale=2.02+forest()*1.18
     const shoulder=archipelago.smooth(25,57,Math.abs(z-444))
-    plant(gold?'GoldenGinkgo':'AutumnMaple',x,z,scale*(1+.29*shoulder),'autumn',forest()*turn)
+    plant(cedar?'SugiCedar':gold?'GoldenGinkgo':'AutumnMaple',x,z,scale*(cedar?.82:1+.29*shoulder),'autumn',forest()*turn)
   }
   // Close gaps on the steep, near-facing wall without doubling the whole forest.
   for(let row=0;row<6;row++) for(let col=0;col<17;col++){
     const x=780+(col+forest()*.86)*7.36,z=412+(row+forest()*.86)*6.67
-    plant(ginkgoGrove(x,z)?'GoldenGinkgo':'AutumnMaple',x,z,2.02+forest()*1.18,'autumn',forest()*turn)
+    const cedar=(row+col)%7===0
+    plant(cedar?'SugiCedar':ginkgoGrove(x,z)?'GoldenGinkgo':'AutumnMaple',x,z,(2.02+forest()*1.18)*(cedar?.82:1),'autumn',forest()*turn)
   }
   for(let i=0;i<480;i++){
     const x=617+forest()*159,z=310+forest()*63
-    plant(i%5?'AutumnMaple':'GoldenGinkgo',x,z,1.26+forest()*1.28,'autumn',forest()*turn)
+    const cedar=i%6===0
+    plant(cedar?'SugiCedar':i%5?'AutumnMaple':'GoldenGinkgo',x,z,(1.26+forest()*1.28)*(cedar?.85:1),'autumn',forest()*turn)
   }
   for(let index=0;index<850;index++){
     const x=649+random()*86, z=374+random()*61
@@ -861,8 +1155,37 @@ export function placeGLBInstancedFlora(scene: THREE.Object3D, floraRoot: Kit<'fl
     [981,426],[1002,435],[1010,438],[1022,433],[1031,424],[1046,415]].entries())
     plant(i%3===1?'GoldenGinkgo':'AutumnMaple',x,z,2.55+.59*foothill(),'autumn',i*2.4)
 
-  // The return pier faces a bank too steep for ordinary scatter. Embed deep-rooted
-  // natural mossy outcrops flush into the bluff and root lush cherry/hydrangea groves at exact ground height.
+  // Dress Kiyomizu Stage's north cliff shoulder (z=394..417, x=912..978) strictly on
+  // real measured terrain height (never mid-air in front of the stage railing!).
+  const cliffRng=seeded(938428)
+  const minFootprintY=(cx:number,cz:number,r:number)=>{
+    let low=meshHeight(scene,cx,cz)
+    for(let k=0;k<8;k++){
+      const a=k*Math.PI/4, h=meshHeight(scene,cx+r*Math.cos(a),cz+r*Math.sin(a))
+      if(Number.isFinite(h)) low=Math.min(low,h)
+    }
+    return low
+  }
+  const maxFootprintY=(cx:number,cz:number,r:number)=>{
+    let hi=meshHeight(scene,cx,cz)
+    for(let k=0;k<8;k++){
+      const a=k*Math.PI/4, h=meshHeight(scene,cx+r*Math.cos(a),cz+r*Math.sin(a))
+      if(Number.isFinite(h)) hi=Math.max(hi,h)
+    }
+    return hi
+  }
+  for(const [i,[x,z]] of [
+    [916,404],[922,402],[928,401],[934,403],[940,405],[946,406],
+    [953,405],[960,407],[967,410],[974,413],[920,395],[932,396],[944,398],[956,399],
+  ].entries()){
+    const low=Math.min(terrainHeight(x,z),minFootprintY(x,z,1.2))
+    if(!Number.isFinite(low) || low<75 || archipelago.terrainNormalY(x,z)<.32) continue
+    const sp:Flora=i%4===0?'CoastalPine':i%3===1?'GoldenGinkgo':'AutumnMaple'
+    plant(sp,x,z,2.15+.55*cliffRng(),'autumn',i*1.9,low-.65)
+  }
+
+  // The return pier faces a bank too steep for ordinary scatter. Embed low, wide
+  // horizontal mossy rock shelves deeply into the bluff (never vertical protruding boulders).
   const shelves=group(scene,-622,0,433)
   shelves.name='SpringHarborLedges'
   shelves.userData.cutoff=620
@@ -872,35 +1195,86 @@ export function placeGLBInstancedFlora(scene: THREE.Object3D, floraRoot: Kit<'fl
     [-640,433],[-633.5,433.4],[-627.5,432.2],[-616.5,432.6],[-610,433.8],[-604.5,434.6],
     [-644,435.4],[-636.5,436],[-630.5,435.6],[-613.5,435.6],[-607,436.5],[-599.5,435.8]].entries()){
     if(archipelago.reserved({x,z},'spring') || clearForExpansion({x,z})) continue
-    const y=meshHeight(scene,x,z),width=2.35+garden()*.92
-    if(!Number.isFinite(y) || y<2) continue
-    const ledge=group(shelves,x-shelves.position.x,y,z-shelves.position.z)
-    rock(ledge,i%2?0x5d6f64:0x55675f,0,-2.45,-.45,width*.86,3.65,.96).rotation.y=.22*(garden()-.5)
-    rock(ledge,i%3?0x71924b:0x8aa354,0,-.62,-.28,width*.80,1.26,.88)
-    plant('WeepingSakura',x,z,1.88+.78*garden(),'spring',i*2.4,y-.92)
+    const y=meshHeight(scene,x,z),width=2.15+garden()*.75
+    const rimLow=minFootprintY(x,z,1.15), rimHigh=maxFootprintY(x,z,1.15)
+    if(!Number.isFinite(y) || !Number.isFinite(rimLow) || rimLow<1.4) continue
+    if(rimHigh-rimLow<=2.35 && y-rimLow<=1.25){
+      const ledge=group(shelves,x-shelves.position.x,rimLow,z-shelves.position.z)
+      rock(ledge,i%2?0x5d6f64:0x55675f,0,-.52,-.24,width*1.08,.78,1.18).rotation.y=.22*(garden()-.5)
+      rock(ledge,i%3?0x71924b:0x8aa354,0,-.20,-.20,width*.88,.46,.96)
+    }
+    // Keep iconic left-bank weeping sakuras deeply seated into the bluff (no detached root shards).
+    if(rimHigh-rimLow<=4.2) plant('WeepingSakura',x,z,1.88+.78*garden(),'spring',i*2.4,rimLow-1.35)
+    if(rimHigh-rimLow>2.35) continue
     for(const side of [-1,1]){
       const px=x+side*1.28,pz=z+.24
       if(archipelago.reserved({x:px,z:pz},'spring') || clearForExpansion({x:px,z:pz})) continue
-      const py=meshHeight(scene,px,pz)
-      if(!Number.isFinite(py) || py<1.8) continue
-      plant('HydrangeaBush',px,pz,1.42+.44*garden(),'spring',garden()*turn,py-.58)
+      const py=meshHeight(scene,px,pz), pLow=minFootprintY(px,pz,.78)
+      if(!Number.isFinite(py) || !Number.isFinite(pLow) || pLow<1.6 || py-pLow>1.15) continue
+      plant('HydrangeaBush',px,pz,1.34+.38*garden(),'spring',garden()*turn,pLow-.44)
       for(let k=0;k<4;k++){
-        const gx=px+.72*garden()-.36,gz=pz+.16*garden()-.08,gy=meshHeight(scene,gx,gz)
+        const gx=px+.72*garden()-.36,gz=pz+.16*garden()-.08,gy=minFootprintY(gx,gz,.32)
         if(Number.isFinite(gy) && gy>1.6)
-          plant('GrassTuftSoft',gx,gz,.95+garden()*.66,'spring',garden()*turn,gy-.26)
+          plant('GrassTuftSoft',gx,gz,.95+garden()*.66,'spring',garden()*turn,gy-.22)
       }
     }
   }
-  // Carry natural mossy seams and crest sakuras across the upper brow of the return bluff.
+  // Carry low mossy crest seams and sakuras across the upper brow of the return bluff.
   for(let i=0;i<15;i++){
     const x=-631+i*1.25,z=434.8+1.22*Math.sin(i*.48)+.28*Math.sin(i*2.4)
-    const y=meshHeight(scene,x,z)
-    if(!Number.isFinite(y) || y<5 || archipelago.road(x,z).distance<5) continue
-    rock(shelves,0x596f63,x+622,y-1.75,z-433.3,1.72,2.45,.86)
-    rock(shelves,i%3?0x7c9e51:0x6b904b,x+622,y-.48,z-433.15,1.56,.92,.82)
-    if(i%3===1) plant('WeepingSakura',x,z-.4,1.95+.45*(i%4),'spring',i*1.7,y-.85)
+    const yc=meshHeight(scene,x,z), y=minFootprintY(x,z,.95), yh=maxFootprintY(x,z,.95)
+    if(!Number.isFinite(y) || y<5 || yc-y>1.15 || yh-y>2.2 || archipelago.road(x,z).distance<5) continue
+    rock(shelves,0x596f63,x+622,y-.48,z-433.25,1.76,.72,1.08)
+    rock(shelves,i%3?0x7c9e51:0x6b904b,x+622,y-.18,z-433.2,1.46,.44,.90)
+    if(i%3===1) plant('WeepingSakura',x,z-.4,1.95+.45*(i%4),'spring',i*1.7,y-.82)
+  }
+  // Frame the left green bluff above the Spring Harbor sandy beach with 3 deeply
+  // rooted weeping sakuras so the starting pier composition stays lush (no rocks).
+  for(const [i,[x,z,sc]] of [[-638,440.5,2.25],[-629,438.5,2.10],[-617,438.2,2.30]].entries()){
+    const low=minFootprintY(x,z,1.2)
+    if(Number.isFinite(low) && low>1.1) plant('WeepingSakura',x,z,sc,'spring',i*2.1+.6,low-1.35)
   }
   batch(shelves)
+
+  // Blanket steep 30°–55° outer domes & peninsulas skipped by flat-pad rootHeight,
+  // WITHOUT double-planting inside already-dense Kiyomizu Gorge (keeping 60 FPS!).
+  const slopeCanopy=seeded(310999)
+  const npcSites=[...Object.values(archipelago.residentSites),archipelago.braveMomo,archipelago.teaRest]
+  const plantSlopeTree=(species:Flora,x:number,z:number,scale:number,island:Island)=>{
+    if(archipelago.islandAt(x,z)!==island) return
+    if(npcSites.some(r=>Math.hypot(x-r.x,z-r.z)<15)) return
+    const ny=archipelago.terrainNormalY(x,z)
+    if(ny<.48 || archipelago.road(x,z).distance<5.2 || archipelago.effectiveWaterAt(x,z)!==undefined) return
+    const th=terrainHeight(x,z), mh=meshHeight(scene,x,z)
+    if(th<2.2 || !Number.isFinite(mh)) return
+    const low=Math.min(th,mh,minFootprintY(x,z,1.35))
+    if(!Number.isFinite(low) || low<1.1) return
+    plant(species,x,z,scale,island,slopeCanopy()*turn,low-.54*scale)
+  }
+  // (1) Spring Island eastern ridge dome (cures top-right bald green dome in v31_01)
+  for(let gx=-535;gx<=-335;gx+=12.5) for(let gz=265;gz<=445;gz+=12.5){
+    const x=gx+(slopeCanopy()-.5)*8.5, z=gz+(slopeCanopy()-.5)*8.5
+    if(terrainHeight(x,z)<24) continue
+    const sp:Flora=slopeCanopy()<.52?'CoastalPine':'WeepingSakura'
+    plantSlopeTree(sp,x,z,1.95+slopeCanopy()*1.05,'spring')
+  }
+  // (2) Main Island upper peak dome
+  for(let gx=-160;gx<=170;gx+=14.5) for(let gz=150;gz<=460;gz+=14.5){
+    const x=gx+(slopeCanopy()-.5)*9.5, z=gz+(slopeCanopy()-.5)*9.5
+    if(terrainHeight(x,z)<52) continue
+    const sp:Flora=slopeCanopy()<.30?'CoastalPine':slopeCanopy()<.65?'SummerCamphorA':'SummerCamphorB'
+    plantSlopeTree(sp,x,z,2.05+slopeCanopy()*1.10,'main')
+  }
+  // (3) Autumn outer peninsulas (esp. southern cape z=640..950 visible in v31_06 & outer gorge rims r>245)
+  for(let gx=440;gx<=1340;gx+=15.2) for(let gz=140;gz<=955;gz+=15.2){
+    const x=gx+(slopeCanopy()-.5)*10.5, z=gz+(slopeCanopy()-.5)*10.5
+    const rGorge=Math.hypot(x-940,z-430)
+    // Skip the already-dense r < 245 gorge lattice (except the bare southeast flank z > 465, x > 950)
+    if((rGorge<245 && !(x>950 && z>465)) || (Math.abs(x-690)<52 && Math.abs(z-403)<42)) continue
+    const r=slopeCanopy()
+    const sp:Flora=r<.18?'SugiCedar':ginkgoGrove(x,z)&&r<.62?'GoldenGinkgo':'AutumnMaple'
+    plantSlopeTree(sp,x,z,(sp==='SugiCedar'?1.85:2.35)+slopeCanopy()*1.25,'autumn')
+  }
   // Sea-breeze coastal sunflower corridor along the sunny southeast oceanfront meadow brow
   // (175, 645) -> (224, 715), keeping a clean 6.0m central grass path overlooking the open sea horizon.
   const coastalSf=seeded(306203), sfUx=Math.sin(2.531), sfUz=-Math.cos(2.531), sfRx=-sfUz, sfRz=sfUx
@@ -935,7 +1309,7 @@ export function placeGLBInstancedFlora(scene: THREE.Object3D, floraRoot: Kit<'fl
     transforms.forEach((matrix,i)=>{
       mesh.setMatrixAt(i,matrix)
       if(name==='FallenLeaves') tint.setHex(island==='spring'?(i%3?0xffbedd:0xfff4f8):(i%3?0xef6329:0xffb137))
-      else tint.setHex(island==='winter'?0xe6eeff:island==='autumn'?(name==='AutumnMaple'?[0xff483b,0xff8c45,0xff5939][i%3]:0xffdf84):island==='spring'?0xffe4e4:0xf4ffbc)
+      else tint.setHex(island==='winter'?0xe6eeff:island==='autumn'?(name==='SugiCedar'?0x487a54:name==='AutumnMaple'?[0xff483b,0xff8c45,0xff5939][i%3]:0xffdf84):island==='spring'?0xffe4e4:0xf4ffbc)
       mesh.setColorAt(i,tint.multiplyScalar(.83+random()*.38))
       ground?.setXYZ(i,.41,.62,.25)
     })

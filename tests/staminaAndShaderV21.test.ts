@@ -764,7 +764,7 @@ describe('水粉图集、接地与材质兼容性', () => {
       'mod(tileId, 4.0)', 'floor(tileId / 4.0)', 'slotOrigin + (0.25 + 0.5 * wrapped) * slotScale',
       'dFdx(localUv) * 0.5 * slotScale', 'dFdy(localUv) * 0.5 * slotScale',
       'textureGrad(gouacheAtlas, atlasUv, dUx, dUy)', 'dFdx(height)', 'dFdy(height)',
-      'smoothstep(85.0, 140.0, camDist)', 'mix(texBrush, vec3(1.0), distant)',
+      'smoothstep(185.0, 360.0, camDist)', 'mix(texBrush, vec3(1.0), distant)',
     ]) expect(fragment).toContain(term)
     expect(fragment.indexOf('base *= paintBrush')).toBeLessThan(fragment.indexOf('discard;'))
   })

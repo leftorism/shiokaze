@@ -103,7 +103,7 @@ const leafCardVertex = `
 
 // Positive inside. All strokes are in card space, so the light and camera
 // cut exactly the same holes, with no texture gradients in the shape branches.
-const leafClusterGLSL = `
+export const leafClusterGLSL = `
   varying vec2 vLeafCard;
   vec2 leafFrame(vec2 q, vec2 axis) {
     return vec2(dot(q, vec2(axis.y, -axis.x)), dot(q, axis));
@@ -165,6 +165,7 @@ const leafClusterGLSL = `
       d = max(d, blossom(p - vec2( .52,-.14), vec2( .00,1.00), .39));
       d = max(d, blossom(p - vec2(-.01,-.44), vec2(-.80, .60), .46));
       d = max(d, blossom(p - vec2(-.17, .00), vec2( .28, .96), .36));
+      d = max(d, .36 - length(p - vec2(-.03, .05)));
       d = max(d, ovalLeaf(p, vec2(-.33,-.07), vec2(-.86,-.42), .13));
       d = max(d, ovalLeaf(p, vec2(-.27,-.28), vec2(-.57,-.72), .10));
     } else if (shapeId == 3.0) {
@@ -530,7 +531,7 @@ export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud
           vec2 axes = geometricNormal.xz * geometricNormal.xz;
           axes *= side / max(axes.x + axes.y, 1e-5);
           vec3 weights = vec3(axes.x, 1.0 - side, axes.y);
-          float cliff = 1.0 - smoothstep(0.55, 0.77, geometricNormal.y);
+          float cliff = 1.0 - smoothstep(0.46, 0.80, geometricNormal.y);
           float meadow = smoothstep(.032, .16, base.g - base.r) * (1.0 - cliff);
           float trail = 1.0 - cliff - meadow;
 
@@ -538,28 +539,41 @@ export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud
           // layers do not progressively grey the sunlit sand.
           vec2 field = (world.xz + world.y * vec2(.48, -.63)) / 14.0;
           vec2 drift = vec2(wash(field), wash(field * 1.73 + 8.4)) - 0.5;
+          vec2 macroField = (world.xz + world.y * vec2(-.37, .54)) / 52.0;
+          float macroWash = (wash(macroField) - 0.5) * 0.7 + (wash(macroField * 0.39 + 4.7) - 0.5) * 0.45;
           float broad = landBrush(FOLIAGE_DAB, 14.0, weights, drift * .32).g - .951;
-          float dry = smoothstep(-.38, .38, drift.x + .38 * drift.y + 1.65 * broad);
+          float dry = smoothstep(-.38, .38, drift.x + .38 * drift.y + 1.65 * broad + 0.58 * macroWash);
           vec3 grass = base * mix(vec3(.76, .85, 1.12), vec3(1.04, .96, .89), dry);
           grass += vec3(.006, .009, .054) * (1.0 - dry);
+          float farCanopyDapple = smoothstep(55.0, 190.0, dist) * (1.0 - smoothstep(900.0, 1850.0, dist));
+          grass *= 1.0 + farCanopyDapple * (0.14 * macroWash + 0.08 * sin(dot(world.xz, vec2(.071, -.053)) + 2.6 * drift.x));
           base = mix(base, grass, meadow);
 
           // Break up the alternating vertex-colour courses with tilted,
-          // interlocking planes.
+          // interlocking sedimentary planes and moss ledges in world space.
           float bed = world.y + dot(world.xz, vec2(.19, -.13)) + 2.2 * drift.y;
           float joint = wash(vec2(dot(world.xz, vec2(.31, .24)), bed * .64) + drift);
-          float facet = smoothstep(.32, .68, joint + .18 * drift.x);
+          float facet = smoothstep(.32, .68, joint + .18 * drift.x + .14 * macroWash);
           vec3 rock = mix(vec3(.32, .29, .23), vec3(.49, .43, .32), facet);
+          float strataFade = 1.0 - smoothstep(115.0, 255.0, dist);
+          float strataCourse = world.y * .72 + dot(world.xz, vec2(.14, -.11)) + 1.45 * drift.y + .62 * macroWash;
+          float ledgeWave = .5 + .5 * sin(strataCourse * 6.28318);
+          float crevice = smoothstep(.78, .97, ledgeWave) * (.55 + .45 * wash(world.xz * .65 + world.y * .32));
+          float shelfMoss = smoothstep(.58, .88, wash(world.xz * .34 + drift * 1.4) + .25 * geometricNormal.y);
+          rock = mix(rock, rock * vec3(1.12, 1.05, .91) + vec3(.032, .024, .012), smoothstep(.42, .78, ledgeWave) * .46 * strataFade);
+          rock = mix(rock, vec3(.19, .30, .17), shelfMoss * (1.0 - crevice * strataFade) * .34);
+          rock *= 1.0 - .24 * crevice * strataFade;
           float snow=1.-smoothstep(741.,806.,length(world.xz-vec2(-40.,-1060.)));
           vec3 ice=mix(vec3(.38,.49,.66),vec3(.83,.90,.98),.47+.32*geometricNormal.y+.25*drift.x);
-          base = mix(base, mix(rock,ice,snow), .74 * cliff);
-          base *= 1.0 + (.65 * broad + .095 * drift.x)*mix(1.,.38,snow);
+          base = mix(base, mix(rock,ice,snow), .94 * cliff);
+          normal = normalize(normal + cliff * strataFade * vec3(.19 * drift.x, .24 * sin(strataCourse * 6.28318) - .18 * crevice, .19 * drift.y));
+          base *= 1.0 + (.65 * broad + .095 * drift.x + .075 * macroWash)*mix(1.,.38,snow);
 
           vec2 warp = drift * .72;
           vec3 dab = landBrush(FOLIAGE_DAB, 1.6, weights * meadow, warp)
                    + landBrush(PLASTER_WALL, 1.6, weights * trail, warp)
                    + landBrush(STONE_MORTAR, 1.6, weights * cliff, warp);
-          float detail = 1.0 - smoothstep(52.0, 118.0, dist);
+          float detail = 1.0 - smoothstep(88.0, 195.0, dist);
           brushRelief(normal, dot(dab, vec3(.2126, .7152, .0722)), detail * (.62 + .55 * cliff));
           base *= 1.0 + (dab - .951) * (1.35 * detail);
           float nearPaper = 1.0 - smoothstep(8.0, 28.0, dist);
@@ -573,7 +587,7 @@ export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud
           bool unpainted = abs(vAtlasUv.x) + abs(vAtlasUv.y) < 1e-4;
           vec2 localUv = vec2(vAtlasUv.x - tileId * 32.0, vAtlasUv.y);
           vec3 texBrush = sampleBrush(tileId, localUv, unpainted ? 0.0 : 1.0);
-          float distant = smoothstep(85.0, 140.0, camDist);
+          float distant = smoothstep(185.0, 360.0, camDist);
           brushRelief(normal, dot(texBrush, vec3(.2126, .7152, .0722)), unpainted ? 0.0 : 1.0 - distant);
           if (unpainted) return vec3(1.0);
           return mix(texBrush, vec3(1.0), distant);
@@ -628,8 +642,8 @@ export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud
         #endif
         #ifdef LEAF_LIGHTING
           bool woody = abs(tileId - 4.0) < 0.5;
-          float foliageDetail = 1. - smoothstep(42., 115., dist);
-          float leafDetail = 1. - smoothstep(16., 48., dist);
+          float foliageDetail = 1. - smoothstep(96., 245., dist);
+          float leafDetail = 1. - smoothstep(36., 96., dist);
           // Cross the two projections so a vertical face never stretches
           // both the broad masses and the broken tips into the same stripe.
           vec2 leafSheet = vec2(.8 * world.x - .6 * world.z, world.y + dot(world.xz, vec2(.27, .36)));
@@ -683,6 +697,7 @@ export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud
             base = mix(base, vGround, 0.78 * root);
             normal = normalize(mix(normal, vec3(0.0, 1.0, 0.0), 0.60 * root));
             contactAO = 1.0 - .14 * root * root;
+            contactAO *= 1.0 - .22 * root;
           } else if (vRawLocalY < .75) {
             float stain = wash(world.xz * 1.85);
             float rootY = vRawLocalY + (stain - .5) * .34;
@@ -691,8 +706,9 @@ export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud
             vec3 moss = mix(vec3(.107,.402,.175), vec3(.279,.584,.076), stain);
             float inland = smoothstep(2.4, 3.5, world.y);
             vec3 earth = mix(shore, moss, inland);
-            base = mix(base, earth, root * (.36 + stain * .18));
+            base = mix(base, earth, root * (.44 + stain * .20));
             contactAO = 1.0 - mix(.055, .24, inland) * (1.0 - smoothstep(-.19, .27, rootY));
+            contactAO *= 1.0 - .16 * inland * (1.0 - smoothstep(-.12, .38, rootY));
           }
         #endif
         #ifdef LEAF_LIGHTING
@@ -717,7 +733,8 @@ export function gouache(tint: number, kind: 'solid' | 'land' | 'leaves' | 'cloud
           float bands = (woody ? wrapped : mix(wet, wrapped, .16)) * mix(.20, 1.0, sunlightFactor);
         #elif defined(LAND_GOUACHE)
           float snowLight=1.-smoothstep(741.,806.,length(world.xz-vec2(-40.,-1060.)));
-          float bands = mix(mineralBands(lambert),.32+.66*smoothstep(-.57,1.,lambert),snowLight)*sunlightFactor;
+          float landLight = lambert + paint * (1.0 + 1.65 * (1.0 - abs(geometricNormal.y)));
+          float bands = mix(mineralBands(landLight),.32+.66*smoothstep(-.57,1.,landLight),snowLight)*sunlightFactor;
         #else
           float light=lambert+paint;
           float bands=(.22*smoothstep(-.35,-.13,light)+.52*smoothstep(-.04,.22,light)+.26*smoothstep(.47,.73,light))*sunlightFactor;
@@ -885,7 +902,7 @@ void main(){
     +texture2D(image,coord+vec2(halfPixel.x,-halfPixel.y)).rgb+texture2D(image,coord+vec2(-halfPixel.x,halfPixel.y)).rgb)*.25;
   vec2 paper = gl_FragCoord.xy;
   float grain = hash21(paper) - .5;
-  float nearInk = 1. - smoothstep(50.,170.,depth);
+  float nearInk = 1. - smoothstep(72., 195., depth);
   float lum = dot(color, vec3(.2126,.7152,.0722));
   if (styleMode == 1) {
     // Five bokashi values, with the paper grain running across the block.

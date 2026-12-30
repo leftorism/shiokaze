@@ -1,13 +1,42 @@
 import * as THREE from 'three'
+import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js'
 import { gouache } from '../render/pixelRenderer'
 
 export type Parent = THREE.Object3D
 export type XYZ = [number, number, number]
 export type Paint = number | THREE.Material
 const cube = new THREE.BoxGeometry()
-const sphere = new THREE.SphereGeometry(1, 12, 9)
-const boulder = new THREE.DodecahedronGeometry(1)
-const crown = new THREE.IcosahedronGeometry(1, 1)
+const sphere = new THREE.SphereGeometry(1, 14, 10)
+const boulder = (() => {
+  const raw = new THREE.IcosahedronGeometry(1, 1)
+  raw.deleteAttribute('uv')
+  raw.deleteAttribute('normal')
+  const g = mergeVertices(raw, 1e-4)
+  raw.dispose()
+  const p = g.getAttribute('position')
+  const v = new THREE.Vector3()
+  for (let i = 0; i < p.count; i++) {
+    v.fromBufferAttribute(p, i)
+    const d = v.clone().normalize()
+    const lobe = 1
+      + .11 * Math.sin(d.x * 2.9 + d.z * 2.1)
+      + .08 * Math.cos(d.y * 3.3 - d.x * 1.8)
+      + .05 * Math.sin((d.z - d.y) * 4.1)
+    p.setXYZ(i, d.x * lobe * 1.04, d.y * lobe * (d.y < 0 ? .82 : .94), d.z * lobe * 1.02)
+  }
+  g.computeVertexNormals()
+  g.computeBoundingBox()
+  g.computeBoundingSphere()
+  return g
+})()
+const crown = (() => {
+  const raw = new THREE.IcosahedronGeometry(1, 2)
+  raw.deleteAttribute('uv')
+  raw.deleteAttribute('normal')
+  const g = mergeVertices(raw, 1e-4)
+  raw.dispose()
+  return g
+})()
 const cloudPuff = new THREE.IcosahedronGeometry(1, 2)
 cloudPuff.setAttribute('normal', cloudPuff.getAttribute('position').clone())
 const positions = crown.getAttribute('position')

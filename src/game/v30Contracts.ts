@@ -6,7 +6,7 @@
  * and Squad D (Playable 3D Onboarding, Flute Sonar, Four-Season Audio & UI).
  */
 
-export const WORLD_VERSION_V3 = '3.0.0'
+export const WORLD_VERSION_V3 = '3.1.0'
 export const MAP_VERSION_V3 = 30
 
 /** Half-extent of the 4800m × 4800m world square (23.04 km² total expanse). */

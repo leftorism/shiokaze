@@ -20,7 +20,8 @@ export interface SugarGliderOptions {
   /** Optional, unmodified GLTFLoader scene or Hefeng armature. */
   source?: THREE.Object3D
 }
-type AvatarRenderPose = Pick<PlayerPhysics, 'x' | 'y' | 'z' | 'yaw'>
+type AvatarRenderPose = Pick<PlayerPhysics, 'x' | 'y' | 'z' | 'yaw'> &
+  Partial<Pick<PlayerPhysics, 'climbPhase' | 'wallContactOffset' | 'wallRun' | 'wallNormal'>>
 export interface GliderPose {
   renderPose?: AvatarRenderPose
   seated?: boolean
@@ -151,21 +152,81 @@ function instance(source?: THREE.Object3D) {
 function chain(a: THREE.Bone, b: THREE.Bone, c: THREE.Bone) {
   const l1 = b.position.length(), l2 = c.position.length()
   const first = b.position.clone().normalize(), second = c.position.clone().normalize()
-  const axis = new V(), hinge = new V(), lower = new V(), plane = new V()
-  const qa = new Q(), qb = new Q()
-  return (target: THREE.Vector3, pole: THREE.Vector3, end: THREE.Quaternion) => {
+  const axis = new V(), hinge = new V(), lower = new V(), plane = new V(), lastPlane = new V(0, 1, 0), projLast = new V()
+  const prevHinge = new V(), prevQa = new Q()
+  const prevLower = new V(), prevQb = new Q()
+  let hasPrev = false
+  const qa = new Q(), qb = new Q(), dq = new Q(), refQ = new Q()
+  const solve = (target: THREE.Vector3, pole: THREE.Vector3, end: THREE.Quaternion) => {
     const d = clamp(target.length(), abs(l1 - l2) + .001, l1 + l2 - .0001)
     axis.copy(target).normalize()
     const along = (l1 * l1 - l2 * l2 + d * d) / (2 * d)
-    plane.copy(pole).addScaledVector(axis, -axis.dot(pole)).normalize()
+    plane.copy(pole).addScaledVector(axis, -axis.dot(pole))
+    const planeLen = plane.length()
+    if (planeLen < 1e-2) {
+      plane.copy(lastPlane).addScaledVector(axis, -axis.dot(lastPlane))
+      if (plane.lengthSq() < 1e-6) plane.set(1, 0, 0).addScaledVector(axis, -axis.x)
+      plane.normalize()
+    } else {
+      plane.divideScalar(planeLen)
+    }
+    if (hasPrev) {
+      projLast.copy(lastPlane).addScaledVector(axis, -axis.dot(lastPlane))
+      if (projLast.lengthSq() > 1e-6) {
+        projLast.normalize()
+        const cosA = clamp(plane.dot(projLast), -1, 1)
+        const maxStep = .26
+        if (cosA < cos(maxStep)) {
+          if (cosA < -.999) plane.crossVectors(axis, projLast).normalize()
+          else plane.addScaledVector(projLast, -cosA).normalize()
+          plane.multiplyScalar(sin(maxStep)).addScaledVector(projLast, cos(maxStep)).normalize()
+        }
+      }
+    }
+    lastPlane.copy(plane)
     hinge.copy(axis).multiplyScalar(along).addScaledVector(plane, sqrt(max(0, l1 * l1 - along * along)))
     lower.copy(axis).multiplyScalar(d).sub(hinge)
-    qa.setFromUnitVectors(first, hinge.normalize())
-    qb.setFromUnitVectors(second, lower.normalize())
+    hinge.normalize()
+    lower.normalize()
+    // Parallel-transport BOTH upper and lower link orientations independently across
+    // continuous frames so neither link ever resets into an antipodal 180° flip.
+    if (!hasPrev) {
+      qa.setFromUnitVectors(first, hinge)
+      qb.setFromUnitVectors(second, lower)
+      hasPrev = true
+    } else {
+      if (prevHinge.dot(hinge) < -.98) qa.setFromUnitVectors(first, hinge)
+      else {
+        dq.setFromUnitVectors(prevHinge, hinge)
+        qa.copy(dq).multiply(prevQa)
+        if (first.dot(hinge) > -.35) {
+          refQ.setFromUnitVectors(first, hinge)
+          qa.slerp(refQ, .04)
+        }
+      }
+      if (prevLower.dot(lower) < -.98) qb.setFromUnitVectors(second, lower)
+      else {
+        dq.setFromUnitVectors(prevLower, lower)
+        qb.copy(dq).multiply(prevQb)
+        if (second.dot(lower) > -.35) {
+          refQ.setFromUnitVectors(second, lower)
+          qb.slerp(refQ, .04)
+        }
+      }
+    }
+    prevHinge.copy(hinge)
+    prevQa.copy(qa)
+    prevLower.copy(lower)
+    prevQb.copy(qb)
     a.quaternion.copy(qa)
     b.quaternion.copy(qa).invert().multiply(qb)
     c.quaternion.copy(qb).invert().multiply(end)
   }
+  solve.reset = () => {
+    hasPrev = false
+    lastPlane.set(0, 1, 0)
+  }
+  return solve
 }
 
 function ribbon(parent: THREE.Group, sign: number) {
@@ -543,10 +604,11 @@ function boundingPaw(phase: number, fore: boolean) {
 }
 
 // Local +Z points uphill. Hold points move down at exactly the rate of
-// ascent until release, then clear the rock along its outward normal.
+// ascent until release (zero world-space slip!), then arc cleanly off the rock.
 function grip(phase: number) {
   const u = cycle(phase), t = clamp((u - .58) / .42)
-  return { along: CLIMB_STRIDE * (.29 - u + smooth(t)), lift: .074 * sin(PI * t) ** 2 }
+  const arc = sin(PI * t), swing = mix(t, smooth(t), .36)
+  return { along: CLIMB_STRIDE * (.29 - u + swing), lift: .074 * arc * arc, arc }
 }
 
 export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOptions | Contact = {}) {
@@ -575,8 +637,14 @@ export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOpt
     return {
       side, s, shoulder, upper, wrist, thigh, ankle, foot,
       armLength: b['Forearm' + side].position.length() + wrist.position.length(),
+      legLength: b['Shin' + side].position.length() + ankle.position.length(),
       armIK: chain(upper, b['Forearm' + side], wrist),
       legIK: chain(thigh, b['Shin' + side], ankle),
+      wristHold: { active: false, releasing: false, lastU: 1, exitWeight: 0, worldPos: new V(), lastWorld: new V(), exitPos: new V(), releaseErr: new V(), protract: new V(), releaseProtract: new V(), lastProtract: new V(), exitProtract: new V() },
+      footHold: { active: false, releasing: false, lastU: 1, exitWeight: 0, worldPos: new V(), lastWorld: new V(), exitPos: new V(), releaseErr: new V(), protract: new V(), releaseProtract: new V(), lastProtract: new V(), exitProtract: new V() },
+      lastArmTarget: new V(), hasLastArmTarget: false, armSmoothActive: false,
+      lastLegTarget: new V(), hasLastLegTarget: false,
+      footLevel: 0, hasFootLevel: false,
       mid: b['PatagiumMid' + side], edge: b['PatagiumEdge' + side],
       trail: ribbon(root, s), shadow: contactShadow(root, true),
     }
@@ -598,14 +666,17 @@ export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOpt
   const initialState = { phase: .5, bank: 0, wing: 0, pressure: 0, speed: 0, impact: 0, rollout: 0, spinRate: 0 }
   const state = { ...initialState }
   let prev: { t: number; x: number; y: number; z: number; yaw: number; vy: number; mode: string; speed: number; seated: boolean } | undefined
-  let heading = 0, opening = 0, climbPhase = 0, paddle = 0, spinAngle = 0
+  let heading = 0, opening = 0, climbPhase = 0, climbLatRate = 0, climbAlongRate = 1, climbMoving = false, paddle = 0, spinAngle = 0
+  let braceState = 0, hasLastLip = false
+  const lastLip = new V()
   let takeoff = Infinity, landing = Infinity, strength = 0, coast = false, summit = Infinity
   let shakeAge = Infinity, brakeAge = Infinity, lastSprint = -Infinity, soaked = false
   let photoHidden = false, waveClock = 0
   let lastPhotoMs: number | undefined
   let recordings = 0, listenedAt = -Infinity
   let blinkAt = 2.31, blinkIndex = 0, started = 0
-  const normal = up.clone(), groundPoint = new V(), sample = new V()
+  const normal = up.clone(), rawNormal = up.clone(), groundPoint = new V(), sample = new V()
+  let hasNormal = false
   const target = new V(), pole = new V(), aux = new V(), pivot = new V()
   const invBody = new Q(), shoulderFrame = new Q(), orientation = new Q(), end = new Q(), relative = new Q()
   const parentTail = new Q(), seatedTail = new Q(), tailFrame = new Q(), tailGoal = new Q()
@@ -629,13 +700,54 @@ export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOpt
     prev = undefined
     springs.clear()
     Object.assign(state, initialState)
-    dt = heading = opening = climbPhase = paddle = spinAngle = strength = started = blinkIndex = 0
+    dt = heading = opening = climbPhase = climbLatRate = paddle = spinAngle = strength = started = blinkIndex = 0
+    climbAlongRate = 1
+    climbMoving = false
+    braceState = 0
+    hasLastLip = false
+    lastLip.set(0, 0, 0)
     takeoff = landing = summit = Infinity
     coast = false
+    hasNormal = false
+    normal.copy(up)
     blinkAt = 2.31
     contacts.length = 0
     for (const wing of rig.wings) wing.visible = false
-    for (const limb of limbs) limb.trail(limb.wrist, 0, 0, true)
+    for (const limb of limbs) {
+      limb.shoulder.position.set(
+        rest[limb.shoulder.name].x - rest.Chest.x,
+        rest[limb.shoulder.name].y - rest.Chest.y,
+        rest[limb.shoulder.name].z - rest.Chest.z,
+      )
+      limb.shoulder.rotation.set(0, 0, 0)
+      limb.armIK.reset()
+      limb.legIK.reset()
+      limb.wristHold.active = limb.footHold.active = limb.wristHold.releasing = limb.footHold.releasing = false
+      limb.wristHold.lastU = limb.footHold.lastU = 1
+      limb.wristHold.exitWeight = limb.footHold.exitWeight = 0
+      limb.wristHold.lastWorld.set(0, 0, 0)
+      limb.wristHold.exitPos.set(0, 0, 0)
+      limb.wristHold.releaseErr.set(0, 0, 0)
+      limb.wristHold.protract.set(0, 0, 0)
+      limb.wristHold.releaseProtract.set(0, 0, 0)
+      limb.wristHold.lastProtract.set(0, 0, 0)
+      limb.wristHold.exitProtract.set(0, 0, 0)
+      limb.footHold.lastWorld.set(0, 0, 0)
+      limb.footHold.exitPos.set(0, 0, 0)
+      limb.footHold.releaseErr.set(0, 0, 0)
+      limb.footHold.protract.set(0, 0, 0)
+      limb.footHold.releaseProtract.set(0, 0, 0)
+      limb.footHold.lastProtract.set(0, 0, 0)
+      limb.footHold.exitProtract.set(0, 0, 0)
+      limb.lastArmTarget.set(0, 0, 0)
+      limb.hasLastArmTarget = false
+      limb.armSmoothActive = false
+      limb.lastLegTarget.set(0, 0, 0)
+      limb.hasLastLegTarget = false
+      limb.footLevel = 0
+      limb.hasFootLevel = false
+      limb.trail(limb.wrist, 0, 0, true)
+    }
     foam(0, 0, 0, 0)
     spray.reset()
     flute.visible = false
@@ -692,14 +804,16 @@ export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOpt
       elapsed > 0 && !discontinuity ? distance / elapsed : 0)
     const carve = surf * smooth(airspeed, 4, SLOPE_SURF_CONFIG.maxSurfSpeed)
     const yawRate = elapsed > 0 && !discontinuity && prev ? wrap(at.yaw - prev.yaw) / elapsed : 0
-    const wall = pose.wallNormal ?? p.wallNormal
+    const wall = samplePose?.wallNormal ?? pose.wallNormal ?? p.wallNormal
     const lens = pose.cameraPosition ?? (pose.cameraYaw === undefined ? session?.lens : undefined)
     // The bench sets the hips' frame immediately, even if we approached
     // from behind or turned the camera around for a seated portrait.
     if (seated || discontinuity) heading = at.yaw
+    const hasWall = climbing && !!wall && hypot(wall.nx, wall.nz) > .001
     const facing = waving && !seated ? (lens ? Math.atan2(lens.x - at.x, at.z - lens.z) : (pose.cameraYaw ?? at.yaw) + PI)
-      : climbing && wall && hypot(wall.nx, wall.nz) > .001 ? Math.atan2(-wall.nx, wall.nz) : at.yaw
-    heading += wrap(facing - heading) * (1 - exp(-dt * (glide ? 34 : 15)))
+      : hasWall ? Math.atan2(-wall!.nx, wall!.nz) : at.yaw
+    heading += wrap(facing - heading) * (1 - exp(-dt * (glide ? 34 : hasWall ? 26 : 15)))
+    if (hasWall && prev?.mode === 'climb' && abs(wrap(facing - heading)) < .18) heading = facing
     const look = damp('look', clamp(wrap(facing - heading) + yawRate * .09, -.62, .62), 37)
     const turn = damp('turn', clamp(yawRate / 1.85, -1, 1), 21)
     const inWater = p.mode === 'swim'
@@ -747,18 +861,48 @@ export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOpt
     // Use the same grip and kick phases as the IK below. Frame timing disables
     // the mixer's periodic fallback for these surfaces as well as walking.
     let contactSpeed = speed
-    const wallRun = pose.wallRun ?? p.wallRun ?? 0
+    const wallRun = samplePose?.wallRun ?? pose.wallRun ?? p.wallRun ?? 0
     const incline = Math.atan(wallRun), alongY = cos(incline), alongZ = sin(incline)
-    const wallZ = pose.wallContactOffset ?? p.wallContactOffset ?? .5
+    const slopeScramble = smooth(incline, 16 * rad, 52 * rad)
+    const wallZ = samplePose?.wallContactOffset ?? pose.wallContactOffset ?? p.wallContactOffset ?? .5
+    let climbLatStep = 0
     if (climbing) {
       const before = climbPhase
-      const stride = prev?.mode === 'climb' && !discontinuity ? hypot(distance, at.y - prev.y) : 0
-      climbPhase = p.climbPhase ?? (prev?.mode === 'climb' ? before + stride / CLIMB_STRIDE : 0)
+      const dy = prev ? at.y - prev.y : 0
+      const stride = prev?.mode === 'climb' && !discontinuity ? hypot(distance, dy) : 0
+      climbPhase = samplePose?.climbPhase ?? p.climbPhase ?? (prev?.mode === 'climb' ? before + stride / CLIMB_STRIDE : 0)
+      const dPhase = climbPhase - before
+      if (prev?.mode === 'climb' && !discontinuity) {
+        if (stride > 1e-5) climbMoving = true
+        else if (Math.abs(dPhase) > 1e-4) climbMoving = false
+        climbLatStep = dx * cos(heading) + dz * sin(heading)
+        if (dPhase > 1e-5 && stride > 1e-5) {
+          const instLat = clamp(climbLatStep / dPhase, -CLIMB_STRIDE, CLIMB_STRIDE)
+          const alongMove = dy * alongY + (-dx * sin(heading) - dz * cos(heading)) * alongZ
+          const instAlong = clamp(alongMove / (dPhase * CLIMB_STRIDE), .25, 1)
+          climbLatRate += (instLat - climbLatRate) * (1 - exp(-dt * 10))
+          climbAlongRate += (instAlong - climbAlongRate) * (1 - exp(-dt * 24))
+        }
+      } else {
+        climbLatRate = 0
+        climbAlongRate = 1
+        climbMoving = false
+      }
       if (elapsed > 0 && stride > 0 && stride <= max(.8, 32 * elapsed)) {
         contactSpeed = stride / elapsed
         for (let n = Math.floor(before * 2) + 1; n <= climbPhase * 2; n++)
           contacts.push(n % 2 ? 'R' : 'L')
       }
+    } else {
+      if (discontinuity || (springs.get('climb')?.x ?? 0) < .001) {
+        climbLatRate = 0
+        climbAlongRate = 1
+      } else {
+        const decay = exp(-dt * 12)
+        climbLatRate *= decay
+        climbAlongRate = 1 + (climbAlongRate - 1) * decay
+      }
+      climbMoving = false
     }
     const paddleBeat = time * 7
     if (elapsed > 0 && prev?.mode === 'swim' && inWater && !discontinuity && distance > .001) {
@@ -793,9 +937,18 @@ export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOpt
     const overLip = smooth(summit, .045, .225)
     const lip = (climbing || p.mantleRemaining) && p.mantleContact && Number.isFinite(p.mantleContact.y)
       ? p.mantleContact : undefined
-    const lipHeight = lip ? lip.y - at.y : 0
-    const lipZ = lip ? (lip.x - at.x) * sin(heading) - (lip.z - at.z) * cos(heading) : 0
-    const brace = lip ? smooth(lipHeight, 1.27, .76) * (climbing ? climb : 1 - smooth(summit, .052, .153)) : 0
+    if (lip) { lastLip.set(lip.x, lip.y, lip.z); hasLastLip = true }
+    else if (braceState < 1e-4 || discontinuity) hasLastLip = false
+    const activeLip = lip ?? (hasLastLip ? lastLip : undefined)
+    const lipHeight = activeLip ? activeLip.y - at.y : 0
+    const lipZ = activeLip ? (activeLip.x - at.x) * sin(heading) - (activeLip.z - at.z) * cos(heading) : 0
+    const braceTarget = lip ? smooth(lipHeight, 1.27, .76) * (climbing ? climb : 1 - smooth(summit, .052, .153)) : 0
+    if (discontinuity) braceState = braceTarget
+    else {
+      const maxBraceStep = dt * 14
+      braceState += clamp(braceTarget - braceState, -maxBraceStep, maxBraceStep)
+    }
+    const brace = braceState
     const vault = brace * smooth(lipHeight, .72, -.04)
     const swimEase = damp('swim', inWater ? 1 : 0)
     const swim = inWater ? 1 : swimEase > .0001 ? swimEase : 0
@@ -841,8 +994,15 @@ export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOpt
     const surface = (x: number, z: number) => boat || !p.floor ? ground : max(0, p.floor(x, z, at.y))
     const slopeX = (surface(at.x + .15, at.z) - surface(at.x - .15, at.z)) / .3
     const slopeZ = (surface(at.x, at.z + .15) - surface(at.x, at.z - .15)) / .3
-    if (hypot(slopeX, slopeZ) < 1.4) normal.set(-slopeX, 1, -slopeZ).normalize()
-    else normal.copy(up)
+    const slopeMag = hypot(slopeX, slopeZ)
+    const slopeBlend = 1 - smooth(slopeMag, 1.15, 1.55)
+    rawNormal.set(-slopeX * slopeBlend, 1, -slopeZ * slopeBlend).normalize()
+    if (!hasNormal || discontinuity) {
+      normal.copy(rawNormal)
+      hasNormal = true
+    } else {
+      normal.lerp(rawNormal, 1 - exp(-dt * 24)).normalize()
+    }
     const hill = damp('hill', walk ? clamp(normal.z * cos(heading) - normal.x * sin(heading), -.75, .75) : 0)
     const tired = climb * (1 - smooth(p.fluff ?? 1, 0, .35))
     const breath = sin(2.83 * time) + 1.16 * tired * sin(10.8 * time)
@@ -854,6 +1014,7 @@ export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOpt
     const gather = smooth(hop, .045, .18) * (1 - smooth(hop, .7, .92))
     const height = .495 + bob + .012 * trot - (.114 - .06 * gather) * bound - .239 * sit - .117 * ride - .17 * shock
       - .082 * coil + .07 * kick + .082 * wing - .066 * abs(hill) - .058 * spin - .125 * surf - .055 * carve
+    const climbSurge = sin(2 * tau * climbPhase)
     let landPitch = .37 * trot + (1.235 + .118 * sin(gait + .38)) * bound - hill * (.36 + .56 * bound)
       - .22 * stop + (incline - .012) * climb + (.88 - .44 * overLip) * mantle
       + 1.375 * shoulders + .245 * dive - 18 * rad * flare + .25 * jump + .17 * spin
@@ -868,8 +1029,8 @@ export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOpt
     // Pitch is measured from upright. Keep the hips 20 degrees above
     // horizontal and lift the neck independently of the submerged shoulders.
     const pitch = mix(mix(landPitch, .98, vault), 70 * rad, swim)
-    const rock = (5 * rad * trot * strideWave + 7 * rad * climb * handOver) * (1 - swim)
-    const twist = (.106 * trot * sin(gait) + .07 * climb * cos(tau * climbPhase) + .32 * carve) * (1 - swim)
+    const rock = (5 * rad * trot * strideWave + 4.4 * rad * climb * handOver) * (1 - swim)
+    const twist = (.106 * trot * sin(gait) + .055 * climb * cos(tau * climbPhase) + .32 * carve) * (1 - swim)
     const lean = (bank + rock + .09 * turn * (1 - wing) + .09 * sail) * (1 - swim)
     const waterline = .455 - .012 * sin(time * 2.6)
     root.position.set(at.x, (inWater && !samplePose ? surfY : at.y) - swim * waterline, at.z)
@@ -881,26 +1042,28 @@ export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOpt
     const wet = damp('foam', inWater ? 1 : shallow ? .62 : 0, 22)
     foam(time, inWater || shallow ? wet : 0,
       damp('wake', inWater && !discontinuity && elapsed > 0 ? smooth(distance / elapsed, .1, 3.5) : 0, 13), surfY)
-    const clearance = .426 - .022 * sin(2 * tau * climbPhase)
+    const clearance = mix(.422, .448, slopeScramble) - .015 * climbSurge
+    const climbHipAlong = .492 + .012 * climbSurge
     pelvis.position.set(.018 * trot * strideWave, height, .126 * sit + .095 * mantle)
-      .lerp(aux.set(.041 * handOver, .49 * alongY + clearance * alongZ, wallZ + .49 * alongZ - clearance * alongY), climb)
+      .lerp(aux.set(.026 * handOver, climbHipAlong * alongY + clearance * alongZ,
+        wallZ + climbHipAlong * alongZ - clearance * alongY), climb)
       .lerp(aux.set(0, .335 + .32 * lipHeight, lipZ - .22 + (climbing ? 0 : .19 * overLip)), vault)
       .lerp(aux.set(0, .242, 0), swim)
     if (beaching) pelvis.position.y = max(pelvis.position.y, ground + .24 - root.position.y)
     pelvis.rotation.set(pitch, twist - .095 * turn * (1 - wing) * (1 - swim), lean, 'ZXY')
     invBody.copy(pelvis.quaternion).invert()
-    const arch = bound * (.19 * compress - .084 * flight)
+    const arch = bound * (.19 * compress - .084 * flight) + climb * (.062 * climbSurge - .03 * slopeScramble)
     spine.rotation.set(.044 * shock + .011 * breath + arch - .045 * bound - .032 * swim,
       (-.13 * turn + .21 * sin(spinAngle) * spin - .73 * twist) * (1 - swim), -.69 * rock)
     chest.position.y = .21 + .008 * breath + .014 * shoulders
     chest.scale.set(1 + .015 * breath, 1 + .009 * breath, 1 + .024 * breath)
-    chest.rotation.set(.052 * climb - .071 * flare * (1 - swim) - .55 * arch - .13 * bound - .025 * swim,
+    chest.rotation.set((.042 - .032 * climbSurge) * climb - .071 * flare * (1 - swim) - .55 * arch - .13 * bound - .025 * swim,
       .21 * shiver - .18 * look * (1 - swim) + .35 * spin + .36 * sail + .23 * row * sin(stroke)
       - .53 * swing - .22 * cast - .22 * twist, .056 * bank - .18 * rock)
     // The scarf is skinned to Chest. Extend the neck along the chest axis
     // and dorsally so the back of the head clears the collar in a tuck.
-    head.position.y = rest.Head.y - rest.Chest.y + .055 * bound + .09 * swim
-    head.position.z = rest.Head.z - rest.Chest.z - .046 * bound - .17 * swim
+    head.position.y = rest.Head.y - rest.Chest.y + .055 * bound + .09 * swim + .022 * climb
+    head.position.z = rest.Head.z - rest.Chest.z - .046 * bound - .17 * swim - .018 * climb
     // The rig faces local +Z, with the left ear on +X. Measure from the
     // head joint after torso motion, so bowing does not move the interest point.
     let yawGoal = 0, pitchGoal = 0
@@ -916,9 +1079,10 @@ export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOpt
     }
     const gazeYaw = damp('gazeYaw', yawGoal, 12), gazePitch = damp('gazePitch', pitchGoal, 12)
     const idleLook = .079 * sin(time * 1.64) * (1 - max(moving, wing, song))
+    const climbHeadPitch = mix(-.68, -.34, slopeScramble) + .60 * incline
     head.rotation.set(-.82 * pitch - .45 * arch + .075 * bound - .215 * swim + clamp(.024 * sin(time * 2.17) + gazePitch, -.32, .36)
-      + (climb * (.82 * incline - .73) + .117 * dive + .085 * song) * (1 - swim),
-      -.76 * look - .27 * sail + clamp(idleLook + gazeYaw, -.58, .58),
+      + (climb * climbHeadPitch + .117 * dive + .085 * song) * (1 - swim),
+      -.76 * look - .27 * sail + .08 * climb * handOver + clamp(idleLook + gazeYaw, -.58, .58),
       -.42 * (lean - rock) - .13 * rock - .084 * smile - .13 * wave + .26 * listen + .105 * shiver)
     b.Satchel.rotation.set(.04 * breath + .065 * moving * sin(2 * gait), 0, -.086 * turn)
     b.Chime.rotation.set(.086 * sin(time * 5.7) + .16 * moving * cos(2 * gait) + .28 * wing, 0, -.37 * bank + .12 * sin(time * 4))
@@ -939,7 +1103,7 @@ export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOpt
     tail[0].position.copy(tailBase).lerp(aux.set(0, .024 + waterline, -.19)
       .sub(pelvis.position).applyQuaternion(invBody), swim)
     if (wrapSeat) tail[0].position.lerp(aux.set(-.075, -.01, .024 - pelvis.position.z).applyQuaternion(invBody), wrapSeat)
-    tail[0].scale.y = mix(1, .35, swim)
+    tail[0].scale.set(1 + .16 * climb, mix(1, .35, swim) + .16 * climb, 1)
     for (let i = 0; i < 7; i++) {
       const w = i / 6, wave = time * 3.55 - i * .865
       const resting = idleCurl[i] * (1 - wing) * (1 - swim)
@@ -966,12 +1130,15 @@ export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOpt
         const sweep = mix(lateral, (.28 + .24 * w) * sin(time * 5.2 - i * .85) - .3 * turn, swim)
         tailGoal.copy(angles(vertical * (1 - swim) + .58 * stop * w, sweep + stop * (.3 + w) * sin(14 * time - 2.3 * w), 0))
         if (climb > .0001) {
-          // Swing about the wall normal. World yaw has almost no leverage
-          // on a hanging tail, especially on a vertical face.
-          const down = -PI / 2 + .10 + .38 * w * w + .095 * sin(2 * tau * climbPhase - i * .55)
-          // Counter the planted paw at the root, then pass the bend down the brush.
-          const sway = -.19 * handOver * (1 - w) + (.26 + .27 * w) * sin(tau * climbPhase - i * .63)
-          relative.setFromEuler(rotation.set(incline, 0, sway, 'XYZ')).multiply(angles(down, 0, 0))
+          // Compact waist-high plush 3D S-hook brush: root scoops cleanly
+          // below the mailbag (-24°), mid-belly arches outward and upward
+          // behind the waist (+45°), and the fluffy dark tip curls back over
+          // fully inside the camera frame with phase-lagged lateral sway.
+          const sPitch = mix(-.42, -.22, slopeScramble) + 1.08 * sin(PI * Math.pow(w, .82)) + .34 * w
+            + .09 * sin(2 * tau * climbPhase - i * .56)
+          const sYaw = -.24 * handOver * (1 - .35 * w) + (.28 + .26 * w) * sin(tau * climbPhase - i * .66)
+          const sRoll = .16 * handOver * w
+          relative.setFromEuler(rotation.set(incline + sPitch, sYaw, sRoll, 'YXZ'))
           tailGoal.slerp(relative, climb * (1 - swim))
         }
         if (surf > .0001) {
@@ -1003,11 +1170,12 @@ export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOpt
       // the curved lash remains visible at the apex of a smile or blink.
       lid.position.z = lower.position.z = rest[lid.name].z - rest.Head.z - .207 * smooth(closed, .74, .965)
       b['Smile' + side].scale.setScalar(max(.001, smooth(closed, .66, .955)))
-      shoulder.position.y = rest[shoulder.name].y - rest.Chest.y - .145 * (swim + bound)
+      shoulder.position.x = rest[shoulder.name].x - rest.Chest.x
+      shoulder.position.y = rest[shoulder.name].y - rest.Chest.y - .145 * (swim + bound) + .042 * climb * s * handOver
       // Let the scapula reach ventrally on descents so the planted palm
       // stays within the two-link reach even at the start of stance.
       shoulder.position.z = rest[shoulder.name].z - rest.Chest.z + .105 * swim - .32 * min(0, hill) * bound
-      shoulder.rotation.z = s * (.32 * climb + .112 * shoulders - .09 * wing - .27 * swim) + .105 * bank
+      shoulder.rotation.z = s * (.12 * climb + .112 * shoulders - .09 * wing - .27 * swim) + .105 * bank
     }
     root.updateMatrixWorld(true)
     if (walk || glide) {
@@ -1032,8 +1200,91 @@ export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOpt
       const paw = footprint(stepPhase, trotStep)
       const hind = boundingPaw(hop - .5 - (s > 0 ? .015 : 0), false)
       const fore = boundingPaw(hop - (s < 0 ? .07 : 0), true)
-      const hand = grip(climbPhase + (s > 0 ? 0 : .5))
-      const toe = grip(climbPhase + (s > 0 ? .56 : .06))
+      const handPhase = climbPhase + (s > 0 ? 0 : .5)
+      const toePhase = climbPhase + (s > 0 ? .56 : .06)
+      const hand = grip(handPhase)
+      const toe = grip(toePhase)
+      const latClamp = clamp(climbLatRate, -.86, .86)
+      const handLat = -latClamp * (hand.along / CLIMB_STRIDE) * .72
+      const toeLat = -latClamp * (toe.along / CLIMB_STRIDE) * .72
+      const resolveWorldHold = (
+        hold: { active: boolean; releasing: boolean; lastU: number; exitWeight: number; worldPos: THREE.Vector3; lastWorld: THREE.Vector3; exitPos: THREE.Vector3; releaseErr: THREE.Vector3; protract: THREE.Vector3; releaseProtract: THREE.Vector3; lastProtract: THREE.Vector3; exitProtract: THREE.Vector3 },
+        phaseVal: number,
+        localX: number,
+        localY: number,
+        localZ: number,
+      ) => {
+        sample.set(localX, localY, localZ).applyMatrix4(root.matrixWorld)
+        if (discontinuity) {
+          hold.active = hold.releasing = false
+          hold.lastU = 1
+          hold.exitWeight = 0
+          hold.protract.set(0, 0, 0)
+          hold.releaseProtract.set(0, 0, 0)
+          hold.lastProtract.set(0, 0, 0)
+          hold.exitProtract.set(0, 0, 0)
+          hold.lastWorld.copy(sample)
+          return sample
+        }
+        if (!climbing || climb < .99 || brace > 0 || !climbMoving) {
+          if (hold.active || hold.releasing) {
+            hold.exitWeight = 1
+            hold.exitPos.copy(hold.lastWorld)
+            hold.exitProtract.copy(hold.lastProtract)
+            hold.active = hold.releasing = false
+            hold.lastU = 1
+            hold.protract.set(0, 0, 0)
+            hold.releaseProtract.set(0, 0, 0)
+          }
+          if (hold.exitWeight > 0) {
+            hold.exitWeight *= exp(-dt * 16)
+            if (hold.exitWeight < 1e-4) {
+              hold.exitWeight = 0
+              hold.exitProtract.set(0, 0, 0)
+            } else {
+              sample.lerp(hold.exitPos, hold.exitWeight)
+            }
+          }
+          hold.lastWorld.copy(sample)
+          return sample
+        }
+        const u = cycle(phaseVal)
+        if (u < .58) {
+          if (!hold.active || u < hold.lastU - .2) {
+            if (hold.exitWeight > 0) {
+              sample.lerp(hold.exitPos, hold.exitWeight)
+              hold.exitWeight = 0
+              hold.exitProtract.set(0, 0, 0)
+            }
+            hold.active = true
+            hold.releasing = false
+            hold.worldPos.copy(sample)
+            hold.protract.set(0, 0, 0)
+            hold.releaseProtract.set(0, 0, 0)
+          }
+          hold.lastU = u
+          hold.lastWorld.copy(hold.worldPos)
+          return sample.copy(hold.worldPos)
+        }
+        if (hold.active) {
+          hold.active = false
+          hold.releasing = true
+          hold.releaseErr.copy(hold.worldPos).sub(sample)
+          hold.releaseProtract.copy(hold.protract)
+          hold.protract.set(0, 0, 0)
+        }
+        hold.exitWeight = 0
+        hold.exitProtract.set(0, 0, 0)
+        hold.lastU = u
+        if (!hold.releasing) {
+          hold.lastWorld.copy(sample)
+          return sample
+        }
+        const t = clamp((u - .58) / .42)
+        sample.addScaledVector(hold.releaseErr, 1 - mix(t, smooth(t), .36))
+        hold.lastWorld.copy(sample)
+        return sample
+      }
       const strokePhase = paddleBeat + (s > 0 ? 0 : PI)
       const inside = max(0, -bank * s), outside = max(0, bank * s)
       // Root-space contacts are transformed back into pelvic coordinates.
@@ -1045,15 +1296,25 @@ export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOpt
       const footZ = mix(mix(paw.forward * moving, hind.forward, bound), (.135 + .075 * carve) * s, surf)
       const footLift = mix(paw.lift * moving, hind.lift, bound)
       sample.set(footX, 0, footZ).applyMatrix4(root.matrixWorld)
-      const level = clamp(surface(sample.x, sample.z) - ground, -.35, .35)
+      const rawLevel = clamp(surface(sample.x, sample.z) - ground, -.26, .13)
+      if (!limb.hasFootLevel || discontinuity) {
+        limb.footLevel = rawLevel
+        limb.hasFootLevel = true
+      } else {
+        limb.footLevel += (rawLevel - limb.footLevel) * (1 - exp(-dt * 24))
+      }
+      const level = limb.footLevel
       target.set(footX, .105 / normal.y + level + footLift * (.078 + .118 * bound), footZ)
         .sub(pelvis.position).applyQuaternion(invBody).sub(thigh.position)
       end.copy(invBody).multiply(groundFrame).multiply(angles(.24 * footLift, 0, 0))
       target.lerp(aux.set(s * .063, -.151, .413), sit)
       target.lerp(aux.set(s * .097, -.257, .14), ride)
       if (climb > .0001) {
-        const reach = .46 + toe.along, gap = .105 + toe.lift
-        target.lerp(aux.set(s * (.368 + .55 * toe.lift), reach * alongY + gap * alongZ,
+        const reach = mix(.455, .485, slopeScramble) + toe.along * climbAlongRate, gap = .105 + toe.lift
+        const baseSide = mix(.254, .358, slopeScramble)
+        const rawFootX = s * baseSide + .55 * toeLat
+        const climbFootX = s * (max(baseSide * .88, s * rawFootX) + .105 * toe.arc)
+        target.lerp(aux.set(climbFootX, reach * alongY + gap * alongZ,
           wallZ + reach * alongZ - gap * alongY).sub(pelvis.position).applyQuaternion(invBody).sub(thigh.position), climb)
         end.slerp(relative.copy(invBody).multiply(angles(incline - PI / 2, 0, 0)), climb)
       }
@@ -1075,6 +1336,24 @@ export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOpt
       end.slerp(angles(.42 - .61 * spin, 0, 0), jump)
       pole.set(s * .205, .07, 1).lerp(aux.set(s * .347, .082, 1).applyQuaternion(invBody), bound)
       pole.lerp(aux.set(s * 1.38, .69, .21), climb).lerp(aux.set(s * .45, -1, .1).applyQuaternion(invBody), swim)
+      // Guard leg IK against near-zero target length (foot pushed into hip joint on steep
+      // slopes or walk<->climb transitions) while keeping all normal locomotion untouched.
+      const legTargetLen = target.length()
+      if (legTargetLen < .185 && !inWater && !seated && !boat) {
+        if (limb.hasLastLegTarget && limb.lastLegTarget.lengthSq() > 1e-4) {
+          const blend = smooth(legTargetLen, .06, .185)
+          aux.copy(limb.lastLegTarget).normalize()
+          if (legTargetLen > 1e-4) target.divideScalar(legTargetLen).lerp(aux, 1 - blend).normalize()
+          else target.copy(aux)
+        } else if (legTargetLen > 1e-4) {
+          target.divideScalar(legTargetLen)
+        } else {
+          target.set(0, -1, 0)
+        }
+        target.multiplyScalar(.185)
+      }
+      limb.lastLegTarget.copy(target)
+      limb.hasLastLegTarget = !discontinuity
       limb.legIK(target, pole, end)
       limb.foot.rotation.x = .138 * footLift * (1 - climb) + .12 * swim
 
@@ -1109,10 +1388,45 @@ export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOpt
       wrist.scale.z = 1 - .36 * bound * (1 - fore.lift)
       target.lerp(aux.set(s * .055, -.352, .262), sit)
       if (climb > .0001) {
-        const reach = 1.007 + hand.along, gap = .068 + hand.lift
-        target.lerp(armSpace(s * (.546 + .63 * hand.lift), reach * alongY + gap * alongZ,
-          wallZ + reach * alongZ - gap * alongY), climb)
-        end.slerp(palm(incline, PI / 2), climb)
+        const reach = mix(1.062, .985, slopeScramble) - .05 * abs(latClamp) + hand.along * climbAlongRate, gap = .068 + hand.lift
+        const baseHand = mix(.252, .318, slopeScramble)
+        const climbHandX = s * (baseHand + .064 * hand.arc) + handLat
+        const worldHand = resolveWorldHold(limb.wristHold, handPhase, climbHandX,
+          reach * alongY + gap * alongZ, wallZ + reach * alongZ - gap * alongY)
+        limb.wristHold.lastProtract.set(0, 0, 0)
+        if (climb >= .99 && limb.wristHold.active) {
+          aux.copy(worldHand)
+          pivot.copy(shoulder.worldToLocal(aux).sub(upper.position))
+          const reqLen = pivot.length(), safeReach = limb.armLength - .024
+          if (reqLen > safeReach) {
+            // Protract scapula in Chest space so a sudden mid-climb stick reversal
+            // never drives the planted world anchor outside two-bone IK reach.
+            pivot.multiplyScalar((reqLen - safeReach) / reqLen).applyQuaternion(shoulder.quaternion)
+            limb.wristHold.protract.copy(pivot)
+            limb.wristHold.lastProtract.copy(pivot)
+            shoulder.position.add(pivot)
+            shoulder.updateMatrixWorld(true)
+            shoulder.getWorldQuaternion(shoulderFrame).invert().multiply(root.quaternion)
+          } else {
+            limb.wristHold.protract.set(0, 0, 0)
+          }
+        } else if (climb >= .99 && limb.wristHold.releasing && limb.wristHold.releaseProtract.lengthSq() > 1e-8) {
+          const t = clamp((cycle(handPhase) - .58) / .42)
+          pivot.copy(limb.wristHold.releaseProtract).multiplyScalar(1 - mix(t, smooth(t), .36))
+          limb.wristHold.lastProtract.copy(pivot)
+          shoulder.position.add(pivot)
+          shoulder.updateMatrixWorld(true)
+          shoulder.getWorldQuaternion(shoulderFrame).invert().multiply(root.quaternion)
+        } else if (limb.wristHold.exitWeight > 0 && limb.wristHold.exitProtract.lengthSq() > 1e-8) {
+          pivot.copy(limb.wristHold.exitProtract).multiplyScalar(limb.wristHold.exitWeight)
+          limb.wristHold.lastProtract.copy(pivot)
+          shoulder.position.add(pivot)
+          shoulder.updateMatrixWorld(true)
+          shoulder.getWorldQuaternion(shoulderFrame).invert().multiply(root.quaternion)
+        }
+        aux.copy(worldHand)
+        target.lerp(shoulder.worldToLocal(aux).sub(upper.position), limb.wristHold.active ? 1 : climb)
+        end.slerp(palm(incline - .16, 1.08), climb)
       }
       if (mantle > .0001) {
         target.lerp(aux.set(s * .043, -.21, .516), mantle)
@@ -1190,7 +1504,7 @@ export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOpt
       pole.set(s * (.289 - .33 * wing), -.408 + .26 * wing, -1)
       pole.lerp(aux.set(s * .84, -.88, -.28).applyQuaternion(shoulderFrame), trot)
       pole.lerp(aux.set(s * 1.1, -.35, -.5 + .48 * compress).applyQuaternion(shoulderFrame), bound)
-      pole.lerp(aux.set(s * (1.18 + 3 * hand.lift), -.58, -.32), climb)
+      pole.lerp(aux.set(s * (1.16 + .28 * hand.arc), -.58, -.33), climb)
       pole.lerp(aux.set(s * .64, -1, -.46).applyQuaternion(shoulderFrame), swim)
       if (beaching) {
         // Clamp the blended stroke in world space before solving the elbow.
@@ -1198,6 +1512,32 @@ export function sugarGliderAvatar(scene: THREE.Object3D, options: SugarGliderOpt
         sample.y = max(sample.y, surface(sample.x, sample.z) + .045)
         target.copy(shoulder.worldToLocal(sample)).sub(upper.position)
       }
+      if (limb.wristHold.active && brace <= 0) {
+        // Keep an active world hold strictly invariant against decaying jump/mantle/wing residuals.
+        aux.copy(limb.wristHold.worldPos)
+        target.copy(shoulder.worldToLocal(aux).sub(upper.position))
+        limb.armSmoothActive = false
+      } else if ((climb > .001 && climb < .99 || limb.armSmoothActive) && brace <= 0 && !discontinuity && limb.hasLastArmTarget) {
+        // Smooth arm target retraction while detaching from or re-entering a cliff so combined
+        // exitWeight/climb/jump transitions never whip the shoulder/elbow through short reach.
+        aux.copy(target).sub(limb.lastArmTarget)
+        const maxMove = max(.012, dt * (climbing ? 7.5 : 3.4))
+        const moveLen = aux.length()
+        if (moveLen > maxMove) {
+          target.copy(limb.lastArmTarget).addScaledVector(aux, maxMove / moveLen)
+          limb.armSmoothActive = true
+        } else if (!(climb > .001 && climb < .99)) {
+          limb.armSmoothActive = false
+        }
+        if (!climbing && (climb > .001 || limb.armSmoothActive)) {
+          const armLen = target.length()
+          if (armLen < .24 && armLen > 1e-4) target.multiplyScalar(.24 / armLen)
+        }
+      } else {
+        limb.armSmoothActive = false
+      }
+      limb.lastArmTarget.copy(target)
+      limb.hasLastArmTarget = !discontinuity
       limb.armIK(target, pole, end)
 
       // Collapse width around each membrane control's own pivot, keeping

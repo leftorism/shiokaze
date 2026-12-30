@@ -269,10 +269,14 @@ export class PlayerPhysics {
   awake = new Set<string>(starSprings.map(site => site.id))
   private coast = 0
   readonly wallNormal = { nx: 0, nz: 0 }
+  readonly prevWallNormal = { nx: 0, nz: 0 }
   /** Horizontal distance into the wall at foot level, and run per metre of rise. */
   wallContactOffset = 0
+  prevWallContactOffset = 0
   wallRun = 0
+  prevWallRun = 0
   climbPhase = 0
+  prevClimbPhase = 0
   private pullClock = 0
   private climbStick = 0
   readonly mantleContact = { x: 0, y: Infinity, z: 0 }
@@ -336,6 +340,11 @@ export class PlayerPhysics {
     this.prevY = this.y
     this.prevZ = this.z
     this.prevYaw = this.yaw
+    this.prevClimbPhase = this.climbPhase
+    this.prevWallContactOffset = this.wallContactOffset
+    this.prevWallRun = this.wallRun
+    this.prevWallNormal.nx = this.wallNormal.nx
+    this.prevWallNormal.nz = this.wallNormal.nz
   }
 
   /** Call after any out-of-step placement (including save restoration and cutscene exits). */
@@ -1396,7 +1405,13 @@ export class PlayerPhysics {
       }
     }
     if (grabbing) {
-      if (!climbing) this.pullClock = this.climbPhase = 0
+      if (!climbing) {
+        this.pullClock = this.climbPhase = this.prevClimbPhase = 0
+        this.prevWallContactOffset = this.wallContactOffset
+        this.prevWallRun = this.wallRun
+        this.prevWallNormal.nx = this.wallNormal.nx
+        this.prevWallNormal.nz = this.wallNormal.nz
+      }
       // Get the hands onto a flat lip before the collision point crests it.
       // A continuous ramp (including the training steps) is not a ledge.
       if (platform && this.wallRun < 1 && ahead - this.y < 1.35 && ahead >= this.y) this.markLip(ahead)
@@ -1407,12 +1422,13 @@ export class PlayerPhysics {
       const advance = this.wallRun > 0 && uphill ? target - under : Infinity
       const rise = followingFold ? Math.max(0, Math.min(target - this.y, dt * climbSpeed * effort)) :
         stairGrip ? Math.max(0, target - this.y) : this.pull(Math.min(dt * climbSpeed * effort, advance))
-      this.climbPhase += (followingFold ? Math.hypot(travel, target - under) : rise * Math.hypot(1, this.wallRun)) / CLIMB_STRIDE
+      const slopeRise = followingFold ? Math.hypot(travel, target - under) : rise * Math.hypot(1, this.wallRun)
       this.wallContactOffset += rise * this.wallRun
       this.fluff = Math.max(0, this.fluff - rise / climbSpeed * (this.y < 35 ? .87 : this.y < FOG_LINE ? 1.06 : 1.32))
       this.vy = 0
       this.y = followingFold ? Math.min(target, this.y + rise) : this.y + rise
       this.mantle = 0
+      ;(this as { _pendingSlopeRise?: number })._pendingSlopeRise = slopeRise
     } else if (climbing) {
       this.mode = 'air'
       if (crest && platform && !platform.rounded) {
@@ -1442,7 +1458,13 @@ export class PlayerPhysics {
       }
       this.x += dx * fraction
       this.z += dz * fraction
-      if (grabbing) this.wallContactOffset += (this.x - startX) * this.wallNormal.nx + (this.z - startZ) * this.wallNormal.nz
+      if (grabbing) {
+        const stepX = this.x - startX, stepZ = this.z - startZ
+        this.wallContactOffset += stepX * this.wallNormal.nx + stepZ * this.wallNormal.nz
+        const latAlongWall = stepX * this.wallNormal.nz - stepZ * this.wallNormal.nx
+        const slopeRise = (this as { _pendingSlopeRise?: number })._pendingSlopeRise ?? 0
+        this.climbPhase += Math.max(slopeRise, Math.abs(latAlongWall) * 1.18) / CLIMB_STRIDE
+      }
     } else if (!wall && !collision) {
       this.x = nextX
       this.z = nextZ
